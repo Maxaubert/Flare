@@ -449,8 +449,17 @@ pub struct Sent {
     items: Vec<(Item, bool)>,
 }
 
-/// The same item, with more text at the end of some of its texts: those, and what came.
-fn grown<'a>(old: &Item, new: &'a Item) -> Option<Vec<(usize, &'a str)>> {
+/// What came to an answer that is being written, by the number of its part.
+enum More<'a> {
+    /// At the end of a text, or a new one.
+    Text(usize, &'a str),
+    /// Steps that are new or changed, by their number in the part.
+    Steps(usize, Vec<(usize, &'a Step)>),
+}
+
+/// The same answer with more in it: only that. A long turn has hundreds of steps, each with its diff, and none of them is
+/// sent again for the next one.
+fn grown<'a>(old: &Item, new: &'a Item) -> Option<Vec<More<'a>>> {
     let (
         Item::Answer {
             parts: old,
@@ -466,23 +475,66 @@ fn grown<'a>(old: &Item, new: &'a Item) -> Option<Vec<(usize, &'a str)>> {
     else {
         return None;
     };
-    if old.len() != new.len() {
+    if old.len() > new.len() {
         return None;
     }
     let mut more = Vec::new();
-    for (n, pair) in old.iter().zip(new).enumerate() {
-        match pair {
-            (Part::Text(o), Part::Text(t)) => {
+    for (n, part) in new.iter().enumerate() {
+        match (old.get(n), part) {
+            (None, Part::Text(t)) => more.push(More::Text(n, t)),
+            (Some(Part::Text(o)), Part::Text(t)) => {
                 let new = t.strip_prefix(o.as_str())?;
                 if !new.is_empty() {
-                    more.push((n, new));
+                    more.push(More::Text(n, new));
                 }
             }
-            (o, n) if o == n => {}
+            (had @ (None | Some(Part::Steps(_))), Part::Steps(steps)) => {
+                let had = match had {
+                    Some(Part::Steps(s)) => &s[..],
+                    _ => &[],
+                };
+                if had.len() > steps.len() {
+                    return None;
+                }
+                let new = steps.iter().enumerate();
+                let new: Vec<_> = new.filter(|(k, s)| had.get(*k) != Some(*s)).collect();
+                if !new.is_empty() {
+                    more.push(More::Steps(n, new));
+                }
+            }
             _ => return None,
         }
     }
     Some(more)
+}
+
+/// Puts `more` in the copy of what the page has: the whole answer is not copied for each word.
+fn put(had: &mut Item, more: &[More]) {
+    let Item::Answer { parts, .. } = had else {
+        return;
+    };
+    for m in more {
+        match m {
+            More::Text(n, t) => match parts.get_mut(*n) {
+                Some(Part::Text(had)) => had.push_str(t),
+                _ => parts.push(Part::Text((*t).to_string())),
+            },
+            More::Steps(n, steps) => {
+                if parts.len() <= *n {
+                    parts.push(Part::Steps(Vec::new()));
+                }
+                let Some(Part::Steps(had)) = parts.get_mut(*n) else {
+                    continue;
+                };
+                for (k, s) in steps {
+                    match had.get_mut(*k) {
+                        Some(h) => *h = (*s).clone(),
+                        None => had.push((*s).clone()),
+                    }
+                }
+            }
+        }
+    }
 }
 
 impl Sent {
@@ -553,13 +605,23 @@ impl Sent {
                 continue;
             }
             match grown(&had.0, i) {
-                Some(texts) => {
-                    let one = |(part, text): (usize, &str)| json!({"t": "append", "chat": self.chat, "item": n, "part": part, "text": text});
-                    more.extend(texts.into_iter().map(one));
+                Some(new) => {
+                    put(&mut had.0, &new);
+                    more.extend(new.iter().map(|m| match m {
+                        More::Text(part, text) => {
+                            json!({"t": "append", "chat": self.chat, "item": n, "part": part, "text": text})
+                        }
+                        More::Steps(part, steps) => {
+                            let set: Vec<Value> = steps.iter().map(|(k, s)| json!([k, step(s)])).collect();
+                            json!({"t": "steps", "chat": self.chat, "item": n, "part": part, "set": set})
+                        }
+                    }));
                 }
-                None => set.push(n),
+                None => {
+                    set.push(n);
+                    *had = (i.clone(), waits);
+                }
             }
-            *had = (i.clone(), waits);
         }
         let mut out = Vec::new();
         if !set.is_empty() || shorter || rest != self.rest {

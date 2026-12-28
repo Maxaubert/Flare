@@ -125,30 +125,33 @@ impl Diff {
             path: path.into(),
             ..Diff::default()
         };
-        let (mut old, mut new, mut inside) = (0u32, 0u32, false);
+        let (mut old, mut new) = (0u32, 0u32);
+        // How many lines of each side the hunk still has. What stands after them is no line of the file: Codex writes
+        // "Moved to: path" under the last hunk.
+        let (mut olds, mut news) = (0u32, 0u32);
         for l in text.lines() {
-            if let Some((o, n)) = l.strip_prefix("@@ -").and_then(starts) {
-                (old, new, inside) = (o, n, true);
-                continue;
-            }
-            if !inside {
+            if (olds, news) == (0, 0) {
+                if let Some(at) = l.strip_prefix("@@ -").and_then(starts) {
+                    ((old, olds), (new, news)) = at;
+                }
                 continue;
             }
             let mut c = l.chars();
             match c.next() {
                 Some('+') => {
                     d.push('+', None, Some(new), c.as_str());
-                    new = new.saturating_add(1);
+                    (new, news) = (new.saturating_add(1), news.saturating_sub(1));
                 }
                 Some('-') => {
                     d.push('-', Some(old), None, c.as_str());
-                    old = old.saturating_add(1);
+                    (old, olds) = (old.saturating_add(1), olds.saturating_sub(1));
                 }
                 // "\ No newline at end of file"
                 Some('\\') => {}
                 _ => {
                     d.push(' ', Some(old), Some(new), c.as_str());
-                    (old, new) = (old.saturating_add(1), new.saturating_add(1));
+                    (old, olds) = (old.saturating_add(1), olds.saturating_sub(1));
+                    (new, news) = (new.saturating_add(1), news.saturating_sub(1));
                 }
             }
         }
@@ -156,11 +159,15 @@ impl Diff {
     }
 }
 
-/// The two line numbers of `12,3 +12,4 @@`.
-fn starts(s: &str) -> Option<(u32, u32)> {
+/// Where each side of `12,3 +12,4 @@` starts, and how many lines it has (one when it does not say).
+fn starts(s: &str) -> Option<((u32, u32), (u32, u32))> {
     let (old, rest) = s.split_once(" +")?;
-    let first = |s: &str| s.split([',', ' ']).next()?.parse().ok();
-    Some((first(old)?, first(rest)?))
+    let (new, _) = rest.split_once(" @@")?;
+    let side = |s: &str| match s.split_once(',') {
+        Some((at, n)) => Some((at.parse().ok()?, n.parse().ok()?)),
+        None => Some((s.parse().ok()?, 1)),
+    };
+    Some((side(old)?, side(new)?))
 }
 
 /// What one of Claude Code's own tools changes, by the input it was given.
@@ -262,7 +269,7 @@ mod tests {
             {"path": "new.txt", "kind": {"type": "add"}, "diff": "hi\n"},
             {"path": "old.txt", "kind": {"type": "delete"}, "diff": "a\nb\n"},
             {"path": "c.txt", "kind": {"type": "update"},
-             "diff": "--- a/c.txt\n+++ b/c.txt\n@@ -7,3 +7,3 @@ fn x\n same\n-- was\n+is\n\\ No newline at end of file\n"},
+             "diff": "--- a/c.txt\n+++ b/c.txt\n@@ -7,2 +7,2 @@ fn x\n same\n-- was\n+is\n\\ No newline at end of file\n@@ -20 +20 @@\n-x\n+y\n\n\nMoved to: d.txt"},
             {"path": "moved.txt", "kind": {"type": "update"}, "diff": ""}
         ]));
         assert_eq!(d.len(), 3);
@@ -273,8 +280,11 @@ mod tests {
             [
                 (' ', Some(7), Some(7), "same"),
                 ('-', Some(8), None, "- was"),
-                ('+', None, Some(8), "is")
-            ]
+                ('+', None, Some(8), "is"),
+                ('-', Some(20), None, "x"),
+                ('+', None, Some(20), "y")
+            ],
+            "the line about the move is no line of the file"
         );
         // Not what we know: no diff, and no harm.
         assert_eq!(of_codex(&json!(null)), []);

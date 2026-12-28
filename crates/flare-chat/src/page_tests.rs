@@ -297,22 +297,26 @@ fn only_what_changed_is_sent() {
     c.tick(5000);
     assert_eq!(s.news(&c, &head), [] as [Value; 0]);
 
+    // A new part, and what comes after it, in their order. What stands before them is not sent again.
     play(&mut c, vec![step("s"), text("\n\nEnd")]);
     let m = s.news(&c, &head);
-    let parts = &m[0]["set"][0][1]["parts"];
-    assert_eq!(parts[1]["steps"][0]["kind"], "edit");
-    assert_eq!(parts[1]["steps"][0]["ok"], Value::Null);
+    assert_eq!((m.len(), &m[0]["t"], &m[0]["part"]), (2, &json!("steps"), &json!(1)));
+    let one = &m[0]["set"][0];
+    assert_eq!((&one[0], &one[1]["kind"], &one[1]["ok"]), (&json!(0), &json!("edit"), &Value::Null));
     // The diff says what changes: the raw texts do not come beside it.
     assert_eq!(
-        parts[1]["steps"][0]["input"],
+        one[1]["input"],
         json!([["file_path", "a.rs"]])
     );
     assert_eq!(
-        parts[1]["steps"][0]["diffs"],
+        one[1]["diffs"],
         json!([{"path": "a.rs", "add": 1, "del": 1, "more": false,
             "lines": [["-", null, null, "a"], ["+", null, null, "b"]]}])
     );
-    assert_eq!(parts[2], json!({"p": "text", "text": "End"}));
+    assert_eq!(
+        m[1],
+        json!({"t": "append", "chat": "7", "item": 1, "part": 2, "text": "End"})
+    );
     play(&mut c, vec![text("ing")]);
     assert_eq!(s.news(&c, &head)[0]["part"], 2);
 
@@ -508,4 +512,114 @@ fn an_answer_must_fit_the_question_that_is_open() {
     .clone();
     assert_eq!(m["asks"][0]["words"], false);
     assert!(!s.takes(&c, "once", &Reply::DenyWith("x".into())));
+}
+
+/// What the page has after the messages `all`: as chat.js puts them together.
+fn page(has: &mut Vec<Value>, all: &[Value]) {
+    for m in all {
+        let at = |k: &str| usize::try_from(m[k].as_u64().unwrap()).unwrap();
+        if m["t"] == "chat" {
+            has.resize(at("len"), Value::Null);
+            for s in m["set"].as_array().unwrap() {
+                has[usize::try_from(s[0].as_u64().unwrap()).unwrap()] = s[1].clone();
+            }
+            continue;
+        }
+        let (part, parts) = (
+            at("part"),
+            has[at("item")]["parts"].as_array_mut().unwrap(),
+        );
+        assert!(part <= parts.len(), "a part comes after the one before it");
+        if m["t"] == "append" {
+            if part == parts.len() {
+                parts.push(json!({"p": "text", "text": ""}));
+            }
+            let t = format!(
+                "{}{}",
+                parts[part]["text"].as_str().unwrap(),
+                m["text"].as_str().unwrap()
+            );
+            parts[part]["text"] = t.into();
+        } else {
+            if part == parts.len() {
+                parts.push(json!({"p": "steps", "steps": []}));
+            }
+            let steps = parts[part]["steps"].as_array_mut().unwrap();
+            for s in m["set"].as_array().unwrap() {
+                let k = usize::try_from(s[0].as_u64().unwrap()).unwrap();
+                if k == steps.len() {
+                    steps.push(s[1].clone());
+                } else {
+                    steps[k] = s[1].clone();
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn piece_by_piece_the_page_has_the_same_as_all_at_once() {
+    let head = Head::default();
+    let done = |id: &str| Event::StepDone {
+        id: id.into(),
+        ok: true,
+    };
+    let all = vec![
+        Event::Took("m".into()),
+        text("One"),
+        step("1"),
+        step("2"),
+        done("2"),
+        text("Two"),
+        text(" and"),
+        done("1"),
+        step("3"),
+        Event::Took("later".into()),
+        text("Three"),
+        done("3"),
+        Event::TurnEnd(End::Done),
+    ];
+    // News after each event, and after every second and fifth: more than one thing came between.
+    for every in [1, 2, 5] {
+        let (mut c, mut s, mut has) = (Chat::default(), Sent::default(), Vec::new());
+        s.show("7");
+        c.sent("m", "Hi");
+        page(&mut has, &s.news(&c, &head));
+        c.sent("later", "And this");
+        for (n, e) in all.iter().enumerate() {
+            c.apply(e.clone());
+            if n % every == 0 || n + 1 == all.len() {
+                page(&mut has, &s.news(&c, &head));
+                let want: Vec<Value> = c
+                    .items
+                    .iter()
+                    .map(|i| item(i, matches!(i, Item::Mine { id, .. } if c.waits(id))))
+                    .collect();
+                assert_eq!(has, want, "after {n}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_step_does_not_send_the_others_again() {
+    let (mut c, mut s, head) = (Chat::default(), Sent::default(), Head::default());
+    s.show("7");
+    c.sent("m", "Hi");
+    play(&mut c, vec![Event::Took("m".into())]);
+    for n in 0..300 {
+        play(&mut c, vec![step(&n.to_string())]);
+    }
+    s.news(&c, &head);
+    play(
+        &mut c,
+        vec![Event::StepDone {
+            id: "7".into(),
+            ok: false,
+        }],
+    );
+    let m = s.news(&c, &head);
+    assert_eq!(m.len(), 1);
+    assert_eq!(m[0]["set"].as_array().unwrap().len(), 1);
+    assert_eq!((&m[0]["set"][0][0], &m[0]["set"][0][1]["ok"]), (&json!(7), &json!(false)));
 }

@@ -8,8 +8,14 @@ const Md = (() => {
   const clean = (s) => s.replace(/[\u202a-\u202e\u2066-\u2069]/g, '');
   // A line longer than anybody reads is cut where it is shown (a copy has all of it): a megabyte of rare letters or
   // brackets in one line holds the page for many seconds.
-  const LINE = 20000;
-  const short = (s) => (s.length > LINE ? s.split('\n').map((l) => (l.length > LINE ? `${l.slice(0, LINE)}\u2026` : l)).join('\n') : s);
+  const LINE = 20000, LINES = 20000, CELLS = 20000;
+  function short(s) {
+    if (s.length <= LINE) return s;
+    const all = s.split('\n'), some = all.length > LINES ? [...all.slice(0, LINES), '\u2026'] : all;
+    return some.map((l) => (l.length > LINE ? `${l.slice(0, LINE)}\u2026` : l)).join('\n');
+  }
+  // More than anybody reads: it is shown as it came.
+  const big = (s) => s.length > 400000 || (s.length > LINES && s.split('\n').length > LINES);
   const web = (u) => {
     try {
       const x = new URL(u);
@@ -74,8 +80,32 @@ const Md = (() => {
     return { path: m[1], line: Number(m[2]) };
   }
 
+  // The words of a drawn text, for a look at what a reader sees.
+  const words = (list) => list.map((n) => n.v ?? (n.c ? words(n.c) : '')).join('');
+  // The site that the name of a link says it goes to, or null. What does not show in it hides nothing.
+  function says(name) {
+    if (name.length > 4000) return '';
+    const s = name.replace(/[\p{C}\p{M}\u115f\u1160\u3164\uffa0]/gu, '').replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}/]{1,50}$/gu, '');
+    const m = /^(?:[a-z]+:\/\/)?(?:[^\s/@]*@)?([\p{L}\p{N}_-]+(?:[.\u3002\uff0e][\p{L}\p{N}_-]+)+)(?:[/\\:?#]\S*)?$/iu.exec(s) || /https?:\/\/(?:[^\s/@]*@)?([^\s/\\:?#]+)/i.exec(s);
+    // "3.5" and "v2.0.1" are versions.
+    if (!m || /^v?\d+(?:\.\d+){1,2}$/i.test(m[1])) return null;
+    const u = web(`https://${m[1]}`);
+    return u ? u.hostname : m[1].toLowerCase();
+  }
+  // Without the marks at its end that end the sentence. The bracket that closes the sentence is not the address's.
+  function ended(u) {
+    let e = u.length, open = 0;
+    for (const c of u) if (c === '(') open++; else if (c === ')') open--;
+    for (; e; e--) {
+      const c = u[e - 1];
+      if (c === ')' && open < 0) open++; else if (!'.,;:!?*_~]'.includes(c)) break;
+    }
+    return u.slice(0, e);
+  }
+
   const STOP = /[`*_~[!\\h\u27e6]/g, PLAIN = /https?:\/\/[^\s<>"'`\u27e6\u27e7]+/y;
-  function inline(src, depth = 0) {
+  // `bare`: the name of a link, which has no link of its own in it.
+  function inline(src, depth = 0, bare = false) {
     const s = depth ? src : short(src), out = [], find = finder(s);
     const text = (v) => {
       const l = out[out.length - 1];
@@ -84,11 +114,10 @@ const Md = (() => {
     if (depth > DEPTH) { text(s); return out; }
     const link = (u, label, image) => {
       // The name of a link may not hide where it goes: a name that is another address gets the real one beside it.
-      const plain = image || label.length > 300 ? null : /^\s*(?:https?:\/\/)?([\w-]+(?:\.[\w-]+)+)(?:[/:?#]\S*)?\s*$/i.exec(label);
-      const says = plain && plain[1].toLowerCase().replace(/^www\./, '');
-      const real = u.hostname.replace(/^www\./, '');
-      const host = image || (says && says !== real) ? u.host : '';
-      const c = label.trim() ? inline(label, DEPTH) : [{ t: 'text', v: image ? 'Picture' : u.href }];
+      let c = inline(label, DEPTH - 2, true);
+      const name = words(c), site = says(name), own = (s) => s.replace(/^www\./, '');
+      if (!name.replace(/[\p{C}\p{Z}]/gu, '')) c = [{ t: 'text', v: image ? 'Picture' : u.href }];
+      const host = image || (site !== null && own(site) !== own(u.hostname)) ? u.host : '';
       out.push({ t: 'a', href: u.href, host, c });
     };
     let i = 0;
@@ -102,12 +131,9 @@ const Md = (() => {
       let n = 1;
       if (c === 'h') {
         PLAIN.lastIndex = i;
-        const hit = /\w/.test(s[i - 1] || '') ? null : PLAIN.exec(s);
+        const hit = bare || /\w/.test(s[i - 1] || '') ? null : PLAIN.exec(s);
         if (hit) {
-          let u = hit[0].replace(/[.,;:!?*_~\]]+$/, '');
-          // The bracket that closes the sentence is not the address's.
-          while (u.endsWith(')') && u.split(')').length > u.split('(').length && u.length < 4000) u = u.slice(0, -1).replace(/[.,;:!?*_~\]]+$/, '');
-          const to = web(u);
+          const u = ended(hit[0]), to = web(u);
           if (to) { out.push({ t: 'a', href: to.href, host: '', c: [{ t: 'text', v: u }] }); i += u.length; continue; }
           n = hit[0].length;
         }
@@ -115,12 +141,14 @@ const Md = (() => {
         if (/[\\`*_{}[\]()#+\-.!~|>]/.test(s[i + 1] || '')) { text(s[i + 1]); i += 2; continue; }
       } else if (c === '\u27e6') {
         const e = find.char('\u27e7', i), v = e === -1 || e - i > 1100 ? '' : s.slice(i + 1, e).trim();
-        if (v && !v.includes('\n')) { const f = file(v) || { path: v, line: null }; out.push({ t: 'file', ...f }); i = e + 1; continue; }
+        if (v && !bare && !v.includes('\n')) { const f = file(v) || { path: v, line: null }; out.push({ t: 'file', ...f }); i = e + 1; continue; }
       } else if (c === '`') {
         while (s[i + n] === '`') n++;
         const e = find.run('`', n, i + n);
         if (e !== -1) {
-          const v = s.slice(i + n, e).replace(/\n/g, ' ').replace(/^ (.*[^ ].*) $/, '$1'), f = file(v);
+          let v = s.slice(i + n, e).replace(/\n/g, ' ');
+          if (v[0] === ' ' && v.endsWith(' ') && v.trim()) v = v.slice(1, -1);
+          const f = bare ? null : file(v);
           out.push(f ? { t: 'file', ...f } : { t: 'code', v });
           i = e + n;
           continue;
@@ -137,7 +165,7 @@ const Md = (() => {
         const opens = !/\s/.test(s[i + n] || ' ') && !(c === '_' && /\w/.test(s[i - 1] || ''));
         const e = opens && n <= (c === '~' ? 2 : 3) ? find.run(c, n, i + n) : -1;
         if (e !== -1) {
-          const inside = inline(s.slice(i + n, e), depth + 1);
+          const inside = inline(s.slice(i + n, e), depth + 1, bare);
           if (c === '~') out.push({ t: 's', c: inside });
           else if (n === 3) out.push({ t: 'b', c: [{ t: 'i', c: inside }] });
           else out.push({ t: n === 2 ? 'b' : 'i', c: inside });
@@ -154,7 +182,7 @@ const Md = (() => {
 
   // ---- Blocks ----
 
-  const FENCE = /^ {0,3}(`{3,}|~{3,})\s*([\w+#.-]*)/, ITEM = /^(\s*)([-*+]|\d{1,9}[.)])(?:\s+(.*))?$/, HEAD = /^ {0,3}(#{1,6})(?:[ \t]+(.*))?$/;
+  const FENCE = /^ {0,3}(`{3,}|~{3,})\s*([\w+#.-]*)/, ITEM = /^(\s*)([-*+]|\d{1,9}[.)])(?:\s+(.*))?$/s, HEAD = /^ {0,3}(#{1,6})(?:[ \t]+(.*))?$/s;
   const rule = (l) => l.length < 500 && /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(l);
   const quote = (l) => /^ {0,3}>/.test(l);
   const split = (l) => {
@@ -166,7 +194,7 @@ const Md = (() => {
   const marks = (l, next) => {
     if (next === undefined || next.length > 5000 || !l.includes('|') || !next.includes('-') || !/^[\s|:-]+$/.test(next)) return null;
     const m = split(next).map((c) => c.trim());
-    return m.every((c) => /^:?-+:?$/.test(c)) && m.length === split(l).length ? m : null;
+    return m.every((c) => /^:?-+:?$/.test(c)) && m.length <= 200 && m.length === split(l).length ? m : null;
   };
   const cells = (l) => split(l).map((c) => inline(c.trim().replace(/\\\|/g, '|')));
 
@@ -223,7 +251,7 @@ const Md = (() => {
       } else if ((m = marks(l, lines[i + 1]))) {
         const side = m.map((c) => (c.endsWith(':') ? (c.startsWith(':') ? 'center' : 'right') : ''));
         const head = cells(l), rows = [];
-        for (i += 2; i < lines.length && lines[i].includes('|') && lines[i].trim(); i++) rows.push(cells(lines[i]).slice(0, head.length));
+        for (i += 2; i < lines.length && lines[i].includes('|') && lines[i].trim() && rows.length * head.length < CELLS; i++) rows.push(cells(lines[i]).slice(0, head.length));
         out.push({ t: 'table', head, rows, side, at });
       } else {
         const body = [l.trimStart()];
@@ -304,6 +332,6 @@ const Md = (() => {
     }
   }
   // chat.js gives the pictures and the buttons that have one.
-  return { parse, inline, draw, file, clean, short, icon: null, button: null };
+  return { parse, inline, draw, file, clean, short, big, icon: null, button: null };
 })();
 if (typeof module !== 'undefined') module.exports = Md;

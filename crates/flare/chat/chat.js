@@ -75,7 +75,10 @@
     if (a.nodeName !== b.nodeName || (a.dataset && a.dataset.ask) !== (b.dataset && b.dataset.ask)) return a.replaceWith(b);
     if (a.nodeType === 3) {
       if (a.data === b.data) return;
-      if (b.data.startsWith(a.data)) a.appendData(b.data.slice(a.data.length)); else a.data = b.data;
+      // Only what is different is put in: what stands before it stays marked.
+      let n = 0;
+      while (n < a.data.length && a.data[n] === b.data[n]) n++;
+      a.replaceData(n, a.data.length - n, b.data.slice(n));
       return;
     }
     for (const { name } of [...a.attributes]) if (!b.hasAttribute(name)) a.removeAttribute(name);
@@ -101,11 +104,12 @@
   // ---- The state ----
 
   const EMPTY = { agent: 'claude', title: '', folder: '', state: 'idle', since: null, error: '', model: '', models: [], mode: '', modes: [], context: null, commands: [], asks: [], switch: 'none', older: false, plan: null, len: 0, from: 0 };
-  // What a reader opened, for each chat: it is there again when the chat is.
+  // What a reader opened, where the reader was, and what is half answered, for each chat: it is there again when the
+  // chat is.
   const kept = new Map();
   const fresh = (id) => ({
-    id, head: EMPTY, items: new Map(), files: [], ui: kept.get(id) || { open: new Set(), shut: new Set(), top: null },
-    base: null, stick: true, asked: false, target: null, stash: '', quiz: new Map(), slash: null, drafted: '',
+    id, head: EMPTY, items: new Map(), files: [], ui: kept.get(id) || { open: new Set(), shut: new Set(), top: null, quiz: new Map(), words: null },
+    base: null, stick: true, asked: false, target: null, stash: '', slash: null, drafted: '', goal: null,
   });
   let S = fresh('');
   let holdTill = 0, lastKey = -1e9, menu = null;
@@ -135,8 +139,7 @@
       if (!text.startsWith(this.text) || !this.text || this.big) { this.at = 0; this.n = 0; this.big = false; if (this.el.firstChild && this.el.className !== 'md') this.el.className = 'md'; }
       this.text = text;
       const rest = text.slice(this.at);
-      // More than anybody reads: it is shown as it came.
-      if (rest.length > 400000) {
+      if (Md.big(rest)) {
         this.big = true;
         this.el.className = 'md plain';
         fill(this.el, document.createTextNode(Md.clean(Md.short(text))));
@@ -147,14 +150,18 @@
       const nodes = [...box.childNodes];
       nodes.forEach((n, i) => { const had = this.el.childNodes[this.n + i]; if (had) keep(had, n); else this.el.append(n); });
       while (this.el.childNodes.length > this.n + nodes.length) this.el.lastChild.remove();
-      if (blocks.length > 1) {
-        const lines = blocks[blocks.length - 1].at;
-        let i = 0;
-        for (let k = 0; k < lines; k++) i = rest.indexOf('\n', i) + 1;
+      // The last line may be half of one: "1." begins a list, "1.5 m" does not. Until it ends, what stands before it is
+      // not done.
+      let done = blocks.length - 1, i = 0;
+      if (done > 0 && !rest.includes('\n', this.line(rest, blocks[done].at))) done--;
+      if (done > 0) {
+        i = this.line(rest, blocks[done].at);
         this.at += i;
-        this.n += blocks.length - 1;
+        this.n += done;
       }
     }
+    // Where line `n` begins.
+    line(s, n) { let i = 0; while (n--) i = s.indexOf('\n', i) + 1; return i; }
   }
   // As `grow`, and a code block stays wrapped.
   function keep(a, b) {
@@ -241,7 +248,7 @@
       if (had.text) had.text.set(p.text); else fill(had.el, drawSteps(p.steps, live));
       want.push(had.el);
     });
-    if (item.end === 'failed') want.push(h('div.alert', { role: 'alert' }, icon('circle-alert'), h('div', null, item.error || 'This did not work.')));
+    if (item.end === 'failed') want.push(h('div.alert', { role: 'alert' }, icon('circle-alert'), h('div', null, Md.short(item.error) || 'This did not work.')));
     if (!live && texts.length) want.push(h('div.row', null, pic('icon', 'copy-item', 'Copy message', 'copy', { 'data-n': n })));
     place(el, want);
   }
@@ -260,7 +267,7 @@
   function drawItem(n) {
     const it = S.items.get(n), { item } = it;
     if (item.k === 'ai') return drawAnswer(it, n);
-    if (item.k === 'note') { it.el.className = 'item divider'; return fill(it.el, document.createTextNode(Md.clean(item.text))); }
+    if (item.k === 'note') { it.el.className = 'item divider'; return fill(it.el, document.createTextNode(Md.clean(Md.short(item.text)))); }
     it.el.className = item.waits ? 'item me waits' : 'item me';
     fill(it.el,
       item.files.length ? h('div.attached', null, item.files.map((f) => h('span', null, icon('file'), f))) : null,
@@ -339,12 +346,16 @@
     if (!S.target) S.stash = field.value;
     const typed = S.target && S.target.kind !== 'questions' ? field.value : '';
     S.target = a;
-    setField(a ? (a.kind === 'questions' ? quiz(a).text[quiz(a).at] || '' : '') : S.stash || typed);
-    if (!a) S.stash = '';
+    const words = S.ui.words;
+    setField(!a ? S.stash || typed : a.kind === 'questions' ? quiz(a).text[quiz(a).at] || '' : words && words[0] === a.id ? words[1] : '');
+    if (a) return;
+    // What was meant for a question that is gone is a message now, and the app must have it.
+    S.stash = '';
+    if (field.value !== S.drafted && !drafting) drafting = setTimeout(draft, 300);
   }
   function quiz(a) {
-    let q = S.quiz.get(a.id);
-    if (!q) S.quiz.set(a.id, q = { at: 0, picks: a.questions.map(() => new Set()), text: a.questions.map(() => '') });
+    let q = S.ui.quiz.get(a.id);
+    if (!q) S.ui.quiz.set(a.id, q = { at: 0, picks: a.questions.map(() => new Set()), text: a.questions.map(() => '') });
     return q;
   }
   const answered = (a, q) => q.picks[q.at].size > 0 || (a.questions[q.at].free && !!q.text[q.at].trim());
@@ -356,7 +367,7 @@
     if (had) p.delete(n); else p.add(n);
     drawDock();
     const at = q.at;
-    if (!one.many && !had && at < a.questions.length - 1) setTimeout(() => { if (S.target === a && q.at === at && p.has(n)) go(a, 1); }, calm.matches ? 0 : 200);
+    if (!one.many && !had && at < a.questions.length - 1) setTimeout(() => { if (S.target && S.target.id === a.id && q.at === at && p.has(n)) go(S.target, 1); }, calm.matches ? 0 : 200);
   }
   function go(a, by) {
     const q = quiz(a), last = a.questions.length - 1;
@@ -371,7 +382,7 @@
       return drawAnswers();
     }
     q.at = Math.min(last, Math.max(0, q.at + by));
-    if (S.target === a) setField(q.text[q.at]);
+    if (S.target && S.target.id === a.id) setField(q.text[q.at]);
     hold(by > 0 ? 250 : 0);
     drawDock();
   }
@@ -391,7 +402,7 @@
   const small = (act, name, set, cls = 'button.ghost') => h(cls, { 'data-do': act, ...set }, name);
   function drawDock() {
     const { head, target } = S, ask = head.asks[0], q = ask && ask.kind === 'questions' ? ask : null, up = [];
-    if (head.state === 'failed' && head.error) up.push(h('div.note.bad', { role: 'alert' }, icon('circle-alert'), h('p', null, head.error)));
+    if (head.state === 'failed' && head.error) up.push(h('div.note.bad', { role: 'alert' }, icon('circle-alert'), h('p', null, Md.short(head.error))));
     const most = target ? WORDS : MESSAGE, long = field.value.length > most;
     if (long) up.push(h('div.note.bad', { role: 'alert' }, icon('circle-alert'), h('p', null, `This is too long to send: ${most.toLocaleString('en')} characters at most.`)));
     if (head.switch === 'waits') up.push(h('div.note', null, icon('terminal'), h('p', null, 'Switches when this turn ends'), small('stay', 'Stay here'), small('stop-go', 'Stop and switch', null, 'button.ghost.main')));
@@ -546,7 +557,7 @@
   const marking = () => { const s = getSelection(); return s && !s.isCollapsed && s.anchorNode && log.contains(s.anchorNode); };
   function follow() {
     if (S.stick && !marking()) log.scrollTop = log.scrollHeight;
-    const b = $('down'), away = !S.stick && room() > 60;
+    const b = $('down'), away = (!S.stick || marking()) && room() > 60;
     if (b.hidden === away) { b.hidden = !away; fill(b, away ? [icon('chevron-down'), document.createTextNode('Scroll to end')] : []); }
   }
   let seen = 0;
@@ -590,7 +601,11 @@
   function onChat(m) {
     if (m.all || m.chat !== S.id) {
       if (!m.all) return;
-      if (S.id) { S.ui.top = S.stick ? null : log.scrollTop; kept.delete(S.id); kept.set(S.id, S.ui); if (kept.size > 50) kept.delete(kept.keys().next().value); }
+      if (S.id) {
+        S.ui.top = S.stick ? null : S.goal || spot();
+        S.ui.words = S.target && S.target.kind !== 'questions' && field.value ? [S.target.id, field.value] : null;
+        kept.delete(S.id); kept.set(S.id, S.ui); if (kept.size > 50) kept.delete(kept.keys().next().value);
+      }
       const same = m.chat === S.id, old = S;
       closeMenu(false);
       clearTimeout(settling);
@@ -602,6 +617,8 @@
       dirty.clear();
       plans.clear();
       S.stick = S.ui.top === null;
+      S.goal = S.ui.top;
+      seen = 0;
     }
     const was = S.head, head = {};
     for (const k of HEAD) head[k] = m[k] ?? EMPTY[k];
@@ -609,7 +626,9 @@
     S.base = head.since === null ? null : now() - head.since;
     const first = [...S.items.keys()].reduce((a, b) => Math.min(a, b), Infinity), anchor = head.from < first && S.items.get(first), y = anchor && anchor.el.getBoundingClientRect().top;
     for (const n of [...S.items.keys()]) if (n >= head.len || n < head.from) { S.items.get(n).el.remove(); S.items.delete(n); }
-    const set = [...(m.set || [])].sort((a, b) => b[0] - a[0]);
+    const set = (m.set || []).filter(([n]) => n >= head.from && n < head.len).sort((a, b) => b[0] - a[0]);
+    // An answer can come in above a message that waits: that message is not a new one.
+    const mine = new Set([...S.items.values()].map((i) => i.item.id));
     let sent = false;
     for (const [n, item] of set) {
       let it = S.items.get(n);
@@ -619,7 +638,7 @@
         let next = n + 1;
         while (next < head.len && !S.items.has(next)) next++;
         list.insertBefore(it.el, S.items.has(next) ? S.items.get(next).el : null);
-        if (item.k === 'me' && !m.all && head.from >= was.from) sent = true;
+        if (item.k === 'me' && !mine.has(item.id) && !m.all && head.from >= was.from) sent = true;
       }
       it.item = item;
       S.items.set(n, it);
@@ -630,13 +649,13 @@
     if (sent) S.stick = true;
     if (head.from < was.from || !head.older) S.asked = false;
 
+    for (const id of S.ui.quiz.keys()) if (!head.asks.some((a) => a.id === id)) S.ui.quiz.delete(id);
     const ids = (x) => x.asks.map((a) => a.id).join('\n');
     if (ids(was) !== ids(head)) {
       hold(HOLD);
       if (menu && menu.answers) closeMenu(false);
       // One is answered: who was at the end follows it again.
       if (S.back && head.asks.length < was.asks.length) { S.stick = true; S.back = false; }
-      for (const id of S.quiz.keys()) if (!head.asks.some((a) => a.id === id)) S.quiz.delete(id);
       // What stands there keeps its place when one more question comes under it.
       if (was.asks.length && head.asks.length > was.asks.length && was.asks.every((a, i) => a.id === head.asks[i].id)) { S.back = S.back || S.stick; S.stick = false; }
       else if (head.asks.length && !was.asks.length) say(`${agentName()} needs you: ${head.asks[0].title || (head.asks[0].kind === 'plan' ? 'a plan' : 'a question')}`);
@@ -651,9 +670,33 @@
     if (menu && menu.models) drawMenu();
     flush();
     if (anchor && anchor.el.isConnected && !S.stick) log.scrollTop += anchor.el.getBoundingClientRect().top - y;
-    if (m.all && S.ui.top !== null) log.scrollTop = S.ui.top;
+    seek();
   }
+  // The item at the top of what is read, and how far from the top it stands. Not a number of pixels from the chat's start:
+  // what was not drawn yet has only a guessed height.
+  function spot() {
+    const top = log.getBoundingClientRect().top;
+    for (const [n, { el }] of [...S.items].sort((a, b) => a[0] - b[0])) { const b = el.getBoundingClientRect(); if (b.bottom > top) return [n, b.top - top]; }
+    return null;
+  }
+  // Goes to where the reader was. The items on the way get their real height only when they are drawn, so it takes a few
+  // frames; and what was older than the page has now is asked for.
+  function seek(times = 8) {
+    if (!S.goal) return;
+    const [n, y] = S.goal, it = S.items.get(n), mine = S;
+    if (!it) { if (n < S.head.from && S.head.older) older(); else S.goal = null; return; }
+    log.scrollTop += it.el.getBoundingClientRect().top - log.getBoundingClientRect().top - y;
+    if (times) requestAnimationFrame(() => { if (S === mine) seek(times - 1); }); else S.goal = null;
+  }
+  for (const t of ['wheel', 'pointerdown', 'keydown']) window.addEventListener(t, () => { S.goal = null; }, { passive: true, capture: true });
   const say = (text) => { $('said').textContent = text; };
+  // The part that a message is about. One that is not there yet comes at the end.
+  function partOf({ item, part }, make) {
+    const it = S.items.get(item), parts = it && it.item.k === 'ai' && it.item.end === null && it.item.parts;
+    if (!parts) return null;
+    if (part === parts.length) parts.push(make());
+    return parts[part];
+  }
 
   const IN = {
     theme(m) {
@@ -665,9 +708,15 @@
     },
     chat: onChat,
     append(m) {
-      const it = S.items.get(m.item), p = it && it.item.k === 'ai' && it.item.parts[m.part];
+      const p = partOf(m, () => ({ p: 'text', text: '' }));
       if (!p || p.p !== 'text') return;
       p.text += m.text;
+      later(m.item);
+    },
+    steps(m) {
+      const p = partOf(m, () => ({ p: 'steps', steps: [] }));
+      if (!p || p.p !== 'steps') return;
+      for (const [n, s] of m.set) if (n <= p.steps.length) p.steps[n] = s;
       later(m.item);
     },
     draft(m) {
@@ -737,7 +786,7 @@
       hold(HOLD);
       return drawAnswers();
     }
-    if ((!text && !S.files.length) || field.value.length > MESSAGE) return;
+    if (!S.id || (!text && !S.files.length) || field.value.length > MESSAGE) return;
     if (!post('say', { text, files: S.files.map((f) => f.id) })) return;
     clearTimeout(drafting);
     drafting = 0;
@@ -844,6 +893,13 @@
     e.preventDefault();
     return true;
   }
+  // The next mode, as in the terminal. A key alone never turns every question off: that mode is picked in the menu.
+  function nextMode() {
+    const all = S.head.modes.filter((m) => m.id !== 'bypassPermissions'), m = all[(all.findIndex((m) => m.id === S.head.mode) + 1) % all.length];
+    if (!m || m.id === S.head.mode) return;
+    post('mode', { id: m.id });
+    say(m.name);
+  }
   document.addEventListener('keydown', (e) => {
     if (e.isComposing || e.keyCode === 229) return;
     const { key } = e, altgr = e.getModifierState('AltGraph'), typing = key.length === 1 && ((!e.ctrlKey && !e.altKey && !e.metaKey) || altgr || (mac && e.altKey && !e.ctrlKey && !e.metaKey));
@@ -864,6 +920,7 @@
     if (digit && a && a.kind === 'questions' && !S.ui.shut.has('q' + a.id)) { e.preventDefault(); if (!e.repeat) pick(a, Number(digit[1]) - 1); return; }
     if (e.target === field && !e.ctrlKey && !e.altKey && !e.metaKey && !/^F\d+$/.test(key)) {
       if (S.slash && S.slash.all.length && !e.shiftKey && step(e, S.slash.all.length, S.slash.at, (at) => { S.slash.at = at; drawDock(); const on = document.querySelector('#slash [aria-selected=true]'); if (on) on.scrollIntoView({ block: 'nearest' }); }, useSlash)) return;
+      if (key === 'Tab' && e.shiftKey && S.head.modes.length > 1) { e.preventDefault(); if (!e.repeat) nextMode(); return; }
       if (key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (!e.repeat) send(); return; }
       if (key === 'PageUp' || key === 'PageDown') { e.preventDefault(); log.scrollBy({ top: (key === 'PageUp' ? -.9 : .9) * log.clientHeight }); }
       return;

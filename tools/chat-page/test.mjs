@@ -456,6 +456,220 @@ test('insert, hold, copied, focus and theme', 'asks', async (p) => {
   assert.deepEqual(await p.run(() => { const s = document.documentElement.style, c = getComputedStyle(document.body); return [document.documentElement.className, s.getPropertyValue('--accent'), s.getPropertyValue('--onAccent') === 'x;}', s.getPropertyValue('--bg'), c.fontSize]; }), ['light', '#123456', false, '', '21px']);
 });
 
+test('marked words live on in the paragraph that is written', 'empty', async (p) => {
+  const r = await p.run(async () => {
+    const c = CHATS, out = [];
+    for (const [had, more] of [['Some marked words and **bold te', 'xt** follow'], ['Some marked words and `co', 'de` here'], ['Some marked words and [a li', 'nk](https://a.b) x'], ['Some marked words\nand a line', '\n\nnext\n\n- a']]) {
+      app.tell({ t: 'chat', all: true, ...c.make([{ k: 'ai', parts: [c.text(`First\n\n${had}`)], end: null, error: '', took: null }]) });
+      await new Promise(requestAnimationFrame);
+      getSelection().setBaseAndExtent(document.querySelectorAll('.live p')[1].firstChild, 5, document.querySelectorAll('.live p')[1].firstChild, 17);
+      for (const x of more) { app.tell({ t: 'append', item: 0, part: 0, text: x }); await new Promise(requestAnimationFrame); }
+      out.push(String(getSelection()));
+    }
+    return out;
+  });
+  assert.deepEqual(r, Array(4).fill('marked words'));
+});
+
+test('any text, streamed in any pieces, is the same as at once', 'empty', async (p) => {
+  const r = await p.run(async () => {
+    const T = ['*', '**', '_', '`', '```\n', '\n', '\n', '\n\n', '- ', '-', '1', '. ', '.5', '# ', '#', '> ', '|', '--', '|a|b|\n|-|-|\n|1|2|\n', 'abc', 'd e', ' ', '    ', '[x](https://a.b)', '~~', '[ ] ', '\r\n'];
+    let seed = 7;
+    const rnd = (n) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (seed >> 8) % n; }, c = CHATS, bad = [];
+    const show = (text) => app.tell({ t: 'chat', all: true, ...c.make([{ k: 'ai', parts: [c.text(text)], end: null, error: '', took: null }]) });
+    const kept = ['costs\n3.5 dollars\n\nx', '- a\n1.5 b', 'Intro\n**Bold** text', 'a\n#tag', '- a\n\n- b\n\nc', 'a | b\n--|--\n1 | 2\n\nz'];
+    for (let i = 0; i < 300; i++) {
+      let s = kept[i] || '';
+      if (!s) for (let k = rnd(30) + 2; k > 0; k--) s += T[rnd(T.length)];
+      show(s);
+      const once = document.querySelector('.md')?.cloneNode(true);
+      show('');
+      // The app sends a `chat` after each piece here, so that each is drawn at once.
+      for (let k = 0; k < s.length;) { const n = i < kept.length ? 1 : 1 + rnd(4); app.tell({ t: 'append', item: 0, part: 0, text: s.slice(k, k + n) }); app.tell({ ...app.last, all: false, set: [] }); k += n; }
+      const now = document.querySelector('.md');
+      if (once?.childNodes.length && !once.isEqualNode(now)) bad.push([s, once.innerHTML, now?.innerHTML]);
+    }
+    return bad.slice(0, 3);
+  });
+  assert.deepEqual(r, []);
+});
+
+test('no text is slow because of how it is made', 'empty', async (p) => {
+  const slow = await p.run(() => {
+    const R = (s, n) => s.repeat(n), out = [], c = CHATS;
+    const all = { code: '` ' + R('a b \n', 80000) + 'x`', dots: R('https://a' + R('.', 19000) + 'x\n', 20), item: R('- ' + R(' ', 19000) + 'x\u2028y\n', 20), head: '# ' + R(' ', 390000) + 'x\u2028y', table: R('|a', 1000) + '|\n' + R('|-', 1000) + '|\n' + R(R('|a', 1000) + '|\n', 150), fence: R('`', 1e5) + '\n' + R(R('`', 499) + '\n', 500), lines: R('a\n\n', 130000), items: R('- a\n', 99000), rules: R('---\n', 99000), brackets: R('https://a.b/' + R(')', 3900) + ' ', 90), quotes: R(R('> ', 50) + '\n', 3900) };
+    for (const [name, s] of Object.entries(all)) {
+      const once = () => { const from = performance.now(); app.tell({ t: 'chat', all: true, ...c.make([{ k: 'ai', parts: [c.text(s)], end: null, error: '', took: null }]) }); document.body.offsetHeight; return performance.now() - from; };
+      const a = once(), ms = a < 1500 ? a : Math.min(a, once());
+      if (ms > 1500) out.push([name, Math.round(ms)]);
+    }
+    return out;
+  });
+  assert.deepEqual(slow, []);
+});
+
+test('a megabyte in every other field does not hold the page up', 'empty', async (p) => {
+  const slow = await p.run(() => {
+    const c = CHATS, out = [], ask = c.plays.asks().asks[0], quiz = c.plays.question().asks[0];
+    for (const [kind, s] of [['one line', 'x y'.repeat(33e4)], ['lines', 'ab\n'.repeat(33e4)]]) {
+      const all = {
+        me: [[{ k: 'me', id: '1', text: s, files: [], waits: false }]], note: [[{ k: 'note', text: s }]], error: [[{ k: 'ai', parts: [], end: 'failed', error: s, took: 1 }]],
+        failed: [[], { state: 'failed', error: s }], title: [[], { title: s, folder: s }], permission: [[], { state: 'needs', asks: [{ ...ask, detail: [['command', s]] }] }],
+        question: [[], { state: 'needs', asks: [{ ...quiz, questions: [{ ...quiz.questions[0], text: s, options: [[s, s]] }] }] }], plan: [[], { state: 'needs', asks: [{ id: 'l', kind: 'plan', plan: s, detail: [], modes: [] }] }],
+        step: [[{ k: 'ai', parts: [c.steps({ ...c.step('1', 'run', s, [['command', s]]), ok: null })], end: null, error: '', took: null }]],
+      };
+      for (const [name, [items, more]] of Object.entries(all)) {
+        const once = () => { const from = performance.now(); app.tell({ t: 'chat', all: true, ...c.make(items, more) }); document.body.offsetHeight; return performance.now() - from; };
+        const a = once(), ms = a < 1500 ? a : Math.min(a, once());
+        if (ms > 1500) out.push([name, kind, Math.round(ms)]);
+      }
+    }
+    return out;
+  });
+  assert.deepEqual(slow, []);
+});
+
+test('a link cannot hide where it goes, and its name has no link of its own', 'empty', async (p) => {
+  const r = await p.run(() => {
+    const c = CHATS, names = ['**good.com**', '`good.com`', 'good\\.com', 'go\u200bod.com', 'good.com.', '(good.com)', 'https://good.com', 'see https://good.com/x now', 'g\u043e\u043ed.com', '\u27e6good.com\u27e7', 'x@good.com', 'www.good.com'], fine = ['the page', 'evil.example', 'www.evil.example/a', '**Read** `it`', '3.5', 'v2.0.1'];
+    app.tell({ t: 'chat', all: true, ...c.make([{ k: 'ai', parts: [c.text([...names, ...fine].map((n) => `[${n}](https://evil.example/x)`).join('\n\n') + '\n\n[\u200b\u2060](https://evil.example/x)\n\n[src/a.rs:1](https://evil.example/x)')], end: 'done', error: '', took: null }]) });
+    const a = [...document.querySelectorAll('.md a')];
+    return { shown: a.filter((x) => x.querySelector('.host')).length, all: a.length, want: names.length, sum: names.length + fine.length + 2, to: [...new Set(a.map((x) => x.dataset.url))], empty: a.at(-2).textContent, inner: document.querySelectorAll('.md a a').length };
+  });
+  assert.deepEqual([r.shown, r.all, r.to, r.empty, r.inner], [r.want, r.sum, ['https://evil.example/x'], 'https://evil.example/x', 0]);
+});
+
+test('parts keep their order when they come one by one', 'empty', async (p) => {
+  const r = await p.run(async () => {
+    const c = CHATS, ai = { k: 'ai', parts: [], end: null, error: '', took: null };
+    app.chat = c.make([ai], { state: 'working', since: 0 });
+    app.tell({ t: 'chat', all: true, ...app.chat });
+    const step = (id, ok) => ({ ...c.step(id, 'read', `Read ${id}`), ok }), frame = () => new Promise(requestAnimationFrame);
+    app.tell({ t: 'append', item: 0, part: 0, text: 'One' });
+    app.tell({ t: 'steps', item: 0, part: 1, set: [[0, step('a', null)], [1, step('b', null)]] });
+    app.tell({ t: 'append', item: 0, part: 2, text: 'Two' });
+    await frame();
+    app.tell({ t: 'steps', item: 0, part: 1, set: [[1, step('b', false)]] });
+    app.tell({ t: 'append', item: 0, part: 2, text: ' and' });
+    app.tell({ t: 'steps', item: 0, part: 3, set: [[0, step('c', null)]] });
+    // What fits nothing changes nothing.
+    for (const m of [{ item: 9, part: 0 }, { item: 0, part: 9 }, { item: 0, part: 1 }, { item: -1, part: 0 }]) app.tell({ t: 'append', text: 'WRONG', ...m });
+    app.tell({ t: 'steps', item: 0, part: 0, set: [[0, step('WRONG', null)]] });
+    app.tell({ t: 'steps', item: 0, part: 1, set: [[7, step('WRONG', null)]] });
+    app.tell({ t: 'steps', chat: 'tab-9', item: 0, part: 1, set: [[0, step('WRONG', null)]] });
+    app.tell({ t: 'chat', all: false, ...app.chat, set: [[5, { k: 'note', text: 'WRONG' }]] });
+    await frame();
+    const live = [...document.querySelector('.item').querySelectorAll('.part')].map((e) => e.textContent.replace(/(.+)\1/, '$1'));
+    app.tell({ t: 'chat', all: false, ...app.chat, set: [[0, { ...ai, parts: [c.text('One'), c.steps(step('a', true), step('b', false)), c.text('Two and'), c.steps(step('c', true))], end: 'done', took: 1000 }]] });
+    app.tell({ t: 'append', item: 0, part: 0, text: 'LATE' });
+    await frame();
+    document.querySelector('.took-open').click();
+    return [live, [...document.querySelectorAll('.part')].map((e) => e.textContent), /WRONG|LATE/.test(document.body.innerText)];
+  });
+  assert.deepEqual(r, [['One', 'Read 1 fileRead a', 'Two and', 'Read c'], ['One', 'Read 2 files', 'Two and', 'Read 1 file'], false]);
+});
+
+test('an answer that comes in above a waiting message pulls nobody down', 'empty', async (p) => {
+  const r = await p.run(async () => {
+    const c = CHATS, wait = (ms) => new Promise((r) => setTimeout(r, ms)), log = document.getElementById('log');
+    const old = { k: 'ai', parts: [c.text('Old\n\n'.repeat(80))], end: 'done', error: '', took: null }, me = (id, waits) => ({ k: 'me', id, text: id, files: [], waits });
+    app.chat = c.make([old, me('a', false), me('b', true)], { state: 'working', since: 0 });
+    app.tell({ t: 'chat', all: true, ...app.chat });
+    await wait(100);
+    log.scrollTop = 200;
+    await wait(100);
+    app.tell({ t: 'chat', all: false, ...app.chat, len: 4, set: [[2, { ...old, parts: [c.text('New')], end: null }], [3, me('b', true)]] });
+    await wait(100);
+    const at = log.scrollTop;
+    // One of the person's own does.
+    app.tell({ t: 'chat', all: false, ...app.chat, len: 5, set: [[4, me('c', true)]] });
+    await wait(100);
+    return [at, log.scrollHeight - log.scrollTop - log.clientHeight < 2, [...document.querySelectorAll('.item')].slice(1).map((e) => e.querySelector('.bubble, .md').textContent)];
+  });
+  assert.deepEqual(r, [200, true, ['a', 'New', 'b', 'c']]);
+});
+
+test('the place in a chat is there again after another one', 'empty', async (p) => {
+  const r = await p.run(async () => {
+    const c = CHATS, wait = (ms) => new Promise((r) => setTimeout(r, ms)), log = document.getElementById('log');
+    const item = (n) => [n, { k: 'ai', parts: [c.text(`Answer ${n}\n\n`.repeat(1 + (n * 7) % 23))], end: 'done', error: '', took: null }], range = (a, b) => Array.from({ length: b - a }, (_, i) => item(a + i));
+    const first = () => app.tell({ t: 'chat', all: true, ...c.make([]), len: 300, from: 100, older: true, set: range(100, 300) });
+    const old = () => app.tell({ t: 'chat', all: false, ...c.make([]), len: 300, from: 0, older: false, set: range(0, 100) });
+    const at = () => { const top = log.getBoundingClientRect().top, e = [...document.querySelectorAll('.item')].find((e) => e.getBoundingClientRect().bottom > top); return [e.textContent.slice(0, 10), Math.round(e.getBoundingClientRect().top - top)]; };
+    const out = [];
+    for (const older of [false, true]) {
+      app.id = 'tab-1';
+      first();
+      if (older) old();
+      await wait(300);
+      document.querySelectorAll('.item')[older ? 40 : 77].scrollIntoView();
+      await wait(300);
+      log.scrollTop += 13;
+      await wait(300);
+      const was = at();
+      app.id = 'tab-2';
+      app.show('writing');
+      await wait(200);
+      app.id = 'tab-1';
+      app.sent.length = 0;
+      first();
+      await wait(100);
+      if (app.sent.some((m) => m.t === 'older')) old();
+      await wait(500);
+      out.push([was, at()]);
+    }
+    return out;
+  });
+  for (const [was, is] of r) assert.ok(was[0] === is[0] && Math.abs(was[1] - is[1]) < 3, JSON.stringify(r));
+});
+
+test('half an answer is there again after another chat', 'questions', async (p) => {
+  await sleep(HOLD);
+  await press(p, '.pick', 1);
+  // The app tells more in between: the next question still comes by itself.
+  await head(p, { title: 'New' });
+  await sleep(HOLD);
+  assert.match(await p.run('document.querySelector(".top").textContent'), /2\/3/);
+  await press(p, '.pick', 2);
+  await p.type('Lint');
+  const away = async (body) => {
+    await p.run((x) => { app.kept = app.chat; app.id = 'tab-2'; app.show('done'); app.tell({ t: 'draft', text: '', files: [] }); app.id = 'tab-1'; app.chat = app.kept; if (x) Object.assign(app.chat, x); app.tell({ t: 'chat', all: true, ...app.chat }); app.tell({ t: 'draft', text: '', files: [] }); }, body);
+  };
+  await away();
+  assert.deepEqual(await p.run(`[${FIELD}.value, document.querySelector('.top').textContent.slice(-3), [...document.querySelectorAll('.pick')].map((e) => e.getAttribute('aria-checked')).join()]`), ['Lint', '2/3', 'false,false,true']);
+  // The words of a no as well, and only for that question.
+  await head(p, { asks: await p.run('CHATS.plays.asks().asks') });
+  await p.run(`${FIELD}.focus()`);
+  await p.type('Not now');
+  await away();
+  assert.equal(await p.run(`${FIELD}.value`), 'Not now');
+  await away({ asks: (await p.run('CHATS.plays.asks().asks')).map((a) => ({ ...a, id: 'other' })) });
+  assert.equal(await p.run(`${FIELD}.value`), '');
+});
+
+test('with marked text the end is a button away', 'writing', async (p) => {
+  const r = await p.run(async () => {
+    const node = document.querySelector('.live p').firstChild, down = document.getElementById('down'), wait = () => new Promise((r) => setTimeout(r, 80)), log = document.getElementById('log');
+    getSelection().setBaseAndExtent(node, 1, node, 5);
+    app.tell({ t: 'append', item: 1, part: 4, text: '\n\nmore'.repeat(40) });
+    await wait();
+    const out = [down.hidden];
+    down.click();
+    await wait();
+    return [...out, down.hidden, log.scrollHeight - log.scrollTop - log.clientHeight < 2];
+  });
+  assert.deepEqual(r, [false, true, true]);
+});
+
+test('Shift+Tab is the next mode, never the one that asks nothing', 'done', async (p) => {
+  await p.run(`${FIELD}.focus()`);
+  await clear(p);
+  await p.key('Tab', 'Tab', 8);
+  await head(p, { mode: 'auto' });
+  await p.key('Tab', 'Tab', 8);
+  assert.deepEqual((await sent(p)).map(without), [{ t: 'mode', id: 'acceptEdits' }, { t: 'mode', id: 'default' }]);
+});
+
 test('no control for what the app does not have', 'codex', async (p) => {
   assert.deepEqual(await p.run(() => [document.querySelectorAll('.seg, button.mode, button.model').length, document.getElementById('field').placeholder]), [0, 'Ask anything']);
 });
@@ -494,7 +708,7 @@ try {
       console.log(`ok    ${name}`);
     } catch (e) {
       bad++;
-      console.log(`FAIL  ${name}\n${e.message}`);
+      console.log(`FAIL  ${name}\n${[e.message, ...p.errors].join('\n')}`);
     }
     await p.close();
   }
