@@ -6,6 +6,7 @@ mod account_settings;
 mod accounts;
 mod accounts_page;
 mod agent_hub;
+mod agent_send;
 mod agy_usage;
 mod app_ask;
 mod app_facts;

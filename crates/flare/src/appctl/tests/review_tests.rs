@@ -385,3 +385,20 @@ fn only_an_empty_prompt_that_can_be_read_takes_notes() {
     // No box.
     assert_eq!(prompt_refusal(claude, &screen(&["x"], (0, 0))), unread);
 }
+
+#[test]
+fn notes_for_a_chat_go_to_it_or_stay() {
+    let (f, h, shell) = window();
+    let tab = at_prompt(&f, &h);
+    add(&f, &tab, 1, "why?");
+    let before = settled(&f, &shell);
+    let chat = flare_tabs::restore::ChatTab {
+        agent: AgentKind::Claude,
+        session: None,
+    };
+    assert!(f.ctl.borrow_mut().set_tab_chat(&tab, Some(chat)));
+    send(&f);
+    assert_eq!(said(&f), crate::agent_send::CHAT_CANNOT);
+    assert_eq!(kept(&f, &tab), ["why?"]);
+    assert_eq!(settled(&f, &shell), before);
+}

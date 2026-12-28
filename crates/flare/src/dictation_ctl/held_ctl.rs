@@ -358,7 +358,7 @@ impl Dict {
     }
 
     /// A short toast in the window, then the held one again (or nothing).
-    fn flash_held(&mut self, message: String, warn: bool) {
+    pub(super) fn flash_held(&mut self, message: String, warn: bool) {
         let ms = if warn {
             toast::WARN_MS
         } else if message.starts_with("Sent to ") {

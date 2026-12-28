@@ -275,6 +275,7 @@ mod rc_glue;
 mod remote_files_glue;
 mod remote_glue;
 mod review_glue;
+mod send_glue;
 mod session_list_glue;
 mod session_rows;
 mod session_search_glue;
@@ -859,6 +860,9 @@ pub struct AppCtl {
     launcher: launcher_glue::LauncherState,
     /// The system's picker of the terminal menu's Attach rows (issue #66). None: the window handed in none.
     pick_attach: Option<attach_glue::PickAttach>,
+    /// The chats of this window, once their code is there: what goes to a chat tab's agent goes to it. Without it, it is
+    /// refused.
+    pub(crate) chat_port: Option<Rc<dyn crate::agent_send::ChatPort>>,
     /// The panel had the keys at the last look, so they go back to the terminal when it goes away.
     panel_focus_seen: bool,
     /// The key being handled is one the page's key filter handed back (macOS): it never goes to the page again.
@@ -1509,6 +1513,7 @@ impl AppCtl {
             quiet_reads: quiet_glue::QuietReads::default(),
             launcher: launcher_glue::LauncherState::default(),
             pick_attach: None,
+            chat_port: None,
             panel_focus_seen: false,
             key_from_page: false,
             copy_held: None,
@@ -3477,6 +3482,9 @@ impl AppCtl {
             self.hub.on_spawned(&s.id, &s.cwd, s.resume.as_deref());
             if self.model.is_hidden(&s.id) {
                 self.hub.on_hidden_tab(&s.id);
+            }
+            if self.is_chat(&s.id) {
+                self.chat_applied(&s.id);
             }
             // Only an id that passed the check is a resume; the rest is a plain shell.
             let kind = valid_resume(s.resume.as_deref()).map(agent_of_resume);
@@ -6560,7 +6568,11 @@ impl AppCtl {
                 self.drawer_dropped(&path);
             } else if cursor_css.1 >= BAR_H && !over_panel {
                 let front = self.front_tab();
-                {
+                if let Some(id) = self.front_id().filter(|id| self.is_chat(id)) {
+                    let paths: Vec<String> =
+                        crate::drop_flow::path_text(&path).into_iter().collect();
+                    self.to_chat_said(&id, crate::agent_send::ChatSend::Files(&paths));
+                } else {
                     let info = front.as_ref().map(FrontTab::info);
                     self.term.on_dropped(info.as_ref(), &path);
                 }

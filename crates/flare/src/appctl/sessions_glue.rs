@@ -23,6 +23,7 @@ use flare_term::handle::PluginInput;
 use serde_json::{Value, json};
 
 use super::{AppCtl, UiMsg};
+use crate::agent_send::{CHAT_CANNOT, ChatSend, Typed};
 use crate::mods_ctl::{ModsMsg, ModsMsgBox};
 use crate::plugin_sessions::{ENTER_AFTER_MS, Want, entry_json};
 
@@ -67,14 +68,16 @@ impl AppCtl {
     /// follows, and where the program did not ask for bracketed paste no CR is written at all. Checks the gates
     /// again, for an answer that arrives after the click.
     pub(super) fn deliver_ask(&mut self, tab: &str, text: &str) -> bool {
+        if let Some(took) = self.to_chat_said(tab, ChatSend::Draft(text)) {
+            return took;
+        }
         if let Some(why) = self.ask_refusal(tab) {
             self.ask_note(why);
             return false;
         }
-        let Some(h) = self.handle_of(tab) else {
+        if !matches!(self.send_to_agent(tab, None, Typed::Unsent(text)), Ok(true)) {
             return false;
-        };
-        h.paste_unsent(text);
+        }
         // The next key is meant for the agent, not for the tab's second shell.
         if self.front_id().as_deref() == Some(tab) {
             self.keys_to_main();
@@ -93,7 +96,13 @@ impl AppCtl {
             self.refresh();
             return;
         }
-        if let Some(why) = self.ask_refusal(&tab) {
+        // A chat with nothing to take the arrow says so before the person draws.
+        let refused = if self.is_chat(&tab) {
+            self.chat_port.is_none().then_some(CHAT_CANNOT)
+        } else {
+            self.ask_refusal(&tab)
+        };
+        if let Some(why) = refused {
             self.ask_note(why);
             return;
         }
@@ -111,7 +120,8 @@ impl AppCtl {
     /// agent of the kept arrow at the next prompt, quietly (rule 1268). Any other agent gets the frame typed at its
     /// prompt, unsent, while the tab is still in front.
     pub(super) fn arrow_drawn(&mut self, tab: &str, text: &str) {
-        if self.hub.claude_session(tab).is_some() || self.front_id().as_deref() != Some(tab) {
+        let told = !self.is_chat(tab) && self.hub.claude_session(tab).is_some();
+        if told || self.front_id().as_deref() != Some(tab) {
             return;
         }
         self.deliver_ask(tab, text);
@@ -328,15 +338,26 @@ impl AppCtl {
                 "typing into a terminal needs the input permission",
             ));
         }
+        let what = if enter {
+            ChatSend::Message(&text)
+        } else {
+            ChatSend::Draft(&text)
+        };
+        if let Some(r) = self.to_chat(&tab, what) {
+            return r
+                .map(|()| json!({"typed": true, "enter": enter}))
+                .map_err(|why| CtlError::new(code::UNAVAILABLE, why));
+        }
         self.form_not_running(&tab)?;
         self.flare_not_typing(&tab)?;
-        let Some(h) = self.handle_of(&tab) else {
+        if self.handle_of(&tab).is_none() {
             return Err(CtlError::new(
                 code::UNAVAILABLE,
                 "that tab's shell is not running",
             ));
-        };
-        if !h.plugin_input(PluginInput::Paste(&text)) {
+        }
+        let typed = Typed::Plugin(PluginInput::Paste(&text));
+        if !matches!(self.send_to_agent(&tab, None, typed), Ok(true)) {
             return Err(CtlError::new(code::BAD_PARAMS, "there is nothing to type"));
         }
         if enter {
@@ -372,9 +393,8 @@ impl AppCtl {
         {
             return;
         }
-        if let Some(h) = self.handle_of(tab) {
-            h.plugin_input(PluginInput::Enter);
-        }
+        // Not into a tab that became a chat since.
+        let _ = self.send_to_agent(tab, None, Typed::Plugin(PluginInput::Enter));
     }
 
     /// The tabs whose session is followed now (the tests and the probe).

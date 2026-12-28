@@ -65,6 +65,7 @@ use serde_json::{Value, json};
 use slint::ComponentHandle;
 
 use crate::AppWindow;
+use crate::agent_send::{ChatSend, Typed};
 use crate::appctl::AppCtl;
 use crate::config::Args;
 use crate::dictation_widget::texts;
@@ -391,6 +392,8 @@ pub enum PasteOutcome {
     Gone,
     /// The window was busy: try again on the next turn.
     Busy,
+    /// The tab is a chat that did not take the words, for this reason.
+    Refused(&'static str),
 }
 
 /// The window, as dictation needs it. UI thread only.
@@ -1818,6 +1821,11 @@ impl Dict {
                 self.keep_words(clean);
                 let fx = self.ctl_on(Event::TabGone(session.to_string()));
                 self.run(fx);
+            }
+            PasteOutcome::Refused(why) => {
+                self.keep_words(clean);
+                self.flash_held(format!("{why}. Words copied."), true);
+                self.paste_end = Some(EndKind::Kept);
             }
             PasteOutcome::Busy => (self.post)(DictMsg::Paste {
                 session: session.to_string(),
@@ -3425,13 +3433,14 @@ impl AppHost {
         }
     }
 
-    /// Runs `write` on tab `tab`'s own terminal. `keys_follow`: in the tab in front that terminal then takes the keyboard.
-    /// Only that needs the controller to itself.
+    /// Sends the words to tab `tab`: `typed` into its own terminal, or `chat` to its chat (None: a chat never gets them).
+    /// `keys_follow`: in the tab in front that terminal then takes the keyboard. Only that needs the controller to itself.
     fn put(
         &self,
         tab: &str,
         keys_follow: bool,
-        write: impl FnOnce(&flare_term::handle::TermHandle),
+        chat: Option<ChatSend<'_>>,
+        typed: Typed<'_>,
     ) -> PasteOutcome {
         let Some(rc) = self.ctl.upgrade() else {
             return PasteOutcome::Gone;
@@ -3440,11 +3449,13 @@ impl AppHost {
             let Ok(c) = rc.try_borrow() else {
                 return PasteOutcome::Busy;
             };
-            let Some(h) = c.handle_of(tab) else {
+            if c.handle_of(tab).is_none() {
                 return PasteOutcome::Gone;
+            }
+            return match c.send_to_agent(tab, chat, typed) {
+                Ok(_) => PasteOutcome::Done,
+                Err(why) => PasteOutcome::Refused(why),
             };
-            write(&h);
-            return PasteOutcome::Done;
         }
         // To write from the start: words that are in and a keyboard that could not follow them would part.
         let Ok(mut c) = rc.try_borrow_mut() else {
@@ -3453,8 +3464,10 @@ impl AppHost {
         let Some(h) = c.handle_of(tab) else {
             return PasteOutcome::Gone;
         };
-        write(&h);
-        if h.shell_id().is_some() {
+        if let Err(why) = c.send_to_agent(tab, chat, typed) {
+            return PasteOutcome::Refused(why);
+        }
+        if h.shell_id().is_some() && !c.is_chat(tab) {
             c.dictated_into(tab);
         }
         PasteOutcome::Done
@@ -3478,11 +3491,17 @@ impl DictHost for AppHost {
     }
 
     fn paste(&self, session: &str, text: &str) -> PasteOutcome {
-        self.put(session, true, |h| h.paste(text))
+        self.put(
+            session,
+            true,
+            Some(ChatSend::Draft(text)),
+            Typed::Paste(text),
+        )
     }
 
     fn write_tab(&self, tab: &str, text: &str, keys_follow: bool) -> bool {
-        self.put(tab, keys_follow, |h| h.send_text(text)) == PasteOutcome::Done
+        // The bytes of a paste and of its Enter: never for a chat.
+        self.put(tab, keys_follow, None, Typed::Text(text)) == PasteOutcome::Done
     }
 
     fn prompt_draft(&self, tab: &str) -> Option<bool> {
