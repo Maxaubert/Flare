@@ -356,6 +356,12 @@ fn an_older_flare_there_still_shows_its_folders() {
     assert!(!f.h.comp.get_rfolder_note_again());
     assert_eq!(folders(&f), ["proj"]);
     assert!(f.h.comp.get_rfolder_can_open());
+    let side = |f: &Fx| -> Vec<String> {
+        let rows = f.h.comp.get_rfolder_places();
+        rows.iter().map(|r| r.name.to_string()).collect()
+    };
+    f.pump_until("the places", |f| side(f).len() > 1);
+    assert_eq!(side(&f), ["Home", "Mac mini", "/"]);
 }
 
 /// The answer for the folder before does not land in the next one.

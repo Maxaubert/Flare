@@ -403,6 +403,13 @@ impl Notes {
         }
     }
 
+    /// How far back from `now` a beat with this gap can have begun: the gap, and the time since the step before, which
+    /// is longer than a tick when the watchdog itself woke late.
+    fn window(&self, gap: u64, now: u64, tick: u64) -> u64 {
+        let before = self.looks.iter().rev().nth(1);
+        gap + before.map_or(tick, |(at, _)| now.saturating_sub(*at).max(tick))
+    }
+
     /// The processor time used since `from`, and the watchdog's own longest delay since then.
     fn since(&self, from: u64, tick: u64) -> (Option<u64>, u64) {
         let first = self.looks.iter().rposition(|(at, _)| *at <= from);
@@ -515,10 +522,10 @@ impl StallWatch {
 
     /// The lag's own facts: the library the thread was in and its stack, the processor time it used, and the watchdog's
     /// own delay when the whole PC was late (rule 2045).
-    fn explain(&self, f: &mut Map<String, Value>, gap: u64, now: u64) {
+    fn explain(&self, f: &mut Map<String, Value>, gap: u64, window: u64, now: u64) {
         let i = &self.inner;
         let mut notes = lock(&i.notes);
-        let from = now.saturating_sub(gap + i.deps.tick_ms);
+        let from = now.saturating_sub(window);
         let (cpu, late) = notes.since(from, i.deps.tick_ms);
         if let Some(ms) = cpu {
             f.insert("cpu".to_owned(), json!(ms.min(gap)));
@@ -553,11 +560,12 @@ impl StallWatch {
                 i.lags_in_window.store(0, Ordering::SeqCst);
             }
             if i.lags_in_window.fetch_add(1, Ordering::SeqCst) < LAGS_PER_WINDOW {
-                let list = i.deps.work.inflight(gap + i.deps.tick_ms, now);
+                let back = lock(&i.notes).window(gap, now, i.deps.tick_ms);
+                let list = i.deps.work.inflight(back, now);
                 let mut f = Map::new();
                 f.insert("ms".to_owned(), json!(ms));
                 f.insert("inflight".to_owned(), inflight_json(&list));
-                self.explain(&mut f, gap, now);
+                self.explain(&mut f, gap, back, now);
                 let held = i.lags_held.swap(0, Ordering::SeqCst);
                 if held > 0 {
                     f.insert("held".to_owned(), json!(held));

@@ -89,7 +89,7 @@ use crate::font_ctl::FontCtl;
 use crate::help_ctl::{HelpCtl, next_open_seq};
 use crate::mark_colours::{UiMarks, current_palette, indicator_of, picks_from, ui_marks};
 use crate::menus_ui::{
-    MenuKind, MenuRowData, ROW_CHOOSE, ROW_HISTORY, ROW_LINE, ROW_NEW_TAB, ROW_REOPEN,
+    MenuKind, MenuRowData, ROW_CHOOSE, ROW_FIND_SESSION, ROW_LINE, ROW_NEW_TAB, ROW_REOPEN,
     ROW_SETTINGS, ROW_SIDEBAR, TAB_BRANCH, TAB_CLOSE, TAB_NEW, TAB_PATH, TAB_PIN, TAB_PR,
     TAB_RENAME, TAB_SESSION, TAB_SHOW, TAB_WORKTREE, TabOwn, TipHost, close_tab_row, glyph_path,
     plus_menu_rows, tab_own_rows, toggle_pin_in_menu,
@@ -200,6 +200,11 @@ pub enum UiMsg {
     /// The machines of `machines.json`, read at start or saved by Settings > Machines (remote sessions PR 7): the +
     /// menu's rows and the remote tabs' logos follow them.
     Machines(Vec<crate::machines::Machine>),
+    /// A linked computer's new name or icon could not be saved: why.
+    MachineUnsaved {
+        id: String,
+        line: String,
+    },
     /// A worker read the conversation of a tab a remote viewer sizes, for the host's own fitted view (rule 1211).
     HostConvo(remote_glue::HostConvoRead),
     /// Ctrl+Shift+T on a closed Claude tab whose session the hooks never named: a worker found the newest session of
@@ -1739,6 +1744,12 @@ impl AppCtl {
         bind!(app, rc, on_side_head_released, |c| c.head_released());
         bind!(app, rc, on_side_head_fold, |c, key: SharedString| c
             .fold_group(&key));
+        bind!(
+            app,
+            rc,
+            on_side_head_menu,
+            |c, key: SharedString, x: f32, y: f32| c.open_computer_menu(&key, x, y)
+        );
         bind!(app, rc, on_side_empty_menu, |c, x: f32, y: f32| c
             .open_space_menu(x, y));
         bind!(app, rc, on_rename_done, |c, entered: bool| c
@@ -4069,7 +4080,7 @@ impl AppCtl {
             "" => {}
             ROW_CHOOSE => self.choose_folder(),
             ROW_REOPEN => self.reopen_closed_tab(),
-            ROW_HISTORY => self.open_session_search(),
+            ROW_FIND_SESSION => self.open_session_search(),
             ROW_NEW_TAB => self.new_tab(),
             ROW_SIDEBAR => self.toggle_sidebar(),
             ROW_SETTINGS => self.toggle_settings(),
@@ -4173,7 +4184,7 @@ impl AppCtl {
         self.rename_done();
         let calm = matches!(
             kind,
-            MenuKind::Plus | MenuKind::Space | MenuKind::Tab { .. }
+            MenuKind::Plus | MenuKind::Space | MenuKind::Computer { .. } | MenuKind::Tab { .. }
         );
         self.menu = Some(MenuState { kind, rows });
         if let Some(app) = self.app() {
@@ -4264,6 +4275,7 @@ impl AppCtl {
         };
         match &m.kind {
             MenuKind::Plus | MenuKind::Space => self.place_picked(path),
+            MenuKind::Computer { key } => self.computer_menu_picked(key, path),
             MenuKind::Tab { id, .. } if self.claude_menu_picked(&id.clone(), &path.clone()) => {}
             MenuKind::Sessions => {
                 self.claude_menu_picked("", &path.clone());
@@ -7105,7 +7117,11 @@ impl AppCtl {
             UiMsg::GitHub(why) => self.git_trouble_msg(why),
             UiMsg::Trees(m) => self.trees_msg(m),
             UiMsg::StarterFolders(list) => self.starters = list,
-            UiMsg::Machines(list) => self.set_machines(list),
+            UiMsg::Machines(list) => {
+                self.groups.unsaved.clear();
+                self.set_machines(list);
+            }
+            UiMsg::MachineUnsaved { id, line } => self.machine_unsaved(&id, &line),
             UiMsg::HostConvo(read) => self.on_host_convo(read),
             UiMsg::FolderResolved(dir) => {
                 self.open_folder(&dir);
@@ -8426,16 +8442,59 @@ mod tests {
             labels,
             [
                 CHOOSE_FOLDER,
+                crate::menus_ui::RECENT_FOLDERS,
                 "Documents",
                 "home",
                 crate::menus_ui::REOPEN_TAB,
-                crate::menus_ui::HISTORY
+                crate::menus_ui::FIND_SESSION
             ]
         );
-        assert_eq!(rows.row_data(2).unwrap().hint.as_str(), "user folder");
-        f.h.comp.invoke_menu_picked(1);
+        assert_eq!(rows.row_data(3).unwrap().hint.as_str(), "user folder");
+        f.h.comp.invoke_menu_picked(2);
         f.pump_until("the tab", |f| f.rows() == 1);
         assert_eq!(f.cwds(), ["C:\\home\\Documents"]);
+    }
+
+    /// Rule 2032: a folder with a long hint keeps its pin in the "Recent folders" flyout, and two folders of one long
+    /// name show their parents. `FLARE_SAVE_RECENT_PNG=<dir>` saves the menu.
+    #[test]
+    fn a_long_hint_or_name_leaves_the_pin_in_the_flyout() {
+        let long = "C:\\home\\OneDrive - Contoso Holding International AS\\Documents";
+        let f = fx();
+        for parent in ["globex", "acme"] {
+            let path = format!("C:\\{parent}\\customer-portal-frontend-app-2026");
+            flare_settings::recent_roots::remember_root(&f.prefs, &path);
+        }
+        f.ctl
+            .borrow_mut()
+            .on_msg(UiMsg::StarterFolders(vec![long.to_string()]));
+        f.ctl.borrow_mut().open_folder_menu(212.0, 400.0, 434.0);
+        f.h.advance(0);
+        f.h.render();
+        let c = &f.h.comp;
+        let row = c.get_menu_rows().row_data(4).unwrap();
+        assert_eq!(row.label, "Documents");
+        assert!(row.hint.len() > 40, "{}", row.hint);
+        f.h.move_to(
+            c.get_menu_panel_x() + 20.0,
+            c.get_menu_panel_y() + 4.0 + 28.0 + 9.0 + 14.0,
+        );
+        f.h.advance(0);
+        assert_eq!(c.get_menu_open_sub(), 1);
+        if let Ok(dir) = std::env::var("FLARE_SAVE_RECENT_PNG") {
+            let path = std::path::Path::new(&dir).join("folder-menu-long.png");
+            f.h.render().save_png(&path).unwrap();
+        }
+        // The pin of the third row, at the flyout's right end.
+        let w = c.get_menu_fly_w();
+        assert!(w > 380.0 && w <= 450.5, "{w}");
+        f.h.click(
+            c.get_menu_fly_x() + w - 20.0,
+            c.get_menu_fly_y() + 5.0 + 2.0 * 28.0 + 14.0,
+        );
+        f.h.advance(0);
+        assert!(c.get_menu_open(), "a press on the pin opens no folder");
+        assert_eq!(flare_settings::recent_roots::pinned_roots(&f.prefs), [long]);
     }
 
     #[test]
@@ -8447,8 +8506,8 @@ mod tests {
             .on_msg(UiMsg::StarterFolders(vec![named.clone()]));
         f.ctl.borrow_mut().open_folder_menu(212.0, 400.0, 434.0);
         let rows = f.h.comp.get_menu_rows();
-        assert_eq!(rows.row_data(1).unwrap().label.as_str(), CHOOSE_FOLDER);
-        f.h.comp.invoke_menu_picked(1);
+        assert_eq!(rows.row_data(2).unwrap().label.as_str(), CHOOSE_FOLDER);
+        f.h.comp.invoke_menu_picked(2);
         f.pump_until("the tab", |f| f.rows() == 1);
         assert_eq!(f.cwds(), [named.as_str()]);
         assert!(!f.h.comp.get_rfolder_open(), "nothing is asked");
@@ -9154,7 +9213,7 @@ mod tests {
         assert_eq!(f.log.borrow().clipboard, ["C:\\a"]);
         assert!(!f.h.comp.get_menu_open());
         // C:\a has a tab, so the menu leaves it out while hiding is on (rules 1269 and 1470); the older recent C:\b is
-        // row 1.
+        // the first of "Recent folders".
         flare_settings::new_tab::set_hide_open_folders(&f.prefs, true);
         flare_settings::recent_roots::remember_root(&f.prefs, "C:\\b");
         flare_settings::recent_roots::remember_root(&f.prefs, "C:\\a");
@@ -9168,11 +9227,11 @@ mod tests {
             .unwrap()
             .rows
             .iter()
-            .filter(|(r, _)| !r.flyout && r.parent < 0)
+            .filter(|(r, _)| !r.flyout && r.parent < 2)
             .map(|(_, p)| p.clone())
             .collect();
-        assert_eq!(listed, [ROW_CHOOSE, "C:\\b", ROW_REOPEN, ROW_HISTORY]);
-        f.h.comp.invoke_menu_picked(1); // the recent folder C:\b, under "Choose a folder…"
+        assert_eq!(listed, [ROW_CHOOSE, "C:\\b", ROW_REOPEN, ROW_FIND_SESSION]);
+        f.h.comp.invoke_menu_picked(2); // the recent folder C:\b, under "Recent folders"
         assert_eq!(f.rows(), 2);
         assert_eq!(f.cwds(), ["C:\\a", "C:\\b"]);
     }

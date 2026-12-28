@@ -234,6 +234,25 @@ fn a_lag_of_the_whole_pc_says_how_late_the_watchdog_was() {
     assert!(lags[0].get("cpu").is_none(), "no sampler, no time");
 }
 
+/// The watchdog can wake long after the late beat (a busy PC). The work that held the beat is named all the same.
+#[test]
+fn a_watchdog_that_wakes_late_still_names_the_work() {
+    let r = rig();
+    let w = watch(&r);
+    w.beat();
+    w.step();
+    let id = r.work.begin("save", WorkClass::Normal, 0);
+    r.clock.set(300);
+    r.work.end(id, 300);
+    w.beat();
+    // The next look is 460 ms after that beat.
+    r.clock.set(760);
+    w.step();
+    let lags = r.sink.of("main-lag");
+    assert_eq!(lags[0]["ms"], json!(250));
+    assert_eq!(lags[0]["inflight"][0]["name"], json!("save"));
+}
+
 #[test]
 fn a_lag_line_never_blames_the_plumbing() {
     use flare_diag::stall::library_of;

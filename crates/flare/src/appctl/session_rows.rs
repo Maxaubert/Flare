@@ -4,7 +4,6 @@ use std::time::SystemTime;
 
 use flare_convo::search::Part;
 use flare_tabs::sidebar_rows::PathRules;
-use flare_tabs::tabs::Os;
 use slint::{Model, ModelRc, VecModel};
 
 use super::AppCtl;
@@ -38,16 +37,7 @@ pub(super) fn folder_name(folder: &str, rules: PathRules) -> &str {
     }
 }
 
-/// The word of a computer's system, as `MachineLogo` takes it.
-pub(super) fn os_word(kind: Option<Os>) -> &'static str {
-    match kind {
-        Some(Os::Mac) => "mac",
-        Some(Os::Pc) => "pc",
-        None => "",
-    }
-}
-
-/// This computer's name and the word of its system.
+/// This computer's own name and the word of its system, as `MachineLogo` takes it.
 pub(super) const HERE: (&str, &str) = if cfg!(target_os = "macos") {
     ("This Mac", "mac")
 } else if cfg!(windows) {
