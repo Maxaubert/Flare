@@ -12297,3 +12297,9 @@ click or a right-click just after "Open here" went to a window that was already 
 card, list and the area behind follow `open`, not what is still drawn. Held by
 `a_window_that_fades_out_lets_every_press_through` (`ui_tests/folder_window.rs`) and the Mac end to end test, which
 right-clicks the new tab at once.
+2079. **A speech model another of the owner's apps has is linked, never downloaded twice.** On each switch-on
+`neighbour_roots` gives the folders to ask, in order: Prism's, then Flare Browser's (`FlareBrowser\speech`). They are
+asked one after the other on one worker, a twin with the wrong bytes does not stop the search, and nothing is written in
+them. Held by `reuse_asks_every_neighbour_and_goes_on_after_a_bad_twin` and
+`the_neighbours_are_two_folders_beside_flares_own` (`crates/flare-dictation/tests/store.rs`). Source: the owner,
+2026-12-28.
