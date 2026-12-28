@@ -1650,4 +1650,15 @@ fn pairing_never_replaces_a_machine_by_its_name() {
     assert_eq!(again.len(), 2, "the same host key: the same entry");
     assert_eq!(id2, id);
     assert_eq!(again[0], mine);
+    // A name and an icon given to it in Flare stay through the next pairing (rule 2033).
+    let own = again[1].name.clone();
+    let icon = Some(crate::computer_look::ComputerIcon::Server);
+    {
+        let mut saved = view_io.list.lock().unwrap();
+        crate::computer_look::MachineEdit::Name("Attic".into()).apply(&mut saved[1]);
+        saved[1].icon = icon;
+    }
+    let (third, _) = pair_once();
+    assert_eq!((third[1].name.as_str(), third[1].icon), ("Attic", icon));
+    assert_eq!(third[1].own_name, Some(own));
 }

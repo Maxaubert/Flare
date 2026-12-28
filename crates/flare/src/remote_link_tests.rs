@@ -1443,6 +1443,8 @@ fn a_paired_machines_ssh_uses_its_address_port_key_and_known_hosts_as_argv_items
         known_hosts: Some(r"C:\Users\John Doe\AppData\Flare\known_hosts".into()),
         host_key: None,
         hostname: None,
+        own_name: None,
+        icon: None,
     };
     assert_eq!(
         ssh_argv("ssh", &paired).unwrap(),

@@ -10,6 +10,7 @@
 //! rule 36). Every read and write is a disk call:
 //! a worker's, never the UI thread's (rule 34).
 
+use crate::computer_look::ComputerIcon;
 use flare_tabs::tabs::Os;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -40,9 +41,19 @@ pub struct Machine {
     /// The machine's own `.local` name, saved when it was paired (`Sams-Mac-Mini.local`): where it is looked for when
     /// its saved address no longer answers (rule 1373, `machine_follow`). None for a machine paired before this.
     pub hostname: Option<String>,
+    /// The name it came with, kept while it has a name typed in Flare (2026-12-26): it is still looked for by it, and an
+    /// emptied name goes back to it. None: `name` is that name.
+    pub own_name: Option<String>,
+    /// The icon picked for it; None is automatic, its system's logo.
+    pub icon: Option<ComputerIcon>,
 }
 
 impl Machine {
+    /// The icon it is drawn with; none when nothing was picked and its system is not known.
+    pub fn look(&self) -> Option<ComputerIcon> {
+        self.icon.or_else(|| ComputerIcon::of_system(self.kind))
+    }
+
     /// What ssh is pointed at: the address when there is one, else the alias.
     pub fn target(&self) -> &str {
         self.host.as_deref().unwrap_or(&self.ssh)
@@ -154,6 +165,9 @@ pub fn parse_machines(raw: &str) -> Vec<Machine> {
                 known_hosts,
                 host_key,
                 hostname,
+                // Neither goes to ssh: one that is not well formed is left out, not the machine.
+                own_name: s(m, "own_name").filter(|n| !n.trim().is_empty()),
+                icon: s(m, "icon").as_deref().and_then(ComputerIcon::parse),
             })
         })
         .collect()
@@ -179,10 +193,14 @@ pub fn machines_json(machines: &[Machine]) -> String {
                 ("known_hosts", &m.known_hosts),
                 ("host_key", &m.host_key),
                 ("hostname", &m.hostname),
+                ("own_name", &m.own_name),
             ] {
                 if let Some(val) = val {
                     v[k] = json!(val);
                 }
+            }
+            if let Some(i) = m.icon {
+                v["icon"] = json!(i.word());
             }
             if let Some(p) = m.port {
                 v["port"] = json!(p);
@@ -586,6 +604,26 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(names, ["machines.json"]);
+    }
+
+    /// The name and icon given in Flare are kept; a word that is no icon is automatic, and the machine stays.
+    #[test]
+    fn a_machines_own_name_and_icon_read_back() {
+        let mut m = mac();
+        crate::computer_look::MachineEdit::Name("Studio".into()).apply(&mut m);
+        m.icon = Some(ComputerIcon::Server);
+        let raw = machines_json(std::slice::from_ref(&m));
+        assert_eq!(parse_machines(&raw), [m.clone()]);
+        assert_eq!(m.look(), Some(ComputerIcon::Server));
+        let odd = parse_machines(&raw.replace("\"server\"", "\"toaster\""));
+        assert_eq!(
+            (odd[0].icon, odd[0].look()),
+            (None, Some(ComputerIcon::Apple))
+        );
+        assert!(
+            !machines_json(&[mac()]).contains("icon"),
+            "nothing picked, nothing written"
+        );
     }
 
     /// Audit #3: a read that is saved back. No file and a blank file are an empty list (a first run); a file that is

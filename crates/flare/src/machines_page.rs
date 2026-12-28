@@ -12,6 +12,7 @@
 //! shell is quoted). Every save sends the new list to the window
 //! (`UiMsg::Machines`), so the + menu and the tabs' logos follow at once.
 
+use crate::computer_look::{ComputerIcon, MachineEdit};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -278,6 +279,10 @@ pub enum MachinesMsg {
     Added(Result<(Vec<Machine>, String), String>),
     /// A machine was removed: the new list, or the line that says why it stays (audit #43).
     Removed(Result<Vec<Machine>, String>),
+    /// The menu of a computer's header changed a machine's name or icon: to be saved here.
+    Edit { id: String, edit: MachineEdit },
+    /// It was saved: the new list, or the line that says why not.
+    Edited(Vec<Machine>),
     /// The Computer sharing switch's worker (machine pairing PR 2).
     Sharing(crate::sharing::SharingMsg),
 }
@@ -533,6 +538,7 @@ impl MachinesPage {
                         name: m.name.clone(),
                         // A machine that never said its system draws the one found for its SSH host (rule 1278).
                         os: os_of(m.kind).or_else(|| self.os_of_machine(m)),
+                        icon: m.icon.map_or("", ComputerIcon::word),
                         address: m.target().to_string(),
                         version,
                         status,
@@ -543,6 +549,7 @@ impl MachinesPage {
                     id: format!("{INCOMING_PREFIX}{}", m.id),
                     name: m.name.clone(),
                     os: os_of(m.kind),
+                    icon: "",
                     address: m.address.clone(),
                     version: m.version.clone(),
                     status: LinkStatus::Linked,
@@ -833,6 +840,33 @@ impl MachinesPage {
         });
     }
 
+    /// Saves a machine's new name or icon. The window shows it already; when it cannot be saved the window takes the
+    /// change back itself and says why. It gets no list then: a file that cannot be read would give an empty one.
+    fn edit(&self, id: String, edit: MachineEdit) {
+        let (io, post) = (Arc::clone(&self.io), Arc::clone(&self.post));
+        worker("flare-machines-save", move || {
+            // As a remove: the later list also arrives last.
+            let _one = crate::machines::list_lock();
+            let answer = io.load().and_then(|mut list| {
+                if let Some(m) = list.iter_mut().find(|m| m.id == id) {
+                    edit.apply(m);
+                    io.save(&list)?;
+                }
+                Ok(list)
+            });
+            match answer {
+                Ok(list) => {
+                    post(UiMsg::Machines(list.clone()));
+                    Self::say(&post, MachinesMsg::Edited(list));
+                }
+                Err(line) => {
+                    log::warn!("{line}");
+                    post(UiMsg::MachineUnsaved { id, line });
+                }
+            }
+        });
+    }
+
     /// "+ Add a machine": the dialog opens with nothing picked ("Pick a machine"), Add waiting for a pick (rule 1251).
     /// The computers with Computer sharing on are looked for while it is open (rule 1256).
     pub fn open_form(&mut self) {
@@ -1090,6 +1124,11 @@ impl MachinesPage {
             MachinesMsg::Removed(Err(line)) => {
                 self.sharing.notice(line);
             }
+            MachinesMsg::Edit { id, edit } => {
+                self.edit(id, edit);
+                return false;
+            }
+            MachinesMsg::Edited(list) => self.machines = list,
             MachinesMsg::RemovedIn(Ok(list)) => self.incoming = list,
             MachinesMsg::RemovedIn(Err(line)) => {
                 self.sharing.notice(line);
@@ -1968,6 +2007,76 @@ mod tests {
             Some(crate::sharing::SharingAsk::Notice(line)) => Some(line.clone()),
             _ => None,
         }
+    }
+
+    fn edit_and_wait(r: &mut Rig, edit: MachineEdit) -> Vec<Machine> {
+        let id = "mac-mini".to_string();
+        r.page.on_msg(MachinesMsg::Edit { id, edit });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            // The window's list comes first, then the page's answer: both are in by the second look.
+            if let Some(list) = r.settle().pop() {
+                r.settle();
+                std::thread::sleep(std::time::Duration::from_millis(50)); // sync-ok: a test waits for its worker
+                r.settle();
+                return list;
+            }
+            assert!(std::time::Instant::now() < deadline, "no answer");
+            std::thread::sleep(std::time::Duration::from_millis(5)); // sync-ok: a test waits for its worker
+        }
+    }
+
+    /// The menu of a computer's header (2026-12-26): a new name and icon are saved, and the page shows them.
+    #[test]
+    fn a_new_name_and_icon_are_saved_and_shown_on_the_page() {
+        let io = FakeIo::default();
+        *io.list.lock().unwrap() = vec![mac()];
+        let mut r = Rig::new(io);
+        r.page.page_shown();
+        r.settle();
+        edit_and_wait(&mut r, MachineEdit::Name("Attic".into()));
+        let list = edit_and_wait(&mut r, MachineEdit::Icon(Some(ComputerIcon::Server)));
+        assert_eq!(r.io.list(), list);
+        assert_eq!(r.page.machines(), list);
+        assert_eq!(list[0].own_name.as_deref(), Some(mac().name.as_str()));
+        let row = &r.page.info().machines[0];
+        assert_eq!((row.name.as_str(), row.icon), ("Attic", "server"));
+        let drawn = crate::settings_ctl::to_slint_machine(row, 0.0, 40.0);
+        assert_eq!(
+            (drawn.label.as_str(), drawn.vendor.as_str()),
+            ("Attic", "server")
+        );
+    }
+
+    /// One that cannot be saved is told to the window, with no list: a file that cannot be read would empty it.
+    #[test]
+    fn a_name_that_cannot_be_saved_sends_the_reason_and_no_list() {
+        let io = FakeIo::default();
+        *io.list.lock().unwrap() = vec![mac()];
+        *io.save_fails.lock().unwrap() = Some("machines.json could not be saved: locked".into());
+        let mut r = Rig::new(io);
+        r.page.page_shown();
+        r.settle();
+        r.page.on_msg(MachinesMsg::Edit {
+            id: "mac-mini".into(),
+            edit: MachineEdit::Name("Attic".into()),
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let got = loop {
+            let mut got = r.got.lock().unwrap();
+            if !got.is_empty() {
+                break got.drain(..).collect::<Vec<UiMsg>>();
+            }
+            drop(got);
+            assert!(std::time::Instant::now() < deadline, "no answer");
+            std::thread::sleep(std::time::Duration::from_millis(5)); // sync-ok: a test waits for its worker
+        };
+        assert!(
+            matches!(&got[..], [UiMsg::MachineUnsaved { id, line }]
+                if id == "mac-mini" && line == "machines.json could not be saved: locked"),
+            "one answer, and no list"
+        );
+        assert_eq!(r.page.machines(), [mac()]);
     }
 
     /// Audit #43: a Remove whose save fails says so in a notice; the row stays and the window hears no new list.

@@ -346,6 +346,8 @@ fn files_opens_the_files_panel_and_a_remote_tab_has_the_row_too() {
         known_hosts: None,
         host_key: None,
         hostname: None,
+        own_name: None,
+        icon: None,
     };
     f.ctl.borrow_mut().on_msg(UiMsg::Machines(vec![mac]));
     f.ctl

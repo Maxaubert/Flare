@@ -416,6 +416,8 @@ fn a_remote_tab_says_it_in_one_line_and_starts_no_worker() {
         known_hosts: None,
         host_key: None,
         hostname: None,
+        own_name: None,
+        icon: None,
     };
     c.f.ctl.borrow_mut().on_msg(UiMsg::Machines(vec![mac]));
     c.f.ctl

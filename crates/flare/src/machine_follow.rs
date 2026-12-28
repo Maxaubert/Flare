@@ -210,11 +210,13 @@ pub fn lookup_names(m: &Machine) -> Vec<String> {
     if let Some(h) = m.hostname.as_deref().filter(|h| host_word(h)) {
         add(mdns_name(h));
     }
-    if let Some(l) = local_name(m.name.trim()) {
+    // Its own name, not one typed for it in Flare: the network knows only that one.
+    let name = m.own_name.as_deref().unwrap_or(&m.name);
+    if let Some(l) = local_name(name.trim()) {
         add(mdns_name(&l));
     }
-    if !m.name.trim().is_empty() {
-        add(crate::pairing::mdns_host(&m.name));
+    if !name.trim().is_empty() {
+        add(crate::pairing::mdns_host(name));
     }
     out
 }
@@ -700,7 +702,14 @@ mod tests {
         );
         m.name = "Sam's PC".into();
         m.hostname = None;
+<<<<<<< HEAD
         assert_eq!(lookup_names(&m), ["Sam-s-PC-flare.local."]);
+=======
+        assert_eq!(lookup_names(&m), ["Max-s-PC-flare.local."]);
+        // A name typed for it in Flare is not one the network knows.
+        crate::computer_look::MachineEdit::Name("Attic".into()).apply(&mut m);
+        assert_eq!(lookup_names(&m), ["Max-s-PC-flare.local."]);
+>>>>>>> origin/main
         assert_eq!(
             usable(
                 vec![
