@@ -19,7 +19,8 @@ fn the_file_reads_back_and_a_bad_or_old_entry_goes_alone() {
         opened: false,
         at: 1000,
     };
-    assert_eq!(parse(&to_json(std::iter::once(&c)), 2000), [c.clone()]);
+    let one = std::slice::from_ref(&c);
+    assert_eq!(parse(&to_json(one.iter()), 2000), one);
     let raw = r#"{"closes":[{"machine":"pc","open_id":"a b","at":1000},{"open_id":"o-2","at":1000},7,
         {"machine":"pc","open_id":"o-3"},{"machine":"pc","open_id":"o-1","opened":false,"at":1000}]}"#;
     assert_eq!(parse(raw, 2000), [c]);

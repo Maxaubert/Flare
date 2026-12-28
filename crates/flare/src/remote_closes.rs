@@ -370,10 +370,9 @@ impl Closes {
                         } else {
                             Some(wait.map_or(self.times.first, |w| w.min(self.times.first)))
                         };
-                        // sync-ok: the closes' own worker waits for its next try
                         match wait {
-                            Some(d) => drop(self.cv.wait_timeout(st, d)),
-                            None => drop(self.cv.wait(st)),
+                            Some(d) => drop(self.cv.wait_timeout(st, d)), // sync-ok: the closes' own worker
+                            None => drop(self.cv.wait(st)), // sync-ok: the closes' own worker
                         }
                         continue;
                     }
