@@ -12251,6 +12251,10 @@ own grey. An id never changes its colour: a saved pick keeps its name. Held by
 `every_list_runs_from_black_to_white_and_then_through_the_rainbow` and
 `the_background_has_very_dark_greys_below_flares_own` (`named_colours.rs`).
 
+2035. **A selected line of the Changes view keeps a green plus and a red minus.** Their own colours cannot be read on the
+selection, so each is moved toward white or black, the least it takes to have a contrast of 3 there (`sign_inks` in
+`chrome_apply.rs`). Held by `the_signs_of_a_selected_line_read_in_every_theme_and_keep_their_colour`.
+
 2037. **Find a tab ends with a row that looks in the old sessions, and typing alone never does.** From two characters on
 the last row of the sidebar's list is "Search old sessions for ...", under the tabs that match or under 'No open tab has
 "..."'. The arrows reach it, and Enter or a click starts it with the words already typed. Only then do they go to the
