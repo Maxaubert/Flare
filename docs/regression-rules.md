@@ -12259,3 +12259,11 @@ the steps, and Shift+Tab once these words are on the row. On that row a digit wo
 leaves it first. Typing in the tab, or 4 seconds without the next screen, stops it with a note. The panel goes with the
 question and what it showed before is back; a web page, an app or a device keeps its panel; a plan is never stored.
 Held by `appctl/tests/plan_tests.rs` and the tests in `flare-agent/src/plan.rs`.
+
+## The folder window lets go at once, 2026-12-27
+
+2039. **A folder window that closes takes no press.** It fades out for 160 ms and its box covers most of the window, so a
+click or a right-click just after "Open here" went to a window that was already closed and was lost. Every place, row,
+card, list and the area behind follow `open`, not what is still drawn. Held by
+`a_window_that_fades_out_lets_every_press_through` (`ui_tests/folder_window.rs`) and the Mac end to end test, which
+right-clicks the new tab at once.
