@@ -1211,13 +1211,17 @@ impl AppCtl {
 
     /// Tab `id`'s shell ends and a new one of its kind starts in the tab, in `cwd`, under the accounts `picks` (one not
     /// listed any more gives way to the one in use), resuming `session` (none: a plain shell).
-    fn account_respawn(
+    pub(super) fn account_respawn(
         &mut self,
         id: &str,
         cwd: &str,
         session: Option<&str>,
         picks: &[(String, String)],
     ) {
+        // A chat's session has its writer already: a shell that resumes it would be a second one.
+        if self.is_chat(id) {
+            return;
+        }
         let env = self.restored_account_env(picks);
         if !self.deps.host.respawn_with(id, cwd, session, env) {
             return;

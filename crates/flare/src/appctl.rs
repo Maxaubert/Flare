@@ -276,6 +276,7 @@ mod rc_glue;
 mod remote_files_glue;
 mod remote_glue;
 mod review_glue;
+mod send_glue;
 mod session_list_glue;
 mod session_rows;
 mod session_search_glue;
@@ -863,6 +864,9 @@ pub struct AppCtl {
     launcher: launcher_glue::LauncherState,
     /// The system's picker of the terminal menu's Attach rows (issue #66). None: the window handed in none.
     pick_attach: Option<attach_glue::PickAttach>,
+    /// The chats of this window, once their code is there: what goes to a chat tab's agent goes to it. Without it, it is
+    /// refused.
+    pub(crate) chat_port: Option<Rc<dyn crate::agent_send::ChatPort>>,
     /// The panel had the keys at the last look, so they go back to the terminal when it goes away.
     panel_focus_seen: bool,
     /// The key being handled is one the page's key filter handed back (macOS): it never goes to the page again.
@@ -1241,7 +1245,10 @@ impl AppCtl {
     pub fn new(app: &AppWindow, deps: Deps) -> Rc<RefCell<AppCtl>> {
         let prefs = deps.prefs.clone();
         let now = (deps.clock)();
-        let boot_saved = deps.tabs_store.load(); // sync-ok: startup read of tabs.json
+        let mut boot_saved = deps.tabs_store.load(); // sync-ok: startup read of tabs.json
+        if !crate::chat_gate::chat_usable(&prefs) {
+            boot_saved.all_terminal();
+        }
         let mut model = TabModel::boot(&boot_saved, now);
         // A placeholder comes back to the agent it was saved with: its icon and ring from the first
         // frame.
@@ -1252,7 +1259,8 @@ impl AppCtl {
                 model.set_agent(id, saved.agent);
             }
             // Kept until the tab resumes it, or its Claude names another one (rule 1609).
-            if saved.remote.is_none() && saved.agent == Some(AgentKind::Claude) {
+            // A chat keeps its own.
+            if saved.remote.is_none() && !saved.chat && saved.agent == Some(AgentKind::Claude) {
                 model.keep_session(id, saved.session.as_deref());
             }
         }
@@ -1511,6 +1519,7 @@ impl AppCtl {
             quiet_reads: quiet_glue::QuietReads::default(),
             launcher: launcher_glue::LauncherState::default(),
             pick_attach: None,
+            chat_port: None,
             panel_focus_seen: false,
             key_from_page: false,
             copy_held: None,
@@ -2709,6 +2718,7 @@ impl AppCtl {
 
     /// `tabs.json` records an agent only for a present Claude or Codex (never `other`), and for a
     /// tab coming back to one until the hub has seen it.
+    /// A chat tab has its own agent and session, which nothing under its shell changes.
     fn sync_model_agents(&mut self) {
         let ids: Vec<String> = self
             .model
@@ -2716,6 +2726,7 @@ impl AppCtl {
             .tabs
             .iter()
             .filter(|t| t.kind == TabKind::Shell && t.pending.is_none())
+            .filter(|t| self.model.chat_of(&t.id).is_none())
             .chain(self.model.hidden().iter().map(|h| &h.tab))
             .map(|t| t.id.clone())
             .collect();
@@ -3488,6 +3499,9 @@ impl AppCtl {
             self.hub.on_spawned(&s.id, &s.cwd, s.resume.as_deref());
             if self.model.is_hidden(&s.id) {
                 self.hub.on_hidden_tab(&s.id);
+            }
+            if self.is_chat(&s.id) {
+                self.chat_applied(&s.id);
             }
             // Only an id that passed the check is a resume; the rest is a plain shell.
             let kind = valid_resume(s.resume.as_deref()).map(agent_of_resume);
@@ -6587,7 +6601,11 @@ impl AppCtl {
                 && !self.app().is_some_and(|a| a.get_chat_on())
             {
                 let front = self.front_tab();
-                {
+                if let Some(id) = self.front_id().filter(|id| self.is_chat(id)) {
+                    let paths: Vec<String> =
+                        crate::drop_flow::path_text(&path).into_iter().collect();
+                    self.to_chat_said(&id, crate::agent_send::ChatSend::Files(&paths));
+                } else {
                     let info = front.as_ref().map(FrontTab::info);
                     self.term.on_dropped(info.as_ref(), &path);
                 }
@@ -7697,6 +7715,7 @@ mod tests {
     mod arrow_tests;
     mod ask_tests;
     mod auto_msg_tests;
+    mod chat_tests;
     mod claude_sessions_tests;
     mod folder_window_tests;
     mod open_claude_tests;
@@ -7789,6 +7808,8 @@ mod tests {
         plugin_dir: Option<String>,
         /// The places of saved tabs that are remote tabs on the machine `mac` (rule 1390).
         saved_remote: Vec<usize>,
+        /// The places of saved tabs that are chats.
+        saved_chat: Vec<usize>,
         /// The extra accounts each saved tab ran under, by place (rule 1542); missing places: the default ones.
         saved_accounts: Vec<Vec<(&'static str, &'static str)>>,
     }
@@ -7819,6 +7840,7 @@ mod tests {
                     .iter()
                     .enumerate()
                     .map(|(i, (cwd, agent))| SavedTab {
+                        chat: opts.saved_chat.contains(&i),
                         name: None,
                         accounts: opts
                             .saved_accounts

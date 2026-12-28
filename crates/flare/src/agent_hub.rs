@@ -127,11 +127,13 @@ struct HandleScreen<'a> {
     blind: &'a HashSet<String>,
     /// The host's last word of each remote tab.
     said: &'a HashMap<String, String>,
+    /// The tabs that are chats: the screen is a plain shell's, and only the chat takes its question down.
+    chats: &'a HashSet<String>,
 }
 
 impl Screen for HandleScreen<'_> {
     fn tail(&self, tab: &str, rows: usize) -> Vec<String> {
-        if self.blind.contains(tab) {
+        if self.blind.contains(tab) || self.chats.contains(tab) {
             return Vec::new();
         }
         (self.handle)(tab)
@@ -140,7 +142,7 @@ impl Screen for HandleScreen<'_> {
     }
 
     fn host_holds(&self, tab: &str) -> bool {
-        self.blind.contains(tab) && self.said.contains_key(tab)
+        self.chats.contains(tab) || self.blind.contains(tab) && self.said.contains_key(tab)
     }
 }
 
@@ -340,6 +342,9 @@ pub struct AgentHub {
     /// Hidden sessions this machine runs for another machine (rule 1302): tracked as any tab (`remote.status` reads
     /// their marks and question), but they never ring, count or take dictation here (rule 1304).
     hidden: HashSet<String>,
+    /// The tabs shown as a chat: their marks are the chat's to move. Nothing the shell behind one says, and no look at
+    /// its processes, touches them.
+    chats: HashSet<String>,
     /// Each tab's question state while it lasts (question bridge, phase 1): when it began, and a count of the
     /// questions shown in it, for the pending question's id. Gone when the question goes. Kept in step after every
     /// indicator event, not once a batch, so a question, work and a question in one batch are two questions.
@@ -399,6 +404,7 @@ impl AgentHub {
             remote_permission: HashMap::new(),
             remote_kind: HashMap::new(),
             hidden: HashSet::new(),
+            chats: HashSet::new(),
             question_recs: HashMap::new(),
             unread_no_record: std::cell::RefCell::new(HashSet::new()),
             question_count: 0,
@@ -538,6 +544,7 @@ impl AgentHub {
             handle: &*self.deps.handle,
             blind: &self.remote,
             said: &self.remote_said,
+            chats: &self.chats,
         };
         let effects = self.ind.handle(now, ev, &screen);
         self.run_effects(effects);
@@ -618,7 +625,7 @@ impl AgentHub {
                 // What the watch read before the state began may be the last question's: a fresh look is asked for, and
                 // until it comes the screen gives nothing (`shown`). A local tab with no watch yet gets one here, so its
                 // question is read even if no more output comes (rule 1776).
-                if !self.remote.contains(t) {
+                if !self.remote.contains(t) && !self.chats.contains(t) {
                     self.watches
                         .entry(t.clone())
                         .or_insert_with(|| QuestionWatch::new(QUESTION_SETTLE_MS))
@@ -748,7 +755,8 @@ impl AgentHub {
     /// The agent's own hooks said what it is about to ask in `tab` (question bridge, phase 2, `convo.question`).
     pub fn on_hook_question(&mut self, tab: &str, q: crate::pending_question::HookQuestion) {
         use crate::pending_question::HOOK_PAIR_MS;
-        if !self.tabs.contains(tab) {
+        // A chat asks on its own page: the question comes to it from the agent itself.
+        if !self.tabs.contains(tab) || self.chats.contains(tab) {
             return;
         }
         let now = self.now();
@@ -842,6 +850,7 @@ impl AgentHub {
                     .is_some_and(|due| due > self.now())
         };
         if self.remote.contains(tab)
+            || self.chats.contains(tab)
             || !self.is_claude(tab)
             || self.now().saturating_sub(rec.since) < QUESTION_SETTLE_MS
             || settling()
@@ -1050,6 +1059,10 @@ impl AgentHub {
             }
             if let Some(id) = event_tab(ev) {
                 self.note_tab(id);
+                if self.chats.contains(id) {
+                    self.on_shell_behind_chat(id, ev);
+                    continue;
+                }
             }
             match ev {
                 HostEvent::Title { id, text } => {
@@ -1184,6 +1197,73 @@ impl AgentHub {
             }
         }
         self.settle(now);
+    }
+
+    /// What the shell behind a chat said: only where it stands. A title, a mark, output or a key there is no work and no
+    /// question of the chat's agent.
+    fn on_shell_behind_chat(&mut self, tab: &str, ev: &HostEvent) {
+        if let HostEvent::Cwd { path, .. } = ev {
+            self.folders.insert(tab.to_string(), path.clone());
+            self.prompt_fresh.insert(tab.to_string());
+            *self.prompts_seen.entry(tab.to_string()).or_default() += 1;
+        }
+    }
+
+    /// `tab` is a chat with this agent and session, or a terminal again (None). A chat holds its agent whatever runs
+    /// under its shell; a terminal holds none until a look or a title says so.
+    pub fn set_chat(&mut self, tab: &str, chat: Option<(DetectedAgent, Option<String>)>) {
+        let now = self.now();
+        self.note_tab(tab);
+        let was = self.chats.remove(tab);
+        let gone = |hub: &mut Self| {
+            hub.ind_handle(
+                now,
+                Event::Poll {
+                    tab: tab.to_string(),
+                    present: false,
+                    kind: None,
+                },
+            );
+            hub.ind.set_remote_agent(now, tab, None);
+        };
+        let session = match chat {
+            Some((kind, session)) => {
+                if !was {
+                    // What the terminal's agent left on the tab goes first.
+                    gone(self);
+                    if let Some(mut w) = self.watches.remove(tab) {
+                        w.dispose();
+                    }
+                    self.form_watches.remove(tab);
+                    self.hook_questions.remove(tab);
+                    self.arms.insert(tab.to_string(), arm_at_start(None));
+                }
+                self.chats.insert(tab.to_string());
+                self.ind.set_remote_agent(now, tab, Some(kind));
+                session.filter(|s| kind == DetectedAgent::Claude && is_session_id(s))
+            }
+            None => {
+                if was {
+                    gone(self);
+                }
+                None
+            }
+        };
+        match session {
+            // The tab is where that session is open: nothing opens it a second time.
+            Some(s) => {
+                self.last_sessions.insert(tab.to_string(), s.clone());
+                self.sessions.insert(tab.to_string(), s);
+            }
+            None => {
+                self.sessions.remove(tab);
+            }
+        }
+        self.changed = true;
+        self.settle(now);
+        if was {
+            self.ask_look(tab);
+        }
     }
 
     /// Called right after `TabHost::spawn`, before any output can be drained.
@@ -1433,6 +1513,7 @@ impl AgentHub {
         self.remote_permission.remove(tab);
         self.remote_kind.remove(tab);
         self.hidden.remove(tab);
+        self.chats.remove(tab);
         self.question_recs.remove(tab);
         self.hook_questions.remove(tab);
         self.turn_counts.remove(tab);
@@ -1474,10 +1555,11 @@ impl AgentHub {
     /// the window may put the tab's own title over it. `orchestrator` is always false (D9) and
     /// `copy` is the link's to fill.
     /// A hidden session is never one (rule 1302): dictation on this machine never routes words to it.
+    /// Nor is a chat: words sent by a tab's name are typed, and a chat's shell takes no typing.
     pub fn send_tabs(&self) -> Vec<SendTab> {
         self.order
             .iter()
-            .filter(|tab| !self.hidden.contains(*tab))
+            .filter(|tab| !self.hidden.contains(*tab) && !self.chats.contains(*tab))
             .map(|tab| {
                 let cwd = self.folders.get(tab).cloned().unwrap_or_default();
                 let label = cwd
@@ -1534,6 +1616,10 @@ impl AgentHub {
                 continue;
             }
             self.polled.insert(msg.id.clone());
+            // The chat's agent does not run under this shell: the look finds none, and that says nothing.
+            if self.chats.contains(&msg.id) {
+                continue;
+            }
             let c = self.counts.entry(msg.id.clone()).or_default();
             c.looks += 1;
             c.look_claude = msg.present && msg.kind == Some(DetectedAgent::Claude);
@@ -1572,6 +1658,7 @@ impl AgentHub {
             handle: &*self.deps.handle,
             blind: &self.remote,
             said: &self.remote_said,
+            chats: &self.chats,
         };
         let effects = self.ind.tick(now, &screen);
         self.run_effects(effects);
@@ -1768,6 +1855,23 @@ impl AgentHub {
 
     fn counts_of(&self, tab: &str) -> TabCounts {
         self.counts.get(tab).copied().unwrap_or_default()
+    }
+
+    /// A line of Flare's own went to the chat `tab`: it counts as its words and its Enter do in a terminal.
+    pub fn chat_line_sent(&mut self, tab: &str) {
+        self.counts.entry(tab.to_string()).or_default().typed += 2;
+    }
+
+    /// A message began a turn in the chat `tab`, as the prompt hook says in a terminal. `person`: the person sent it, so
+    /// it also counts as typed.
+    // The chat's own code calls it for each message.
+    #[cfg(any(test, feature = "chat"))]
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn on_chat_message(&mut self, tab: &str, person: bool) {
+        let c = self.counts.entry(tab.to_string()).or_default();
+        c.prompt_hooks += 1;
+        c.typed += u64::from(person);
+        self.changed = true;
     }
 
     /// How many times something was typed in the tab, Flare's own typing included.
@@ -4374,6 +4478,64 @@ mod tests {
             .on_remote_status("r", &st(Some("Do you want to go on?")));
         r.hub.on_remote_silent("r");
         assert_eq!(r.hub.asked_words("r"), None);
+    }
+
+    /// A chat's marks are the chat's: no look at the processes, no title, no hook, no prompt and no output of the shell
+    /// behind it moves them, however long it takes. A terminal again, the tab starts with none.
+    #[test]
+    fn nothing_under_the_shell_moves_a_chats_marks() {
+        use flare_agent::indicator::RemoteMark;
+        const S: &str = "5a1d0c2e-1111-4222-8333-94445555a666";
+        let mut r = claude_rig();
+        r.hub
+            .set_chat("a", Some((DetectedAgent::Claude, Some(S.to_string()))));
+        assert_eq!(r.hub.armed_agent("a"), None, "its keys are the shell's");
+        for (mark, asks) in [(RemoteMark::Working, false), (RemoteMark::Question, true)] {
+            let now = r.hub.now();
+            r.hub.ind.remote_mark(now, "a", mark, None);
+            r.hub.queue_poll_answer("a", false, None);
+            r.hub.drain_poll();
+            r.hub.on_hook_question("a", perm_report("ls"));
+            r.print(
+                "a",
+                &paint(&permission_rows("ls", "Do you want to proceed?")),
+            );
+            let other = if asks { "working" } else { "question" };
+            r.hub.on_host_events(&[
+                signal("a", other),
+                signal("a", "done"),
+                HostEvent::Title {
+                    id: "a".into(),
+                    text: "pwsh".into(),
+                },
+                HostEvent::Cwd {
+                    id: "a".into(),
+                    path: "C:\\else".into(),
+                },
+            ]);
+            for _ in 0..400 {
+                r.advance(1_000);
+                r.hub.tick();
+            }
+            assert_eq!(r.hub.working("a"), !asks);
+            assert_eq!(r.hub.question_up("a"), asks);
+            assert!(r.hub.agent_here("a"));
+            assert_eq!(
+                r.hub.asked_words("a"),
+                None,
+                "the shell's screen is no question"
+            );
+        }
+        assert_eq!(r.hub.claude_session("a"), Some(S));
+        assert!(r.hub.send_tabs().iter().all(|t| t.tab != "a"));
+        r.hub.set_chat("a", None);
+        assert!(!r.hub.agent_here("a") && !r.hub.question_up("a"));
+        assert_eq!(r.hub.claude_session("a"), None);
+        // The looks count again.
+        r.hub
+            .queue_poll_answer("a", true, Some(DetectedAgent::Claude));
+        r.hub.drain_poll();
+        assert!(r.hub.agent_here("a"));
     }
 
     /// Rules 1440 and 1442, on a local tab as it runs: the state hook, the screen's permission line and the hook's report

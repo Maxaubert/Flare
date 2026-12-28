@@ -858,6 +858,7 @@ mod tests {
             let saved = SavedTabs {
                 tabs: (1..=tabs)
                     .map(|i| SavedTab {
+                        chat: false,
                         name: None,
                         accounts: Vec::new(),
                         cwd: format!("C:\\w\\proj{i:02}"),

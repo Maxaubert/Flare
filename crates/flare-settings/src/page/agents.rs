@@ -5,12 +5,14 @@
 //! and, on macOS, the Device panel. The tab marks and their colours are on the Tabs page (`page::tabs`, issue #442).
 
 use super::{
-    BlockModel, Button, Control, PageEnv, PageModel, RowModel, SectionModel, section, switch_row,
+    BlockModel, Button, Control, PageEnv, PageModel, RowModel, SectionModel, opts, plain_row,
+    section, switch_row,
 };
 use crate::agent_prefs::{
     device_shutdown_on_quit, keep_awake_on, limit_continue_on, notify_ask_on, notify_done_on,
     notify_failed_on, notify_limit_on, pr_tell_on,
 };
+use crate::chat_prefs::{self, NewAgentTab};
 use crate::quick_view::{AIS, found_ais, hidden_ais, quickview_on, shown_ais};
 use crate::rows::{RowDef, row};
 
@@ -21,12 +23,15 @@ const PAGE_ID: &str = "agents";
 pub fn build(env: &PageEnv<'_>) -> PageModel {
     // Claude Code has no rows left (Exact status is always on since 2026-12-04, and Usage in the sidebar moved to
     // its own Quick view section with the provider tabs), so it is not drawn.
-    let mut sections = vec![
-        quickview_section(env),
+    let mut sections = vec![quickview_section(env)];
+    if chat_prefs::rows_drawn() {
+        sections.push(chat_section(env));
+    }
+    sections.extend([
         notify_section(env),
         messages_section(env),
         sleep_section(env),
-    ];
+    ]);
     if device_section_drawn() {
         sections.push(device_section(env));
     }
@@ -144,6 +149,32 @@ fn quickview_row(prefs: &crate::kv::PrefStore) -> RowModel {
     }
 }
 
+/// The Chat section: the switch, then what a new agent tab opens in, greyed while the switch is off. Only in a build with
+/// the chat in it.
+fn chat_section(env: &PageEnv<'_>) -> SectionModel {
+    let on = chat_prefs::chat_on(env.prefs);
+    let mut new_tabs = plain_row(
+        def("chat-new-tabs"),
+        Control::Select {
+            value: chat_prefs::new_agent_tab_choice(env.prefs)
+                .word()
+                .to_string(),
+            options: opts(&[
+                (NewAgentTab::Terminal.word(), "Terminal"),
+                (NewAgentTab::Chat.word(), "Chat"),
+            ]),
+        },
+    );
+    new_tabs.off = !on;
+    section(
+        "chat",
+        vec![
+            BlockModel::Row(switch_row(def("chat-on"), on)),
+            BlockModel::Row(new_tabs),
+        ],
+    )
+}
+
 /// The Notifications section: the switch for the notification of a question (Surfaces stage 7), then one for each way an
 /// agent stops.
 fn notify_section(env: &PageEnv<'_>) -> SectionModel {
@@ -192,12 +223,13 @@ pub const fn device_section_drawn() -> bool {
     cfg!(target_os = "macos")
 }
 
-/// Whether a row of the tables is drawn on this OS: every row but the Device panel's off macOS and the Explorer
-/// menu's off Windows.
+/// Whether a row of the tables is drawn on this OS and in this build: every row but the Device panel's off macOS, the
+/// Explorer menu's off Windows and the chat's in a build without it.
 pub fn row_drawn_on_this_os(id: &str) -> bool {
     match id {
         "device-shutdown" => device_section_drawn(),
         "explorer-verb" => cfg!(windows),
+        "chat-on" | "chat-new-tabs" => chat_prefs::rows_drawn(),
         _ => true,
     }
 }
@@ -295,6 +327,9 @@ pub(super) mod tests {
             let page = build(env);
             let ids: Vec<&str> = page.sections.iter().map(|s| s.id).collect();
             let mut want = vec!["quickview", "notify", "agent-messages", "sleep"];
+            if chat_prefs::rows_drawn() {
+                want.insert(1, "chat");
+            }
             if device_section_drawn() {
                 want.push("device");
             }
@@ -315,7 +350,40 @@ pub(super) mod tests {
             if device_section_drawn() {
                 rows.push("device-shutdown");
             }
+            if chat_prefs::rows_drawn() {
+                rows.splice(4..4, ["chat-on", "chat-new-tabs"]);
+            }
             assert_eq!(all_row_ids(&page), rows);
+        });
+    }
+
+    /// The Chat rows are on the page and found only in a build with the `chat` feature; there, the second one waits for
+    /// the first.
+    #[test]
+    fn the_chat_rows_follow_the_build_switch() {
+        let prefs = PrefStore::memory();
+        let look = LookStore::new(PrefStore::memory());
+        with_env(&prefs, &look, ["", "", ""], |env| {
+            let there = cfg!(feature = "chat");
+            for id in ["chat-on", "chat-new-tabs"] {
+                assert_eq!(row_of(&build(env), id).is_some(), there, "{id}");
+                assert_eq!(row_drawn_on_this_os(id), there, "{id}");
+            }
+            let rows = |env: &PageEnv<'_>| {
+                let mut page = build(env);
+                page.sections = vec![chat_section(env)];
+                (the_row(&page, "chat-on"), the_row(&page, "chat-new-tabs"))
+            };
+            let (on, new) = rows(env);
+            assert_eq!(on.control, Control::Switch { on: false });
+            assert!(new.off);
+            assert!(matches!(&new.control, Control::Select { value, .. } if value == "terminal"));
+            chat_prefs::set_chat_on(&prefs, true);
+            chat_prefs::set_new_agent_tab_word(&prefs, "chat");
+            let (on, new) = rows(env);
+            assert_eq!(on.control, Control::Switch { on: true });
+            assert!(!new.off);
+            assert!(matches!(&new.control, Control::Select { value, .. } if value == "chat"));
         });
     }
 
