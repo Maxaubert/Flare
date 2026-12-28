@@ -66,6 +66,35 @@ pub struct Fail {
     pub line: String,
 }
 
+/// Pure: the places a computer has for certain, from the list of its home: the home, the usual folders that are in it,
+/// and the drive it is on.
+fn places_of_home(l: &Listing, rules: PathRules) -> Vec<Place> {
+    const USUAL: [(&str, PlaceKind); 7] = [
+        ("Desktop", PlaceKind::Desktop),
+        ("Documents", PlaceKind::Documents),
+        ("Downloads", PlaceKind::Downloads),
+        ("Pictures", PlaceKind::Pictures),
+        ("Music", PlaceKind::Music),
+        ("Videos", PlaceKind::Videos),
+        ("Movies", PlaceKind::Videos),
+    ];
+    let place = |name: &str, path: String, kind| Place {
+        name: name.to_string(),
+        path,
+        kind,
+    };
+    let mut all = vec![place("Home", l.path.clone(), PlaceKind::Home)];
+    for (name, kind) in USUAL {
+        if l.entries.iter().any(|e| e.dir && e.name == name) {
+            all.push(place(name, child(&l.path, name, rules), kind));
+        }
+    }
+    if let Some(root) = crumbs(&l.path, rules).into_iter().next() {
+        all.push(place(&root.label, root.path, PlaceKind::Drive));
+    }
+    all
+}
+
 pub struct FolderWindow {
     /// The linked computer's id in `machines.json`; `None` for this one.
     pub machine: Option<String>,
@@ -76,6 +105,10 @@ pub struct FolderWindow {
     home: Option<String>,
     places: Vec<Place>,
     drives: Vec<Place>,
+    /// What stands for the places of a linked computer that names none: read from the list of its home.
+    guess: Vec<Place>,
+    /// It named none.
+    unnamed: bool,
     /// The drives are folded away under their computer.
     folded: bool,
     at: At,
@@ -118,6 +151,8 @@ impl FolderWindow {
             home,
             places: Vec::new(),
             drives: Vec::new(),
+            guess: Vec::new(),
+            unnamed: false,
             folded: false,
             at,
             folders: Vec::new(),
@@ -175,6 +210,12 @@ impl FolderWindow {
     /// The folder's names came.
     pub fn listed(&mut self, l: Listing) {
         let rules = self.rules_of(&l.path);
+        if self.at == At::Home {
+            self.guess = places_of_home(&l, rules);
+            if self.unnamed {
+                self.put_places(self.guess.clone());
+            }
+        }
         let at_root = crumbs(&l.path, rules).len() < 2;
         let system = |n: &str| n.starts_with('$') || n == "System Volume Information";
         self.folders = (l.entries.into_iter())
@@ -234,6 +275,10 @@ impl FolderWindow {
             At::Folder(p) => Some(p),
             _ => None,
         }
+    }
+
+    pub fn at_drives(&self) -> bool {
+        self.at == At::Drives
     }
 
     pub fn folders(&self) -> &[String] {
@@ -315,11 +360,54 @@ impl FolderWindow {
     // ---- the places ----
 
     pub fn set_places(&mut self, all: Vec<Place>) {
-        let marked = self.marked_side();
+        self.unnamed = false;
+        self.put_places(all);
+    }
+
+    /// The places stand in for those the computer did not name.
+    pub fn places_are_a_guess(&self) -> bool {
+        self.unnamed
+    }
+
+    fn put_places(&mut self, all: Vec<Place>) {
+        let marked = self.marked_side().map(|s| (self.side_path(&s), s));
+        let drive = (self.at == At::Drives && self.area == Area::Folders)
+            .then(|| Some(self.drives.get(self.marked?)?.path.clone()))
+            .flatten();
         (self.drives, self.places) = all.into_iter().partition(Place::is_drive);
         // The rows changed under the mark.
         if self.area == Area::Places {
-            self.marked = marked.and_then(|m| self.side().iter().position(|s| *s == m));
+            self.marked = marked.and_then(|(path, m)| {
+                (self.side().iter()).position(|s| match &path {
+                    Some(_) => self.side_path(s) == path,
+                    None => *s == m,
+                })
+            });
+        }
+        // The drives stand where the folders do: the list is made again.
+        if self.at == At::Drives {
+            self.folders = self.drives.iter().map(|d| d.name.clone()).collect();
+            if self.area == Area::Folders {
+                self.marked = drive.and_then(|p| self.drives.iter().position(|d| d.path == p));
+            }
+        }
+    }
+
+    /// The folder a row at the left names; none for the computer itself and for a home without a name.
+    fn side_path(&self, s: &Side) -> Option<String> {
+        match s {
+            Side::Place(i) => Some(self.places[*i].path.clone()),
+            Side::Drive(i) => Some(self.drives[*i].path.clone()),
+            Side::Home | Side::Computer => None,
+        }
+    }
+
+    /// The computer names no places: an older Flare, or no answer. Its usual folders and its drive stand for them, as
+    /// soon as the list of its home is there.
+    pub fn no_places(&mut self) {
+        self.unnamed = true;
+        if !self.guess.is_empty() {
+            self.put_places(self.guess.clone());
         }
     }
 
@@ -335,7 +423,10 @@ impl FolderWindow {
         if rows.is_empty() {
             rows.push(Side::Home);
         }
-        rows.push(Side::Computer);
+        // A linked computer whose drives are not known would lead to the home, as the row above it does.
+        if self.machine.is_none() || self.has_drives() {
+            rows.push(Side::Computer);
+        }
         if !self.folded {
             rows.extend((0..self.drives.len()).map(Side::Drive));
         }
@@ -805,6 +896,74 @@ mod tests {
         }
     }
 
+    /// A computer that names no places (an older Flare) still has a side: from the list of its home, whichever of the two
+    /// answers comes first, and never two rows that lead to one folder.
+    #[test]
+    fn a_computer_that_names_no_places_gets_them_from_its_home() {
+        let side = |w: &FolderWindow| -> Vec<(String, Option<At>)> {
+            let rows = w.side();
+            (rows.iter().enumerate())
+                .map(|(i, s)| (w.side_name(s).to_string(), w.place(i)))
+                .collect()
+        };
+        let to = |name: &str, p: &str| (name.to_string(), Some(At::Folder(p.into())));
+        for first in [true, false] {
+            let mut w = FolderWindow::far("pc", "Office PC", Some(Os::Pc));
+            assert_eq!(side(&w), [("Home".to_string(), Some(At::Home))]);
+            if first {
+                w.no_places();
+            }
+            w.listed(listing(
+                r"C:\Users\me",
+                &[".cargo", "Documents", "Downloads*", "Videos"],
+            ));
+            if !first {
+                w.no_places();
+            }
+            let want = [
+                to("Home", r"C:\Users\me"),
+                to("Documents", r"C:\Users\me\Documents"),
+                to("Videos", r"C:\Users\me\Videos"),
+                ("Office PC".to_string(), Some(At::Drives)),
+                to("C:", r"C:\"),
+            ];
+            assert_eq!(side(&w), want);
+            assert_eq!(w.side_on(), Some(Side::Place(0)));
+            // Its own places, when they come after all: the mark stays on its folder, and the drives shown are the new ones.
+            assert!(w.places_are_a_guess());
+            w.next_area(false);
+            w.step(true);
+            assert_eq!(w.marked(), Some(1), "Documents");
+            w.set_places(vec![
+                place("Work", r"D:\work", PlaceKind::Folder),
+                place("Papers", r"C:\Users\me\Documents", PlaceKind::Documents),
+                place("Data (D:)", r"D:\", PlaceKind::Drive),
+            ]);
+            assert!(!w.places_are_a_guess());
+            assert_eq!((w.side().len(), w.marked()), (4, Some(1)));
+            w.no_places();
+            w.go(At::Drives);
+            assert_eq!(w.folders(), ["C:"]);
+            w.set_places(vec![
+                place("Data (D:)", r"D:\", PlaceKind::Drive),
+                place("Windows (C:)", r"C:\", PlaceKind::Drive),
+            ]);
+            assert_eq!(w.folders(), ["Data (D:)", "Windows (C:)"]);
+            assert_eq!(w.enter(1), Some(At::Folder(r"C:\".into())));
+        }
+        let mut mac = FolderWindow::far("mac", "Mac mini", Some(Os::Mac));
+        mac.no_places();
+        mac.listed(listing("/Users/me", &["Desktop", "Movies", "Library"]));
+        let want = [
+            to("Home", "/Users/me"),
+            to("Desktop", "/Users/me/Desktop"),
+            to("Movies", "/Users/me/Movies"),
+            ("Mac mini".to_string(), Some(At::Drives)),
+            to("/", "/"),
+        ];
+        assert_eq!(side(&mac), want);
+    }
+
     #[test]
     fn the_folder_asked_for_is_the_one_a_new_tab_opens() {
         let mut w = pc();
@@ -880,9 +1039,9 @@ mod tests {
     fn a_folder_with_no_drives_known_ends_at_its_root() {
         let mut w = FolderWindow::far("mac", "Mac mini", Some(Os::Mac));
         w.listed(listing("/Users/me", &["Atlas"]));
-        assert_eq!(w.side(), [Side::Home, Side::Computer]);
+        assert_eq!(w.side(), [Side::Home]);
         assert_eq!(w.place(0), Some(At::Home));
-        assert_eq!(w.place(1), Some(At::Home), "no drives to show");
+        assert_eq!(w.place(1), None, "no second way to the home");
         assert_eq!(labels(&w), ["Mac mini", "/", "Users", "me"]);
         w.up();
         w.up();

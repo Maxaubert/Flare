@@ -42,7 +42,11 @@ pub(super) fn claude_dir(f: &Fx) -> PathBuf {
 }
 
 pub(super) fn started(opts: Opts) -> (Fx, KeyPath) {
-    let f = fx_with(opts);
+    started_with(opts, |_| {})
+}
+
+fn started_with(opts: Opts, prep: impl FnOnce(&PrefStore)) -> (Fx, KeyPath) {
+    let f = fx_with_prefs(opts, prep);
     f.ctl
         .borrow_mut()
         .set_convo_claude_dir(Some(claude_dir(&f)));
@@ -762,4 +766,139 @@ fn an_answer_for_a_closed_sheet_is_dropped() {
     go.send("the second sheet's").unwrap();
     found(&f, 2);
     assert_eq!(row(&f, 0).name, "the second sheet's");
+}
+
+// ---- under Find a tab (issue #501) ----
+
+/// As `started`, with the sidebar open: Slint takes the keys from a box that is not on the window.
+fn beside(opts: Opts) -> (Fx, KeyPath) {
+    started_with(opts, |p| {
+        flare_settings::sidebar::set_sidebar_mode_stored(
+            p,
+            flare_settings::sidebar::SidebarMode::Open,
+        );
+    })
+}
+
+fn front_cwd(f: &Fx) -> String {
+    let c = f.ctl.borrow();
+    c.model().active().map(|t| t.cwd.clone()).unwrap()
+}
+
+/// Types `text` in Find a tab, opened with its key.
+fn find_a_tab(f: &Fx, kp: &KeyPath, text: &str) {
+    tap(f, kp, shift_ctrl("K", "KeyK"));
+    assert!(f.h.comp.get_chrome_has_focus());
+    type_text(f, kp, text);
+    assert_eq!(f.h.comp.get_sidebar_find(), text);
+}
+
+/// The last row stands there with and without a tab that matches; typing alone looks for nothing.
+#[test]
+fn the_last_row_of_find_a_tab_offers_the_old_sessions_and_typing_starts_nothing() {
+    let (f, kp) = beside(opts(&[]));
+    said(&f, SESSION_A, WORK, "the old needle", 7200);
+    let c = &f.h.comp;
+    find_a_tab(&f, &kp, "a");
+    assert!(!c.get_side_old_offered(), "one letter is too little");
+    tap(&f, &kp, named("Escape", true));
+    find_a_tab(&f, &kp, "needle");
+    assert!(c.get_side_old_none(), "no open tab has it");
+    assert!(c.get_side_old_offered() && c.get_side_old_marked());
+    assert!(f.ctl.borrow().search_seq().is_none(), "nothing was asked");
+    tap(&f, &kp, named("Escape", true));
+    assert!(!c.get_side_old_offered() && !c.get_side_old_none());
+}
+
+/// Enter on the row searches the same words in the sidebar, Enter again opens the session, and nothing of it is left.
+#[test]
+fn enter_searches_the_old_sessions_in_the_sidebar_and_enter_opens_one() {
+    let (f, kp) = beside(opts(&[SESSION_A]));
+    said(&f, SESSION_A, WORK, "the old needle", 7200);
+    let c = &f.h.comp;
+    find_a_tab(&f, &kp, "needle");
+    enter(&f, &kp);
+    found(&f, 1);
+    assert!(c.get_side_old_open() && !c.get_ssearch_open());
+    assert!(!c.get_side_old_offered(), "the sessions stand in its place");
+    assert_eq!(c.get_ssearch_at(), 0);
+    let first = row(&f, 0);
+    assert_eq!((first.name.as_str(), first.kind), ("the old needle", 1));
+    enter(&f, &kp);
+    f.wait_made(WORK);
+    f.h.advance(0);
+    assert_eq!(front_cwd(&f), WORK);
+    assert!(!c.get_side_old_open());
+    assert_eq!(row_count(&f), 0, "nothing said is left on the window");
+    assert_eq!(c.get_sidebar_find(), "");
+    assert_eq!(typed(&f, FRONT), "", "nothing was the shell's");
+}
+
+/// Up and Down go through the tabs and the old sessions in one circle; a pressed session opens.
+#[test]
+fn the_mark_goes_from_the_tabs_to_the_old_sessions_and_round() {
+    let (f, kp) = beside(opts(&[SESSION_A, SESSION_B]));
+    // The words are in the name of the open tab's folder too.
+    let name =
+        f.h.comp
+            .get_tab_rows()
+            .row_data(0)
+            .unwrap()
+            .label
+            .to_string();
+    let words = format!("{name}{name}");
+    said(&f, SESSION_A, WORK, &format!("old {words}"), 7200);
+    said(&f, SESSION_B, WORK, &format!("new {words}"), 10);
+    let c = &f.h.comp;
+    find_a_tab(&f, &kp, &words);
+    f.h.click(100.0, c.get_side_old_offer_y() + 23.0);
+    found(&f, 2);
+    assert_eq!(c.get_ssearch_at(), 0);
+    tap(&f, &kp, named("ArrowDown", true));
+    assert_eq!(c.get_ssearch_at(), 1, "the box has the keys after a press");
+    tap(&f, &kp, named("ArrowDown", true));
+    assert_eq!(c.get_ssearch_at(), 0, "around the end");
+    f.h.click(100.0, c.get_side_old_first_y() + 50.0 + 20.0);
+    f.wait_made(WORK);
+    assert_eq!(front_cwd(&f), WORK);
+}
+
+/// Another letter ends the search: the row is back, and no computer hears the new words.
+#[test]
+fn another_letter_ends_the_old_search_and_asks_no_computer() {
+    let (f, kp) = beside(opts(&[]));
+    said(&f, SESSION_A, WORK, "the old needles", 7200);
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&asked);
+    link_two(&f, move || {
+        count.fetch_add(1, Ordering::SeqCst);
+        Ok(sessions_answer(vec![]))
+    });
+    let c = &f.h.comp;
+    find_a_tab(&f, &kp, "needle");
+    f.h.advance(300);
+    f.pump();
+    assert_eq!(asked.load(Ordering::SeqCst), 0, "typing sends nothing");
+    enter(&f, &kp);
+    f.pump_until("the answers", |f| f.ctl.borrow().past_settled());
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    type_text(&f, &kp, "s");
+    assert!(!c.get_side_old_open() && c.get_side_old_offered());
+    assert_eq!(row_count(&f), 0);
+    f.h.advance(300);
+    f.pump();
+    assert_eq!(asked.load(Ordering::SeqCst), 1, "not the new words");
+}
+
+/// The sheet takes the place of the sidebar's search, and is not blocked by it.
+#[test]
+fn the_sheet_takes_over_from_the_sidebars_search() {
+    let (f, kp) = beside(opts(&[]));
+    said(&f, SESSION_A, WORK, "the old needle", 7200);
+    find_a_tab(&f, &kp, "needle");
+    enter(&f, &kp);
+    found(&f, 1);
+    tap(&f, &kp, shift_ctrl("H", "KeyH"));
+    assert!(f.h.comp.get_ssearch_open() && !f.h.comp.get_side_old_open());
+    assert_eq!(f.h.comp.get_sidebar_find(), "");
 }
