@@ -4551,3 +4551,5 @@ Rules 1989 to 2025. Spec: `docs/superpowers/specs`, the design round of 2026-12-
 - The side places of a folder window: the pinned folders of Windows Quick access in their order and the drives. On a
   Mac the usual folders and the volumes. A linked computer with an older Flare gets its home, the usual folders in it
   and its drive.
+- Dictate from any app (Windows): Flare notices when Windows does not pass the dictation key on and tries again by
+  itself. If it still fails, the key keeps working inside Flare and Settings says so.
