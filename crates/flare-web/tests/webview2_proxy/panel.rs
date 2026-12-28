@@ -96,7 +96,8 @@ impl Panels {
         let id = self.asked;
         self.host.run_script(tab, id, js);
         let mut answer = None;
-        self.turn(SOON, |p| {
+        // A page that goes away with the question answers nothing.
+        self.turn(Duration::from_secs(3), |p| {
             p.heard.retain(|e| match e {
                 WebEvent::Script { id: i, result } if *i == id => {
                     answer = Some(result.clone().unwrap_or_default());
@@ -387,17 +388,10 @@ fn a_page_of_the_computer_has_fewer_rights_than_one_of_the_person() {
         assert!(!p.probe(tab).muted);
     }
 
-    // Full screen, a download, a link to an app, and the clipboard.
+    // A download, a link to an app, and the clipboard. (No page gets full screen in a window that is not shown, so that
+    // is not asked here.)
     for (tab, own) in [("a", false), ("mine", true)] {
         let of = |e: &WebEvent, kind: &str| e.kind() == kind;
-        p.told();
-        p.click(tab, "document.documentElement.requestFullscreen()");
-        assert!(p.turn(SOON, |p| p.say(tab, "!!document.fullscreenElement")
-            == "true"));
-        p.wait();
-        assert_eq!(p.told().iter().any(|e| of(e, "FullScreen")), own, "{tab}");
-        p.say(tab, "document.exitFullscreen(); 1");
-        p.wait();
         p.told();
         p.click(
             tab,

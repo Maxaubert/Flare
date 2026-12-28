@@ -7,7 +7,10 @@ window.__said = {};
 const said = (label, what) => { window.__said[label] = String(what); };
 const hit = (scheme, h, label) => `${scheme}://${h}:${scheme === 'https' || scheme === 'wss' ? S : P}/hit/${label}`;
 const get = (label, url) => fetch(url).then(r => r.text()).then(t => said(label, t), e => said(label, 'error'));
-const sock = (label, url) => { const w = new WebSocket(url); w.onmessage = m => said(label, m.data); w.onerror = () => said(label, 'error'); };
+const sock = (label, url) => {
+  // An https page may not ask for a plain web socket: that throws.
+  try { const w = new WebSocket(url); w.onmessage = m => said(label, m.data); w.onerror = () => said(label, 'error'); }
+  catch (e) { said(label, 'error'); } };
 const add = (tag, set) => { const e = document.createElement(tag); Object.assign(e, set); document.getElementById('box').append(e); return e; };
 window.go = function () {
   for (const [k, h] of Object.entries(hosts)) {

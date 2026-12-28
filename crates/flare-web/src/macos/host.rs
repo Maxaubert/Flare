@@ -2434,6 +2434,7 @@ impl WebBackend for WebHost {
             private,
             // CEF's Alloy browser has no password manager or form autofill: nothing is offered or filled in.
             autofill: false,
+            muted: false,
             popups: {
                 let top = lock(&self.book).top_id(slot);
                 let ids: Vec<u64> = lock(&self.book)

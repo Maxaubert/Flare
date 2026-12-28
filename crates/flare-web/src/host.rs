@@ -2966,6 +2966,8 @@ fn take_new_windows(webview: &ICoreWebView2, cx: PopupCtx, links: AppLinks) {
         let mut crosses = false;
         if let (Some(r), PopupPlan::Popup | PopupPlan::InPlace) = (&cx.remote, plan) {
             match crossing(r.side, &uri, user, None) {
+                // A page that waits behind another one opens nothing over it.
+                _ if !cx.events.alive() => plan = PopupPlan::Refuse(PopupRefusal::Blocked),
                 Crossing::Stay => {}
                 Crossing::Cross => {
                     (plan, crosses) = (PopupPlan::InPlace, true);
@@ -3124,6 +3126,33 @@ fn cancel_downloads_with(
     // SAFETY: `w4` and the handler are live COM objects; `token` is a valid out value.
     unsafe { w4.add_DownloadStarting(&h, &mut token) }
         .map_err(|_| "the download wall could not be registered".to_string())
+}
+
+/// Runs `js` as `ExecuteScript` does, with the same answer, but not as a click of the person: `ExecuteScript` counts as
+/// one, and a public page gets to the linked computer after a click ([`crossing`]).
+fn script_without_click(
+    webview: &ICoreWebView2,
+    js: &str,
+    done: impl FnOnce(Result<String, String>) + 'static,
+) -> windows::core::Result<()> {
+    let h = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |err, json| {
+        done(err.map(|()| script_value(&json)).map_err(|e| e.message()));
+        Ok(())
+    }));
+    let ask = serde_json::json!({ "expression": js, "returnByValue": true, "userGesture": false });
+    let (method, ask) = (wide("Runtime.evaluate"), wide(&ask.to_string()));
+    // SAFETY: a live view and handler; both texts are NUL-terminated and outlive the call.
+    unsafe { webview.CallDevToolsProtocolMethod(PCWSTR(method.as_ptr()), PCWSTR(ask.as_ptr()), &h) }
+}
+
+/// The value in an answer of `Runtime.evaluate`, as JSON: `null` for none and for a script that threw.
+fn script_value(answer: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(answer)
+        .ok()
+        .filter(|v| v.get("exceptionDetails").is_none())
+        .and_then(|v| v.pointer("/result/value").cloned())
+        .unwrap_or_default()
+        .to_string()
 }
 
 /// A linked computer's page saves nothing here: the download is cancelled as it starts, and the panel's line says so.
@@ -4195,6 +4224,17 @@ impl WebBackend for WebHost {
             return;
         };
         let sink = Arc::clone(&self.sink);
+        if self.computer_of(tab).is_some() {
+            if let Err(e) = script_without_click(&l.webview, js, move |result| {
+                sink(WebEvent::Script { id, result });
+            }) {
+                (self.sink)(WebEvent::Script {
+                    id,
+                    result: Err(e.message()),
+                });
+            }
+            return;
+        }
         let h = ExecuteScriptCompletedHandler::create(Box::new(move |err, json| {
             sink(WebEvent::Script {
                 id,
@@ -4372,6 +4412,45 @@ fn policy_key_has_values(key: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_that_goes_to_and_fro_between_two_browsers_is_stopped() {
+        let (mut c, t) = (Crossed::default(), Instant::now());
+        for _ in 0..Crossed::MOST {
+            assert!(c.again(t));
+        }
+        assert!(!c.again(t + Crossed::WITHIN));
+        assert!(c.again(t + Crossed::WITHIN * 2), "a person who clicks on");
+    }
+
+    #[test]
+    fn a_view_that_waits_says_nothing_until_it_is_shown_again() {
+        let life = ViewLife::new();
+        life.rest();
+        assert!(!life.alive() && life.resting());
+        life.wake();
+        assert!(life.alive() && !life.resting());
+        life.rest();
+        life.end();
+        life.wake();
+        assert!(!life.alive() && !life.resting(), "an ended view stays so");
+    }
+
+    #[test]
+    fn a_script_run_without_a_click_answers_as_any_other() {
+        for (answer, value) in [
+            (r#"{"result":{"type":"string","value":"a"}}"#, "\"a\""),
+            (
+                r#"{"result":{"type":"object","value":{"a":[1]}}}"#,
+                r#"{"a":[1]}"#,
+            ),
+            (r#"{"result":{"type":"undefined"}}"#, "null"),
+            (r#"{"result":{"value":"x"},"exceptionDetails":{}}"#, "null"),
+            ("", "null"),
+        ] {
+            assert_eq!(script_value(answer), value);
+        }
+    }
 
     /// A dialog is held only for a view that is still there: not for a closed one, nor for a pop-up that closed or was
     /// never opened (rules 1781, 1787). A held one nobody lets go would keep its page waiting for ever.

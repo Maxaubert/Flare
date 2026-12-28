@@ -312,7 +312,7 @@ fn a_public_page_reaches_nothing_of_the_linked_computer() {
 
         let b = behind(&walls.public, "", false);
         assert!(b.go(&page), "{scheme}: the public page loads");
-        println!("DBG {}", b.say("(()=>{try{return window.go()+''}catch(e){return location.href+' '+e+' '+e.stack}})()"));
+        assert_eq!(b.say("window.go()"), "\"started\"");
         // Its own site answers while the rest fails, and every answer it can read is a failure.
         let read = |l: &&String| {
             ["fetch", "ws", "redirect", "bounce", "worker"]

@@ -126,8 +126,49 @@ pub fn origin(url: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use std::sync::Arc;
+
+    use flare_surfaces::hostproxy::{Lookup, start};
+    use flare_surfaces::netproxy::Limits;
+
+    struct NoNames;
+
+    impl Lookup for NoNames {
+        fn resolve(&self, _: &str, _: u16) -> std::io::Result<Vec<std::net::SocketAddr>> {
+            Err(std::io::ErrorKind::NotFound.into())
+        }
+
+        fn too_near(&self, _: std::net::IpAddr) -> bool {
+            true
+        }
+    }
+
+    /// Browsers whose proxies lead nowhere and know no caller.
+    pub(crate) fn browser(computer: Computer) -> RemoteBrowser {
+        let proxy = |side| {
+            let door = Arc::new(|| Err("no ssh here".into()));
+            start(
+                side,
+                Arc::default(),
+                Arc::new(NoNames),
+                door,
+                Limits::default(),
+            )
+            .unwrap()
+        };
+        RemoteBrowser::new(computer, proxy(Side::Host), proxy(Side::Public))
+    }
+
+    #[test]
+    fn each_side_has_its_own_proxy_and_the_app_adds_no_argument() {
+        let r = browser(Computer::new("studio", "key"));
+        let (own, public) = (r.arguments(Side::Host), r.arguments(Side::Public));
+        assert_ne!(own, public);
+        assert_eq!(own, browser_arguments(r.proxy(Side::Host).port));
+        assert_eq!(public, browser_arguments(r.proxy(Side::Public).port));
+    }
 
     #[test]
     fn two_computers_and_two_sides_never_share_a_folder() {

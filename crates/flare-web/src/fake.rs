@@ -665,3 +665,28 @@ impl WebBackend for FakeWeb {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::remote::tests::browser;
+
+    #[test]
+    fn a_linked_computers_page_is_never_in_the_persons_browser() {
+        let mut web = FakeWeb::new(std::sync::Arc::new(|_| {}));
+        let (at, own) = (PhysRect::default(), "http://localhost:3000/");
+        let (a, b) = (Computer::new("a", "key"), Computer::new("b", "key"));
+        web.open("t", own, at, true);
+        assert_eq!(web.computer_of("t"), None);
+        web.open_remote("t", &browser(a), own, at, true);
+        assert_eq!(web.computer_of("t"), Some(a));
+        let side = |web: &FakeWeb| web.view(&Slot::panel("t")).unwrap().remote.unwrap();
+        assert_eq!(side(&web), (a, Side::Host));
+        web.navigate("t", "https://example.com/");
+        assert_eq!(side(&web), (a, Side::Public));
+        web.open_remote("t", &browser(b), own, at, true);
+        assert_eq!(web.computer_of("t"), Some(b));
+        web.open("t", own, at, true);
+        assert_eq!(web.computer_of("t"), None);
+    }
+}
