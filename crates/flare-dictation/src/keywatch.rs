@@ -74,6 +74,8 @@ pub struct Watch {
     /// Deaf, and the key was heard after all.
     back: bool,
     higher_said: bool,
+    /// The window in front at the last look had more rights.
+    was_higher: bool,
 }
 
 impl Watch {
@@ -140,7 +142,10 @@ impl Watch {
         let input_since = sys
             .last_input()
             .is_none_or(|t| t.wrapping_sub(self.last_key) as i32 > 0);
-        if !missed || !input_since {
+        let higher = front == Front::Other && sys.front_higher();
+        // A key pressed in a window with more rights may show only once another window is in front: not a miss there.
+        let from_higher = std::mem::replace(&mut self.was_higher, higher) && !higher;
+        if !missed || !input_since || from_higher {
             return Verdict::Fine;
         }
         let mut miss = Miss {
@@ -159,9 +164,8 @@ impl Watch {
             again: 0,
             deaf: false,
         };
-        if sys.front_higher() {
+        if higher {
             // Windows' own rule, and no new hook changes it.
-            self.was.clear();
             if std::mem::replace(&mut self.higher_said, true) {
                 return Verdict::Fine;
             }
@@ -417,6 +421,19 @@ mod tests {
             assert_eq!(b.look(), Verdict::Fine);
             assert_eq!(b.unheard_tap(), Verdict::Fine);
         }
+    }
+
+    #[test]
+    fn a_key_pressed_in_a_window_with_more_rights_is_no_miss_once_another_is_in_front() {
+        let mut b = Bench::new(1000);
+        for _ in 0..10 {
+            b.sys.higher = true;
+            assert_eq!(b.look(), Verdict::Fine);
+            // Pressed there, seen by the look after the switch.
+            b.sys.higher = false;
+            assert_eq!(b.unheard_tap(), Verdict::Fine);
+        }
+        assert_eq!(again(&b.unheard_tap()).again, 1, "a press here still is");
     }
 
     #[test]

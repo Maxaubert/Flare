@@ -780,7 +780,10 @@ fn run(
         return;
     }
     let _ = tx.send(HookEvent::Ready);
-    let mut sys = Windows { hook };
+    let mut sys = Windows {
+        hook,
+        rights: std::cell::Cell::new(None),
+    };
     // SAFETY: a plain message pump on this thread; a WM_QUIT (0) or an error (-1) ends it.
     unsafe {
         let mut m: MSG = std::mem::zeroed();
@@ -852,6 +855,8 @@ fn tend(active: &Mutex<Option<Active>>, sys: &mut dyn Sys) -> bool {
 #[cfg(windows)]
 struct Windows {
     hook: HHOOK,
+    /// The process last asked about its rights, and the answer: every look asks, a process keeps its rights.
+    rights: std::cell::Cell<Option<(u32, bool)>>,
 }
 
 #[cfg(windows)]
@@ -884,25 +889,15 @@ impl Sys for Windows {
     }
 
     fn front_higher(&self) -> bool {
-        // SAFETY: GetCurrentProcess returns a pseudo handle that needs no closing.
-        let me = elevated(unsafe { GetCurrentProcess() });
-        if me == Some(true) {
-            return false;
-        }
         let Some(pid) = front_pid().filter(|p| *p != std::process::id()) else {
             return false;
         };
-        // SAFETY: opens a process by id for its public facts; the handle is closed below, once.
-        unsafe {
-            let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-            if p.is_null() {
-                return GetLastError() == ERROR_ACCESS_DENIED;
-            }
-            // A token this process may not read belongs to one with more rights.
-            let higher = elevated(p).unwrap_or(true);
-            CloseHandle(p);
-            higher
+        if let Some((_, higher)) = self.rights.get().filter(|(p, _)| *p == pid) {
+            return higher;
         }
+        let higher = more_rights(pid);
+        self.rights.set(Some((pid, higher)));
+        higher
     }
 
     fn put_in_again(&mut self) -> Option<bool> {
@@ -910,6 +905,26 @@ impl Sys for Windows {
         let removed = unsafe { UnhookWindowsHookEx(self.hook) } == 0;
         self.hook = install_hook();
         (!self.hook.is_null()).then_some(removed)
+    }
+}
+
+/// Whether process `pid` runs with administrator rights and this one does not.
+#[cfg(windows)]
+fn more_rights(pid: u32) -> bool {
+    // SAFETY: GetCurrentProcess returns a pseudo handle that needs no closing.
+    if elevated(unsafe { GetCurrentProcess() }) == Some(true) {
+        return false;
+    }
+    // SAFETY: opens a process by id for its public facts; the handle is closed below, once.
+    unsafe {
+        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if p.is_null() {
+            return GetLastError() == ERROR_ACCESS_DENIED;
+        }
+        // A token this process may not read belongs to one with more rights.
+        let higher = elevated(p).unwrap_or(true);
+        CloseHandle(p);
+        higher
     }
 }
 

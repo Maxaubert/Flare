@@ -877,7 +877,8 @@ impl Service {
                     "removed": m.removed,
                     "again": m.again,
                 })));
-                if m.deaf {
+                // A line that was still on its way when the key was switched off changes nothing.
+                if m.deaf && self.hook_on {
                     // Better the key in this window alone than nowhere.
                     self.drop_recording(fx);
                     self.become_client(fx);
@@ -2081,6 +2082,8 @@ mod tests {
         off.on = false;
         s.on(SvcEvent::Config(off), 6.0);
         assert!(!s.hook_deaf());
+        s.on(miss(0, true), 7.0);
+        assert!(!s.hook_deaf(), "a late line after the switch-off");
     }
 
     #[test]
