@@ -43,22 +43,26 @@ const show = () => {
   el("has").textContent = document.hasFocus() && document.activeElement === field ? "in the field" : "no";
 };
 // An editing key the window got in the page's place.
-const edit = (key) => {
-  const [a, b, n] = [field.selectionStart, field.selectionEnd, field.value.length];
-  const cut = (from, to) => field.setRangeText("", from, to, "end");
-  const go = (at) => field.setSelectionRange(at, at);
-  // The step over one letter, also over one of two units.
-  const left = a - ([...field.value.slice(0, a)].pop() || "").length;
-  const right = b + ([...field.value.slice(b, b + 2)][0] || "").length;
-  const line = field.value.lastIndexOf("\n", a - 1) + 1;
-  const end = field.value.indexOf("\n", b);
-  if (key === "Backspace") cut(a === b ? left : a, b);
-  else if (key === "Delete") cut(a, a === b ? right : b);
-  else if (key === "ArrowLeft") go(a === b ? left : a);
-  else if (key === "ArrowRight") go(a === b ? right : b);
-  else if (key === "Home") go(a === 0 ? 0 : line);
-  else if (key === "End") go(end < 0 ? n : end);
-  else if (key === "SelectAll") field.setSelectionRange(0, n);
+const edit = (key, shift, word) => {
+  field.focus();
+  const at = getSelection();
+  const how = shift ? "extend" : "move";
+  const go = (dir, by, n = 1) => { for (let i = 0; i < n; i++) at.modify(how, dir, by); };
+  const cut = (dir) => {
+    if (field.selectionStart === field.selectionEnd) at.modify("extend", dir, word ? "word" : "character");
+    field.setRangeText("", field.selectionStart, field.selectionEnd, "end");
+  };
+  if (key === "Backspace") cut("backward");
+  else if (key === "Delete") cut("forward");
+  else if (key === "ArrowLeft") go("backward", word ? "word" : "character");
+  else if (key === "ArrowRight") go("forward", word ? "word" : "character");
+  else if (key === "Home") go("backward", word ? "documentboundary" : "lineboundary");
+  else if (key === "End") go("forward", word ? "documentboundary" : "lineboundary");
+  else if (key === "ArrowUp") go("backward", "line");
+  else if (key === "ArrowDown") go("forward", "line");
+  else if (key === "PageUp") go("backward", "line", 8);
+  else if (key === "PageDown") go("forward", "line", 8);
+  else if (key === "SelectAll") field.select();
 };
 window.chrome.webview.addEventListener("message", (e) => {
   const m = e.data;
@@ -72,7 +76,7 @@ window.chrome.webview.addEventListener("message", (e) => {
     field.setRangeText(m.text, field.selectionStart, field.selectionEnd, "end");
     now.put += [...m.text].length;
   } else if (now && m.chat === now.id && m.t === "edit") {
-    edit(m.key);
+    edit(m.key, m.shift === true, m.word === true);
     now.put += 1;
   } else if (now && m.chat === now.id && m.t === "focus") {
     field.focus();

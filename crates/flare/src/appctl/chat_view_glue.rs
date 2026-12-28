@@ -25,7 +25,7 @@ mod off {
         pub(in crate::appctl) fn chat_key(&mut self, _ev: &KeyEvent) -> bool {
             false
         }
-        pub(crate) fn chat_text(&mut self, _text: &str) -> bool {
+        pub(crate) fn chat_ime(&mut self, _text: &str) -> bool {
             false
         }
         pub(in crate::appctl) fn chat_takes_focus(&mut self) -> bool {
@@ -45,6 +45,7 @@ mod off {
 #[cfg(any(test, feature = "chat"))]
 mod on {
     use std::collections::HashSet;
+    use std::rc::Rc;
     use std::sync::Arc;
 
     use flare_tabs::keymap::KeyContext;
@@ -54,19 +55,46 @@ mod on {
 
     use crate::appctl::{AppCtl, UiMsg};
     use crate::shell_drawer::Typing;
-    use crate::web_ctl::chat::{chat_context, edit_key, typed_text};
+    use crate::web_ctl::chat::{begins_a_letter, chat_context, edit_key, typed_text};
     use crate::web_ctl::{WebMsg, WebMsgBox, key_event_for};
     use crate::{AppWindow, window};
 
     /// Set to `1`: a new tab of the main menu shows the test page in the place of its terminal.
     const TEST_VAR: &str = "FLARE_CHAT_TEST";
 
+    /// A question to the system about the window with this handle (None: a window that is not the system's).
+    pub type AskSystem = Rc<dyn Fn(Option<isize>) -> bool>;
+
     /// Which tabs show their chat.
-    #[derive(Debug, Default)]
     pub struct ChatTabs {
         tabs: HashSet<String>,
         /// New tabs show the test page ([`TEST_VAR`]).
         pub test: bool,
+        /// The system's keyboard focus is on the window itself, not on a page in it and not with another app.
+        pub window_has_keyboard: AskSystem,
+        /// Ctrl is down now, whoever heard it go down.
+        pub ctrl_down: AskSystem,
+    }
+
+    /// On Windows a page is a window of its own, and what it says about the keyboard comes late. The system knows now.
+    fn window_has_keyboard(hwnd: Option<isize>) -> bool {
+        #[cfg(windows)]
+        if let Some(h) = hwnd {
+            return flare_win::system_caret::has_focus(h);
+        }
+        let _ = hwnd;
+        true
+    }
+
+    fn ctrl_down(hwnd: Option<isize>) -> bool {
+        #[cfg(windows)]
+        if hwnd.is_some() {
+            use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL};
+            // SAFETY: a plain read of a key state.
+            return (unsafe { GetAsyncKeyState(i32::from(VK_CONTROL)) } as u16) & 0x8000 != 0;
+        }
+        let _ = hwnd;
+        true
     }
 
     impl ChatTabs {
@@ -74,6 +102,8 @@ mod on {
             Self {
                 tabs: HashSet::new(),
                 test: std::env::var_os(TEST_VAR).is_some_and(|v| v == "1"),
+                window_has_keyboard: Rc::new(window_has_keyboard),
+                ctrl_down: Rc::new(ctrl_down),
             }
         }
     }
@@ -85,6 +115,11 @@ mod on {
         pub(crate) fn set_chat_tab(&mut self, id: &str, on: bool) {
             if on {
                 self.chat_tabs.tabs.insert(id.to_string());
+                // A find bar over the terminal would hide the chat and keep its keys.
+                if self.term.find_is_open() {
+                    self.term.find_close();
+                    self.push_term();
+                }
             } else if self.chat_tabs.tabs.remove(id) {
                 self.web.chat_forget(id);
             }
@@ -158,6 +193,7 @@ mod on {
                 && !app.get_panel_has_focus()
                 && !app.get_panel_device_focused()
                 && !self.web.has_focus()
+                && !self.web.panel_was_asked()
                 && self.menu.is_none()
                 && window::typing_now(app) != Typing::Second
                 && !self.model.walking()
@@ -170,15 +206,21 @@ mod on {
             if !self.chat_window_in_use() {
                 return;
             }
+            let hwnd = window::hwnd_of(&app);
+            // A quick Ctrl+Tab in a page: its Ctrl went up in the page, before the window had the keyboard to hear it.
+            if self.model.walking() && !(self.chat_tabs.ctrl_down)(hwnd) {
+                self.model.commit_walk();
+            }
             let give = self.chat_front().is_some()
                 && self.web.chat_can_have_keys()
                 && self.chat_may_have_keys(&app);
             match (give, self.web.chat_has_keys()) {
-                (true, false) => self.web.chat_focus(),
-                (false, true) => {
-                    let hwnd = window::hwnd_of(&app);
-                    self.web.release_focus(hwnd);
+                // Only from the window itself. When the person clicked in the web panel or went to another app, the chat's
+                // page says that it lost the keyboard before anyone says who has it: taking it back would fight them.
+                (true, false) if (self.chat_tabs.window_has_keyboard)(hwnd) => {
+                    self.web.chat_focus();
                 }
+                (false, true) => self.web.release_focus(hwnd),
                 _ => {}
             }
         }
@@ -189,7 +231,7 @@ mod on {
                 return false;
             }
             let Some(app) = self.app() else { return false };
-            if self.web.has_focus() {
+            if self.web.has_focus() || self.web.panel_was_asked() {
                 let hwnd = window::hwnd_of(&app);
                 self.web.release_focus(hwnd);
             }
@@ -252,11 +294,12 @@ mod on {
                 self.model.commit_walk();
             }
             let plain = !ev.ctrl && !ev.alt && !ev.meta;
-            let command = if self.key_os.is_mac() {
-                ev.meta
-            } else {
-                ev.ctrl
-            };
+            // The letter it begins comes to the window too: moving the keyboard now would lose it.
+            if begins_a_letter(ev) {
+                return true;
+            }
+            let mac = self.key_os.is_mac();
+            let command = if mac { ev.meta } else { ev.ctrl };
             if (command && !ev.alt && ev.key.eq_ignore_ascii_case("v"))
                 || (plain && ev.shift && ev.key == "Insert")
             {
@@ -264,7 +307,7 @@ mod on {
             } else if plain && ev.key == "Enter" {
                 // A new line, never a send: the person did not see what would go out.
                 self.web.chat_insert(&tab, "\n");
-            } else if let Some(k) = edit_key(ev, command) {
+            } else if let Some(k) = edit_key(ev, mac) {
                 self.web.chat_edit(&tab, k);
             } else if let Some(t) = typed_text(ev) {
                 self.web.chat_insert(&tab, &t);
@@ -274,7 +317,15 @@ mod on {
             true
         }
 
-        /// Text an input method made (or dictation, a note): the chat's when the tab in front shows it.
+        /// Text an input method made in the window: the page did not have the keyboard, whatever was said before.
+        pub(crate) fn chat_ime(&mut self, text: &str) -> bool {
+            if self.chat_front().is_some() {
+                self.web.chat_missed();
+            }
+            self.chat_text(text)
+        }
+
+        /// Text for the chat (an input method's, dictation, a note): taken when the tab in front shows it.
         pub(crate) fn chat_text(&mut self, text: &str) -> bool {
             let Some(tab) = self.chat_front() else {
                 return false;

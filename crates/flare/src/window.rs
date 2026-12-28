@@ -2972,7 +2972,7 @@ pub(crate) fn ime_text(kp: &KeyPath, text: &str) -> EventResult {
         None => {
             // The tab in front may show its chat: the text is its field's.
             let mut taken = false;
-            kp.with_ctl(&mut |c| taken = c.chat_text(text));
+            kp.with_ctl(&mut |c| taken = c.chat_ime(text));
             if taken {
                 EventResult::PreventDefault
             } else {

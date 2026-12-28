@@ -4961,6 +4961,8 @@ impl AppCtl {
         if had && !app.get_panel_shown() {
             self.panel_focus_seen = false;
             app.invoke_focus_terminal();
+            // On a chat tab the keys the panel had are the chat's.
+            self.chat_settle();
         }
     }
 
@@ -6552,8 +6554,8 @@ impl AppCtl {
         crate::dictation_ctl::on_press();
         // A press on Flare's own window (the page's window takes its own) is a press away from the page. On a Mac
         // the page is drawn in the window: a press on it keeps the keys there (no blur and focus again).
-        if self.web.any_focus()
-            && let Some(app) = self.app()
+        // `release_focus` does nothing when no page has the keyboard or was asked to take it.
+        if let Some(app) = self.app()
             && !app.get_panel_web_hovered()
         {
             let hwnd = crate::window::hwnd_of(&app);

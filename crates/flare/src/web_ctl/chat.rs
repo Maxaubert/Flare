@@ -47,10 +47,20 @@ pub type ChatHear = Rc<dyn Fn(&str)>;
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Held {
     Text(String),
-    /// An editing key, by its name in the contract ([`edit_key`]).
-    Edit(&'static str),
+    /// An editing key ([`edit_key`]).
+    Edit(EditKey),
     /// A paste whose clipboard is still being read. What was typed after it waits behind it.
     Paste(u64),
+}
+
+/// An editing key as the contract's `edit` carries it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EditKey {
+    pub key: &'static str,
+    /// It selects (Shift).
+    pub shift: bool,
+    /// By words, or to the start or end of the whole text (Ctrl; Option on a Mac).
+    pub word: bool,
 }
 
 /// Where the page is in its life.
@@ -84,6 +94,11 @@ pub struct ChatView {
     asked: bool,
     /// How many times it was asked since it last lost the keyboard: a focus past these is the person's click.
     asks: u32,
+    /// The tab whose web panel was asked to take the keyboard and has not said that it did: it is not the chat's to take.
+    panel_asked: Option<String>,
+    /// The navigation that began last: a load that failed counts only when it is this one. A refused one (a link, a
+    /// file dropped on the page) also ends as a failed load, and the page is still there.
+    started_nav: Option<u64>,
     /// The chord table's context for the page's keys.
     keys: Rc<Cell<KeyContext>>,
     held: HashMap<String, Vec<Held>>,
@@ -105,6 +120,8 @@ impl Default for ChatView {
             focus: false,
             asked: false,
             asks: 0,
+            panel_asked: None,
+            started_nav: None,
             keys: Rc::default(),
             held: HashMap::new(),
             paste_seq: 0,
@@ -146,28 +163,59 @@ pub fn typed_text(ev: &KeyEvent) -> Option<String> {
     (!text.is_empty() && !text.chars().any(char::is_control)).then_some(text)
 }
 
-/// The editing keys the page is told of when the window got them in its place, by their names in the contract
-/// (`edit`). Any other key that types nothing has no meaning without the page.
-pub fn edit_key(ev: &KeyEvent, command: bool) -> Option<&'static str> {
-    if ev.alt || ev.shift {
+/// The editing keys the page is told of when the window got them in its place (the contract's `edit`). Undo, redo, copy
+/// and cut are not among them: a page without the keyboard may not touch the clipboard, and its undo is its own.
+pub fn edit_key(ev: &KeyEvent, mac: bool) -> Option<EditKey> {
+    let (command, word, other) = if mac {
+        (ev.meta, ev.alt, ev.ctrl)
+    } else {
+        (ev.ctrl, ev.ctrl, ev.alt || ev.meta)
+    };
+    if other {
         return None;
     }
-    if command {
-        return ev.key.eq_ignore_ascii_case("a").then_some("SelectAll");
+    if command && !ev.shift && !ev.alt && ev.key.eq_ignore_ascii_case("a") {
+        return Some(EditKey {
+            key: "SelectAll",
+            shift: false,
+            word: false,
+        });
     }
-    if ev.ctrl || ev.meta {
+    // Cmd with an arrow is a step of the Mac's own.
+    if mac && command {
         return None;
     }
-    [
+    let key = [
         "Backspace",
         "Delete",
         "ArrowLeft",
         "ArrowRight",
         "Home",
         "End",
+        "ArrowUp",
+        "ArrowDown",
+        "PageUp",
+        "PageDown",
     ]
     .into_iter()
-    .find(|k| *k == ev.key)
+    .find(|k| *k == ev.key)?;
+    match key {
+        // Shift and Delete cuts.
+        "Delete" if ev.shift => return None,
+        "ArrowUp" | "ArrowDown" | "PageUp" | "PageDown" if word => return None,
+        _ => {}
+    }
+    Some(EditKey {
+        key,
+        shift: ev.shift && key != "Backspace",
+        word,
+    })
+}
+
+/// A key that only begins a letter: a dead key, or one the input method reads. Its letter comes after it to the same
+/// window, so the keyboard stays where it is until then.
+pub fn begins_a_letter(ev: &KeyEvent) -> bool {
+    ev.text.is_none() && matches!(ev.key.as_str(), "Dead" | "Process")
 }
 
 impl WebCtl {
@@ -236,6 +284,9 @@ impl WebCtl {
             })
             .sum();
         let room = HOLD_MAX.saturating_sub(had);
+        if room == 0 {
+            return;
+        }
         let text: String = text.chars().take(room).collect();
         match held.last_mut() {
             Some(Held::Text(t)) => t.push_str(&text),
@@ -245,7 +296,7 @@ impl WebCtl {
     }
 
     /// An editing key for the chat of `tab` ([`edit_key`]), in its place among what was typed.
-    pub fn chat_edit(&mut self, tab: &str, key: &'static str) {
+    pub fn chat_edit(&mut self, tab: &str, key: EditKey) {
         let held = self.chat.held.entry(tab.to_string()).or_default();
         if held.len() < HOLD_MAX {
             held.push(Held::Edit(key));
@@ -301,7 +352,16 @@ impl WebCtl {
         for h in go {
             let msg = match h {
                 Held::Text(text) => json!({ "t": "insert", "chat": tab, "text": text }),
-                Held::Edit(key) => json!({ "t": "edit", "chat": tab, "key": key }),
+                Held::Edit(e) => {
+                    let mut m = json!({ "t": "edit", "chat": tab, "key": e.key });
+                    if e.shift {
+                        m["shift"] = true.into();
+                    }
+                    if e.word {
+                        m["word"] = true.into();
+                    }
+                    m
+                }
                 Held::Paste(_) => continue,
             };
             self.chat_post(&msg.to_string());
@@ -313,6 +373,27 @@ impl WebCtl {
     /// The page has the keyboard, or was asked to take it.
     pub fn chat_has_keys(&self) -> bool {
         self.chat.focus || self.chat.asked
+    }
+
+    /// The page said that it has the keyboard.
+    pub(super) fn chat_said_focus(&self) -> bool {
+        self.chat.focus
+    }
+
+    /// The web panel's page was asked to take the keyboard and has not answered yet.
+    pub fn panel_was_asked(&self) -> bool {
+        self.chat.panel_asked.is_some() && self.chat.panel_asked == self.shown_tab
+    }
+
+    /// The web panel's page spoke of the keyboard: the wait for it is over.
+    pub(super) fn chat_panel_answered(&mut self) {
+        self.chat.panel_asked = None;
+    }
+
+    /// The web panel's page is asked to take the keyboard: it is not the chat's any more.
+    pub(super) fn chat_yields_to_panel(&mut self, tab: &str) {
+        self.chat_missed();
+        self.chat.panel_asked = Some(tab.to_string());
     }
 
     /// The page can take the keyboard: it is up, on screen and draws the chat of the tab in front.
@@ -342,11 +423,10 @@ impl WebCtl {
     pub(super) fn chat_unfocus(&mut self, hwnd: Option<isize>) {
         #[cfg(not(windows))]
         let _ = hwnd;
-        if !self.chat_has_keys() {
+        if !self.chat_has_keys() && self.chat.panel_asked.is_none() {
             return;
         }
-        self.chat.focus = false;
-        self.chat.asked = false;
+        self.chat_missed();
         #[cfg(windows)]
         if let Some(h) = hwnd {
             // SAFETY: SetFocus on Flare's own live window, from its own thread.
@@ -356,10 +436,11 @@ impl WebCtl {
         }
     }
 
-    /// A key of the chat's reached the window: whatever was said before, the page does not have the keyboard.
+    /// A key of the chat's reached the window: whatever was said before, no page has the keyboard.
     pub fn chat_missed(&mut self) {
         self.chat.focus = false;
         self.chat.asked = false;
+        self.chat.panel_asked = None;
     }
 
     /// The chat's key question for the browser's hook. It has no second Escape: that is the web panel's.
@@ -533,6 +614,7 @@ impl WebCtl {
         self.chat.phase = Phase::Hidden;
         self.chat.drawn = None;
         self.chat.bounds = None;
+        self.chat.started_nav = None;
     }
 
     /// Try again: the next sync opens the page anew.
@@ -630,7 +712,10 @@ impl WebCtl {
                     });
                 }
             }
-            WebEvent::Loaded { ok: false, .. } => self.chat_down(FAILED_LINE, true),
+            WebEvent::Loading { nav, .. } => self.chat.started_nav = Some(nav),
+            WebEvent::Loaded { ok: false, nav, .. } if self.chat.started_nav == Some(nav) => {
+                self.chat_down(FAILED_LINE, true);
+            }
             WebEvent::Failed {
                 missing_runtime, ..
             } => {

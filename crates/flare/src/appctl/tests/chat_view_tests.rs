@@ -137,7 +137,12 @@ impl World {
             .filter(|m| m["chat"] == tab)
             .filter_map(|m| match m["t"].as_str()? {
                 "insert" => m["text"].as_str().map(str::to_string),
-                "edit" => m["key"].as_str().map(|k| format!("[{k}]")),
+                "edit" => {
+                    let on = |f: &str| m[f].as_bool() == Some(true);
+                    let how = if on("shift") { "shift " } else { "" };
+                    let by = if on("word") { "word " } else { "" };
+                    m["key"].as_str().map(|k| format!("[{how}{by}{k}]"))
+                }
                 _ => None,
             })
             .collect()
@@ -745,4 +750,202 @@ fn with_the_test_switch_a_new_tab_shows_the_test_page_and_keeps_its_shell() {
     let doc = w.fake().state.borrow().chat_doc.clone().unwrap();
     assert!(doc.contains("Chat test page"));
     w.f.pump_until("the shell behind it", |f| f.shell_of_tab(&new).is_some());
+}
+
+// ---- the second look -------------------------------------------------------------------------------------------------
+
+#[test]
+fn a_refused_link_or_a_dropped_file_leaves_the_page_as_it_is() {
+    let w = world();
+    let loaded = |nav: u64| {
+        move |tab: String| WebEvent::Loaded {
+            tab,
+            url: String::new(),
+            ok: false,
+            status: "14".into(),
+            nav,
+        }
+    };
+    let begins = |nav: u64| {
+        move |tab: String| WebEvent::Loading {
+            tab,
+            url: String::new(),
+            nav,
+        }
+    };
+    w.fake().chat_event(begins(1));
+    // The browser ends a navigation that was refused as a failed load, and never said that it began.
+    w.fake().chat_event(loaded(2));
+    w.turn();
+    assert_eq!(w.line(), "");
+    assert!(w.visible() && w.has_keys());
+    // Its own page that does not load is another thing.
+    w.fake().chat_event(begins(3));
+    w.fake().chat_event(loaded(3));
+    w.turn();
+    assert_eq!(w.line(), FAILED_LINE);
+}
+
+/// A web page in the panel beside the chat, up and without the keyboard.
+fn with_panel() -> World {
+    let w = world();
+    w.f.ctl
+        .borrow_mut()
+        .open_web_link(&w.id, "https://example.com/");
+    w.turn();
+    w.f.ctl.borrow_mut().focus_terminal();
+    w.turn();
+    w.answer_focus();
+    assert!(w.f.h.comp.get_panel_shown() && w.has_keys());
+    w
+}
+
+fn panel_focus(w: &World, has: bool) {
+    w.fake().say(WebEvent::Focus {
+        tab: w.id.clone(),
+        has,
+    });
+    w.turn();
+}
+
+#[test]
+fn the_panel_chord_gives_the_web_panel_the_keys_and_the_chat_does_not_take_them_back() {
+    let w = with_panel();
+    let asks = w.asks();
+    assert!(w.page_key(0x4F, true, true));
+    let asked = w.fake().calls().contains(&Call::Focus(w.id.clone()));
+    assert!(asked, "the panel's page is asked");
+    // Before it answers, the window looks many times.
+    w.f.ctl.borrow_mut().refresh();
+    w.turn();
+    assert!(!w.has_keys());
+    assert_eq!(w.asks(), asks);
+    w.focus(false);
+    panel_focus(&w, true);
+    assert!(!w.has_keys() && w.asks() == asks);
+    // And back.
+    w.f.ctl.borrow_mut().focus_terminal();
+    w.turn();
+    assert!(w.has_keys());
+    w.shells_heard_nothing();
+}
+
+#[test]
+fn a_click_in_the_web_panel_or_another_app_keeps_the_keys_there() {
+    let w = with_panel();
+    let asks = w.asks();
+    let at_window = Rc::new(Cell::new(false));
+    let read = at_window.clone();
+    w.f.ctl.borrow_mut().chat_tabs.window_has_keyboard = Rc::new(move |_| read.get());
+    // The chat hears of its loss first, while the window still counts as the one in use.
+    w.focus(false);
+    assert_eq!(w.asks(), asks, "it does not fight for them");
+    panel_focus(&w, true);
+    assert_eq!(w.asks(), asks);
+    assert!(!w.has_keys());
+    // The panel lets go to the window: the chat's again.
+    at_window.set(true);
+    panel_focus(&w, false);
+    assert!(w.has_keys());
+}
+
+#[test]
+fn a_quick_ctrl_tab_whose_release_only_the_page_heard_is_over() {
+    let w = world();
+    set_tab_switch(&w.f.prefs, TabSwitch::Recent);
+    let two = w.second_tab();
+    w.f.ctl.borrow_mut().set_chat_tab(&two, true);
+    w.turn();
+    w.answer_focus();
+    w.f.ctl.borrow_mut().chat_tabs.ctrl_down = Rc::new(|_| false);
+    assert!(w.page_key(0x09, true, false));
+    assert!(!w.f.ctl.borrow().model().walking());
+    assert!(w.has_keys());
+}
+
+#[test]
+fn a_find_bar_that_was_open_does_not_hide_the_chat() {
+    let (f, h, _) = live(Opts::default());
+    let made = with_fake(&f, |_| {});
+    let id = f.ctl.borrow().front_id().unwrap();
+    let kp = key_path_with(&f, Some(h), Rc::<DrawerView>::default());
+    let w = World { f, made, id, kp };
+    w.f.key(ctrl("f", "KeyF"));
+    w.turn();
+    assert!(w.f.h.comp.get_find_open());
+    w.f.ctl.borrow_mut().set_chat_tab(&w.id, true);
+    w.turn();
+    w.page_ready();
+    assert!(!w.f.h.comp.get_find_open());
+    assert!(w.visible() && w.has_keys());
+}
+
+#[test]
+fn a_launcher_left_open_eats_no_key_of_the_chat() {
+    let (f, h, _) = live(Opts::default());
+    let made = with_fake(&f, |_| {});
+    let id = f.ctl.borrow().front_id().unwrap();
+    let kp = key_path_with(&f, Some(h), Rc::<DrawerView>::default());
+    let w = World { f, made, id, kp };
+    w.turn();
+    w.f.ctl.borrow_mut().launcher_clicked();
+    assert!(w.f.h.comp.get_launcher_open());
+    w.f.ctl.borrow_mut().set_chat_tab(&w.id, true);
+    w.turn();
+    assert!(!w.f.h.comp.get_launcher_open());
+    w.press(key("Enter"));
+    w.press(key("ArrowUp"));
+    w.page_ready();
+    assert_eq!(w.put_in(&w.id), "\n[ArrowUp]");
+}
+
+#[test]
+fn a_letter_in_two_steps_and_an_input_methods_text_are_whole() {
+    let w = world();
+    let asks = w.asks();
+    // The keyboard stays with the window until the letter that a dead key begins is there.
+    w.press(key("Dead"));
+    w.press(key("Process"));
+    assert_eq!(w.asks(), asks);
+    w.typed("\u{e9}");
+    assert_eq!(w.asks(), asks + 1);
+    w.answer_focus();
+    // An input method's text in the window: the page did not have the keyboard, and is asked again.
+    let taken = ime_text(&w.kp, "\u{3042}");
+    assert!(matches!(taken, EventResult::PreventDefault));
+    w.turn();
+    assert_eq!(w.asks(), asks + 2);
+    assert_eq!(w.put_in(&w.id), "\u{e9}\u{3042}");
+}
+
+#[test]
+fn selecting_and_word_keys_reach_the_field_too() {
+    let w = world();
+    w.f.h.comp.set_overlay_visible(true);
+    w.turn();
+    w.press(key("ArrowUp"));
+    w.press(key("PageDown"));
+    w.press(key("Home").shift());
+    w.press(key("ArrowLeft").ctrl());
+    w.press(key("ArrowRight").ctrl().shift());
+    w.press(key("Backspace").ctrl());
+    // Cut, and a step no field has.
+    w.press(key("Delete").shift());
+    w.press(key("ArrowUp").ctrl());
+    assert_eq!(
+        w.put_in(&w.id),
+        "[ArrowUp][PageDown][shift Home][word ArrowLeft][shift word ArrowRight][word Backspace]"
+    );
+    w.shells_heard_nothing();
+}
+
+#[test]
+fn a_page_that_was_asked_and_never_answers_does_not_hide_that_the_window_lost_the_keyboard() {
+    let w = world_with(Opts::default(), |_| {});
+    w.fake().chat_says(r#"{"t":"ready"}"#);
+    w.turn();
+    assert!(w.has_keys(), "asked");
+    assert!(!w.f.ctl.borrow().web.any_focus());
+    w.focus(true);
+    assert!(w.f.ctl.borrow().web.any_focus());
 }

@@ -30,7 +30,9 @@ The window has one view for every chat (`Slot::chat`, `crates/flare/src/web_ctl/
   `WebCtl::chat_drawn(tab)`. Until then the page gets no keyboard, and what the person types is held. `WebCtl::chat_wants`
   says which chat the page should draw and does not.
 - **Held keys** arrive as `insert` and `edit`, in order, before or after `focus`. Enter among them is a new line and never sends.
-  The page has to take both while it is hidden.
+  The page has to take both while it is hidden. Undo, redo, copy and cut are not sent: they work only with the keyboard
+  in the page.
+- **A refused link or a dropped file changes nothing:** the page stays as it is.
 
 ## App to page
 
@@ -41,7 +43,7 @@ The window has one view for every chat (`Slot::chat`, `crates/flare/src/web_ctl/
 | `append` | `item`, `part`, `text` | More text at the end of a text part, so a long answer is not sent again |
 | `draft` | `text`, `files` | The draft of this chat, sent when the page changes to it |
 | `insert` | `text` | Put text in the field at the caret (dictation, notes). Never sends |
-| `edit` | `key` | A key that the window got in the page's place, for the field: `Backspace`, `Delete`, `ArrowLeft`, `ArrowRight`, `Home`, `End` or `SelectAll` |
+| `edit` | `key`, `shift`, `word` | A key that the window got in the page's place, for the field: `Backspace`, `Delete`, `ArrowLeft`, `ArrowRight`, `Home`, `End`, `ArrowUp`, `ArrowDown`, `PageUp`, `PageDown` or `SelectAll`. `shift: true`: it selects. `word: true`: by words, and with `Home` and `End` the start or end of the whole text |
 | `files` | `files` | The attached files now: `{id, name, kind: "image" or "file", bytes, thumb}`; `thumb` is a small `data:image/png` |
 | `focus` | | The field takes the keys |
 | `hold` | `ms` | Answer buttons wait this long before they take a click |

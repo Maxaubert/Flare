@@ -1331,8 +1331,9 @@ impl WebCtl {
 
     /// Any page of the window has the keyboard: the web panel's or the chat's.
     pub fn any_focus(&self) -> bool {
+        // Only what the page said: one that was asked and never answers must not hide the window's own loss.
         #[cfg(any(test, feature = "chat"))]
-        if self.chat_has_keys() {
+        if self.chat_said_focus() {
             return true;
         }
         self.has_focus
@@ -1347,6 +1348,8 @@ impl WebCtl {
         if !self.tabs.get(tab).is_some_and(|t| t.ready) {
             return false;
         }
+        #[cfg(any(test, feature = "chat"))]
+        self.chat_yields_to_panel(tab);
         match self.backend() {
             Some(b) => {
                 b.focus(tab);
@@ -4253,6 +4256,8 @@ impl WebCtl {
         #[cfg(any(test, feature = "chat"))]
         if has {
             self.chat_missed();
+        } else {
+            self.chat_panel_answered();
         }
         out.push(WebOut::PageFocus(has));
         // The person's click on a page that had no focus gives it the keyboard: that is a

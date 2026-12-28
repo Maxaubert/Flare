@@ -981,6 +981,9 @@ export component AppWindow inherits Window {
     out property <length> chat-h: max(0px, root.chat-bottom - root.chat-top);
     out property <length> chat-again-mx: chat-cover.again-mx;
     out property <length> chat-again-my: chat-cover.again-my;
+    // A field or the panel let go of the keys: they are the chat's again.
+    changed chrome-has-focus => { if root.chat-on { root.chat-moved(); } }
+    changed panel-has-focus => { if root.chat-on { root.chat-moved(); } }
     changed chat-x => { if root.chat-on { root.chat-moved(); } }
     changed chat-y => { if root.chat-on { root.chat-moved(); } }
     changed chat-w => { if root.chat-on { root.chat-moved(); } }
