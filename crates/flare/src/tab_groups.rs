@@ -4,10 +4,11 @@
 //! The header is drawn in the slot of the group's first row, so the row model keeps one entry a tab and every index
 //! means a tab. `TabModel` keeps the tabs of one computer together. Pure.
 
+use crate::computer_look::{ComputerIcon, code_of};
 use crate::tabs_ui::RowData;
 use flare_tabs::tab_drag::{Release, TabDrag};
 use flare_tabs::tab_drop::Lane;
-use flare_tabs::tabs::{Os, Tab, TabKind, computer, on_two_computers};
+use flare_tabs::tabs::{Tab, TabKind, computer, on_two_computers};
 use std::ops::Range;
 
 /// The key of the group of this computer: no machine has an empty id.
@@ -32,7 +33,7 @@ pub struct Header {
     /// The machine's id, [`HERE`] for this computer.
     pub key: String,
     pub name: String,
-    /// As [`crate::tabs_ui::machine_int`]: 1 a Mac, 2 a PC, 3 not known.
+    /// Its icon's number ([`crate::computer_look::ComputerIcon::code`]).
     pub logo: i32,
     pub offline: bool,
     pub folded: bool,
@@ -69,8 +70,8 @@ pub struct RowGroup {
     pub over: Over,
 }
 
-/// A machine's name and system by its id.
-pub type MachineOf<'a> = dyn Fn(&str) -> Option<(String, Option<Os>)> + 'a;
+/// A machine's name and its icon's number by its id.
+pub type MachineOf<'a> = dyn Fn(&str) -> Option<(String, i32)> + 'a;
 
 /// What the headers need to know besides the tabs.
 pub struct GroupFacts<'a> {
@@ -78,13 +79,15 @@ pub struct GroupFacts<'a> {
     pub folded: &'a [String],
     /// The ids of the machines that do not answer.
     pub offline: &'a [String],
-    /// A machine's name and system as they are known now.
+    /// This computer's name and its icon's number.
+    pub here: (String, i32),
+    /// A machine's name and icon as they are known now.
     pub machine: &'a MachineOf<'a>,
     /// The find box holds a word: every group is open and one with no match has no header.
     pub searching: bool,
 }
 
-/// What this computer's group is called, and its logo.
+/// What this computer's group is called when no name was typed for it, and its system's logo.
 pub fn here() -> (&'static str, i32) {
     if cfg!(target_os = "macos") {
         ("This Mac", 1)
@@ -100,14 +103,6 @@ fn mark_bit(state: i32) -> i32 {
         3 => MARK_FINISHED,
         4 => MARK_FAILED,
         _ => 0,
-    }
-}
-
-fn logo_of(kind: Option<Os>) -> i32 {
-    match kind {
-        Some(Os::Mac) => 1,
-        Some(Os::Pc) => 2,
-        None => 3,
     }
 }
 
@@ -158,13 +153,11 @@ pub fn wear_groups(rows: &mut [RowData], tabs: &[Tab], facts: &GroupFacts<'_>) {
             r.group.away = away;
         }
         let (name, logo) = if key == HERE {
-            let (name, logo) = here();
-            (name.to_string(), logo)
+            facts.here.clone()
         } else {
             let tag = tabs[range.start].remote.as_ref();
             (facts.machine)(&key)
-                .map(|(name, kind)| (name, logo_of(kind)))
-                .or_else(|| tag.map(|m| (m.name.clone(), logo_of(m.kind))))
+                .or_else(|| tag.map(|m| (m.name.clone(), code_of(ComputerIcon::of_system(m.kind)))))
                 .unwrap_or_else(|| (key.clone(), 3))
         };
         own[0].group.over = Over::Header(Header {
@@ -243,8 +236,8 @@ pub fn hair_at(k: f64) -> f64 {
     k.floor().max(1.0) / k
 }
 
-/// The slots of the rows from `top` down: the same sums as `sidebar.slint`. A row the find box hides keeps the gap under
-/// it, a folded one keeps nothing.
+/// The slots of the rows from `top` down: the same sums as `sidebar.slint`. A row the find box hides and
+/// a folded one take no room.
 pub fn slots(rows: &[SlotIn], top: f64, hair: f64) -> Vec<Slot> {
     let mut y = top;
     rows.iter()
@@ -256,12 +249,10 @@ pub fn slots(rows: &[SlotIn], top: f64, hair: f64) -> Vec<Slot> {
                 _ => (y, y),
             };
             let foot = card
-                + if r.folded {
+                + if r.folded || !r.kept {
                     0.0
-                } else if r.kept {
-                    ROW_H + ROW_GAP
                 } else {
-                    ROW_GAP
+                    ROW_H + ROW_GAP
                 };
             let slot = Slot {
                 top: y,
@@ -398,7 +389,8 @@ mod tests {
             &GroupFacts {
                 folded: &folded,
                 offline: &["office".to_string()],
-                machine: &|id| (id == "mini").then(|| ("Mac Mini".to_string(), Some(Os::Mac))),
+                here: (here().0.to_string(), here().1),
+                machine: &|id| (id == "mini").then(|| ("Mac Mini".to_string(), 1)),
                 searching,
             },
         );
@@ -485,7 +477,7 @@ mod tests {
             head,
             first,
         };
-        // No groups: 50 px a row, 4 px for one the find box hides.
+        // No groups: 50 px a row, nothing for one the find box hides.
         let plain = slots(
             &[
                 row(true, false, 0, false),
@@ -497,7 +489,7 @@ mod tests {
         );
         assert_eq!(
             plain.iter().map(|s| s.card).collect::<Vec<_>>(),
-            [100.0, 150.0, 154.0]
+            [100.0, 150.0, 150.0]
         );
         let s = slots(
             &[

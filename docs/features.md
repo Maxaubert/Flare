@@ -2164,7 +2164,8 @@ Spec: `docs/superpowers/specs/2026-10-27-new-tab-folder-arrow.md`; the picked lo
 - **The folder menu.** "Choose a folder…" is always the first row: the folder picker (starting in the new-tab folder),
   then a tab there, and the folder joins the recents (every spawn remembers its folder). Right under it, in the same
   group, one row per linked machine (rule 1357, Max 2026-11-21: "1 this pc 2 remote | recent folders"). Under a rule:
-  this PC's pins in pin order, then the newest unpinned recents, as many as Settings > Terminal > "Recent folders shown"
+  this PC's pins in pin order, then one row "Recent folders" (rule 2032, 2026-12-26).
+  Its flyout holds the newest unpinned recents, as many as Settings > Terminal > "Recent folders shown"
   says (rule 1470, Max 2026-12-05: 1 to 30, 5 by default; the history keeps 40). While fewer than five recents are
   known, Documents, Downloads, Desktop and
   the user folder fill the empty spots, in that order, each once, never one already pinned or in the history; they say
@@ -4123,7 +4124,7 @@ compact that waits for the turn).
   - "End all sessions" ("None running"; asks first when one is busy: Cancel, Wait, End now)
   - "Start sessions in all tabs" ("No idle shell")
   - ("Close all sessions" closed every tab. Max had it removed: issue #440, 2026-12-22.)
-  - "Search sessions" (its shortcut as the hint; since 2026-12-25, see "Session search")
+  - "Find a session…" (its shortcut as the hint; since 2026-12-25, see "Session search")
   - Settings (its shortcut as the hint; opens Settings, never closes it)
 - **Each tab's menu has one "Manage session" row** (rule 1720), after the tab's own rows, with a flyout: "Compact
   session" ("After this turn" while the agent works; "Cancel queued compact" while one waits), "End session" ("Asks
@@ -4155,7 +4156,7 @@ compact that waits for the turn).
   see a button named "Flare menu". A double-click on the mark opens and closes the menu; in the sidebar's bar the rest
   of the bar still maximises the window.
 - **macOS** (rules 1723, 1972): the mark is hidden behind the traffic lights, so the menu bar has a Sessions menu with "Compact
-  All Sessions", "End All Sessions", "Start Sessions in All Tabs" and "Search Sessions..." (Cmd+Shift+H), the same picks
+  All Sessions", "End All Sessions", "Start Sessions in All Tabs" and "Find a Session..." (Cmd+Shift+H), the same picks
   as the mark's rows (Settings is in the Flare menu already). It is made from the mark's rows each time it opens: their
   counts, greyed rows with their reason (a subtitle on macOS 14.4 and later, else in brackets), and a "Remote Control"
   submenu with "All Sessions" (mixed while some are on) and a ticked item per session.
@@ -4371,7 +4372,7 @@ only, and not in WSL or remote tabs.
 
 Changed on 2026-12-26: the newest sessions show at once and linked computers are searched too (see "The design round" at
 the end). Rules 1867 to 1869. Ctrl+Shift+H (Cmd+Shift+H on a Mac) finds any Claude session on this computer, open or past, by words
-said in it. "Search sessions" in the Flare mark's menu and "Search Sessions..." in the Mac's Sessions menu do the same.
+said in it. "Find a session…" in the Flare mark's menu and "Find a Session..." in the Mac's Sessions menu do the same.
 
 - **What it finds.** From two typed characters it lists the sessions where one message, yours or Claude's, or the title
   has every word, in any order and any case. The newest is first, 100 at most. Subagents and sessions a tool started are
@@ -4511,12 +4512,15 @@ Rules 1989 to 2025. Spec: `docs/superpowers/specs`, the design round of 2026-12-
   and Settings.
 - Cloud computer in the arrow's menu lists the linked computers and says Offline when one does not answer. A click
   opens the folder window there.
-- History is the last row of the arrow's menu and opens the session search.
+- Find a session is the last row of the arrow's menu and opens the session search.
 - Rename tab. Type the name in the sidebar. Enter keeps it and Escape does not. An empty name gives the automatic one
   back. The name is saved with the tab.
 - Copy in a tab's menu holds the folder path, the branch name and the session ID. Pin folder is there too.
 - Tabs are grouped by computer when they are on two or more. A click on a header folds the group, and it then shows
   what its tabs say and how many they are. Drag a header to move the group.
+- Right-click a computer's header to rename it or change its icon: its system's logo, Windows, Apple, Linux, Desktop,
+  Laptop, Mini PC, Server, Cloud or Home. The name and icon also show in Settings > Machines, the menus and the session
+  search. An empty name gives the computer's own one back. This PC can have a name too, and Windows keeps its own.
 
 ### Voice models
 
@@ -4536,6 +4540,9 @@ Rules 1989 to 2025. Spec: `docs/superpowers/specs`, the design round of 2026-12-
 - History search: shows your latest sessions as soon as it opens and searches this computer and every linked one
   together. Each row shows the folder, the time or Working or Open now, and the computer when one is linked. A computer
   that does not answer is one line with Try again.
+- Find a tab: the last row looks for the same words in your old sessions, on this computer and every linked one. The
+  sessions stand under the tabs in the sidebar with the agent's icon. Nothing is sent to a computer before you choose
+  the row.
 - Folder window: "Choose a folder..." and a linked computer's row open the same window. Your places and drives are at
   the left, the folders in the middle and the sessions of that folder at the right. One click goes into a folder, a card
   opens its session and New tab here opens a tab.
@@ -4545,6 +4552,7 @@ Rules 1989 to 2025. Spec: `docs/superpowers/specs`, the design round of 2026-12-
   one quiet line.
 - A past session on a linked computer can be resumed there from here, under its own account, and never twice.
 - The side places of a folder window: the pinned folders of Windows Quick access in their order and the drives. On a
-  Mac the usual folders and the volumes.
+  Mac the usual folders and the volumes. A linked computer with an older Flare gets its home, the usual folders in it
+  and its drive.
 - Plan panel: when Claude asks to start its plan, the steps open beside the terminal with a tick each. Take steps away
   before Start, or press Change to write what should be different. Up, Down and Space work in the panel.

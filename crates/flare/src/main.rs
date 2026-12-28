@@ -30,6 +30,7 @@ mod cli_sessions;
 mod clip_flow;
 mod code_rows;
 mod codex_usage;
+mod computer_look;
 mod config;
 mod convo_ctl;
 mod cpu_temp;
