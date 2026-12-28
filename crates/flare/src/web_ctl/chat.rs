@@ -47,6 +47,8 @@ pub type ChatHear = Rc<dyn Fn(&str)>;
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Held {
     Text(String),
+    /// An editing key, by its name in the contract ([`edit_key`]).
+    Edit(&'static str),
     /// A paste whose clipboard is still being read. What was typed after it waits behind it.
     Paste(u64),
 }
@@ -144,6 +146,30 @@ pub fn typed_text(ev: &KeyEvent) -> Option<String> {
     (!text.is_empty() && !text.chars().any(char::is_control)).then_some(text)
 }
 
+/// The editing keys the page is told of when the window got them in its place, by their names in the contract
+/// (`edit`). Any other key that types nothing has no meaning without the page.
+pub fn edit_key(ev: &KeyEvent, command: bool) -> Option<&'static str> {
+    if ev.alt || ev.shift {
+        return None;
+    }
+    if command {
+        return ev.key.eq_ignore_ascii_case("a").then_some("SelectAll");
+    }
+    if ev.ctrl || ev.meta {
+        return None;
+    }
+    [
+        "Backspace",
+        "Delete",
+        "ArrowLeft",
+        "ArrowRight",
+        "Home",
+        "End",
+    ]
+    .into_iter()
+    .find(|k| *k == ev.key)
+}
+
 impl WebCtl {
     // ---- the channel ----------------------------------------------------------------------------------------------
 
@@ -206,7 +232,7 @@ impl WebCtl {
             .iter()
             .map(|h| match h {
                 Held::Text(t) => t.chars().count(),
-                Held::Paste(_) => 0,
+                Held::Edit(_) | Held::Paste(_) => 0,
             })
             .sum();
         let room = HOLD_MAX.saturating_sub(had);
@@ -218,19 +244,13 @@ impl WebCtl {
         self.chat_flush();
     }
 
-    /// Backspace takes the last held character back. False when none is held.
-    pub fn chat_erase(&mut self, tab: &str) -> bool {
-        let Some(held) = self.chat.held.get_mut(tab) else {
-            return false;
-        };
-        let Some(Held::Text(t)) = held.last_mut() else {
-            return false;
-        };
-        let had = t.pop().is_some();
-        if t.is_empty() {
-            held.pop();
+    /// An editing key for the chat of `tab` ([`edit_key`]), in its place among what was typed.
+    pub fn chat_edit(&mut self, tab: &str, key: &'static str) {
+        let held = self.chat.held.entry(tab.to_string()).or_default();
+        if held.len() < HOLD_MAX {
+            held.push(Held::Edit(key));
         }
-        had
+        self.chat_flush();
     }
 
     /// A paste whose text is still being read: its place in what was typed is kept.
@@ -274,18 +294,17 @@ impl WebCtl {
             .iter()
             .position(|h| matches!(h, Held::Paste(_)))
             .unwrap_or(held.len());
-        let mut text = String::new();
-        for h in held.drain(..ready) {
-            if let Held::Text(t) = h {
-                text.push_str(&t);
-            }
-        }
+        let go: Vec<Held> = held.drain(..ready).collect();
         if held.is_empty() {
             self.chat.held.remove(&tab);
         }
-        if !text.is_empty() {
-            let msg = json!({ "t": "insert", "chat": tab, "text": text }).to_string();
-            self.chat_post(&msg);
+        for h in go {
+            let msg = match h {
+                Held::Text(text) => json!({ "t": "insert", "chat": tab, "text": text }),
+                Held::Edit(key) => json!({ "t": "edit", "chat": tab, "key": key }),
+                Held::Paste(_) => continue,
+            };
+            self.chat_post(&msg.to_string());
         }
     }
 
@@ -389,6 +408,10 @@ impl WebCtl {
         for a in acts {
             self.chat_act(app, a);
         }
+        // A page that went while a menu hid it leaves no picture of itself: its place says what happened.
+        if self.chat.life != Life::Up && app.get_chat_has_still() {
+            self.chat_act(app, Act::DropStill);
+        }
         let (line, again) = match self.chat.life {
             Life::Down(line, again) => (line, again),
             Life::Starting => (STARTING_LINE, false),
@@ -490,6 +513,9 @@ impl WebCtl {
     /// held stays held for the next page.
     fn chat_down(&mut self, line: &'static str, again: bool) {
         let hwnd = self.hwnd;
+        // Also when the page has said that it lost the keyboard: the system's focus may still be on its window, which
+        // goes now, and every key after it with it.
+        self.chat.asked |= !self.has_focus;
         self.chat_unfocus(hwnd);
         self.chat_view_closed();
         self.chat.life = Life::Down(line, again);

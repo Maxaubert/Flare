@@ -130,12 +130,16 @@ impl World {
             .collect()
     }
 
-    /// What was put in the field of the chat of `tab`, in order.
+    /// What was put in the field of the chat of `tab`, in order, an editing key as its name in brackets.
     fn put_in(&self, tab: &str) -> String {
         self.posts()
             .iter()
-            .filter(|m| m["t"] == "insert" && m["chat"] == tab)
-            .filter_map(|m| m["text"].as_str().map(str::to_string))
+            .filter(|m| m["chat"] == tab)
+            .filter_map(|m| match m["t"].as_str()? {
+                "insert" => m["text"].as_str().map(str::to_string),
+                "edit" => m["key"].as_str().map(|k| format!("[{k}]")),
+                _ => None,
+            })
             .collect()
     }
 
@@ -258,7 +262,7 @@ fn what_is_typed_while_the_engine_starts_goes_in_when_the_page_is_there() {
     assert_eq!(w.put_in(&w.id), "");
     w.fake().chat_event(|tab| WebEvent::Ready { tab });
     w.page_ready();
-    assert_eq!(w.put_in(&w.id), "hello\nyou");
+    assert_eq!(w.put_in(&w.id), "helo[Backspace]lo\nyou");
     assert!(w.visible() && w.has_keys());
     assert_eq!(w.line(), "");
     w.shells_heard_nothing();
@@ -386,6 +390,50 @@ fn what_is_typed_while_the_page_is_hidden_for_its_picture_goes_in_the_field() {
     assert_eq!(w.put_in(&w.id), "abcd");
     assert!(w.visible() && w.has_keys());
     w.shells_heard_nothing();
+}
+
+#[test]
+fn an_editing_key_while_the_page_is_hidden_reaches_the_field_in_its_place() {
+    let w = world();
+    w.f.h.comp.set_overlay_visible(true);
+    w.turn();
+    w.typed("ab");
+    w.press(key("Backspace"));
+    w.typed("c");
+    for k in ["ArrowLeft", "Delete", "Home", "End"] {
+        w.press(key(k));
+    }
+    w.press(ctrl("a", "KeyA"));
+    // A paste keeps its place, and so does the key after it.
+    w.f.clip.set_text("xy");
+    assert_eq!(w.f.key(ctrl("v", "KeyV")), KeyOutcome::Consumed);
+    assert_eq!(w.f.key(key("Backspace")), KeyOutcome::Consumed);
+    let want = "ab[Backspace]c[ArrowLeft][Delete][Home][End][SelectAll]xy[Backspace]";
+    w.f.pump_until("the paste", |_| w.put_in(&w.id).ends_with("xy[Backspace]"));
+    assert_eq!(w.put_in(&w.id), want);
+    w.shells_heard_nothing();
+}
+
+#[test]
+fn a_page_that_stops_behind_a_dialog_leaves_its_line_and_no_picture() {
+    let w = world();
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(4, 4, image::Rgba([9, 9, 9, 255]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    w.fake().state.borrow_mut().still = Some(png.into_inner());
+    w.f.h.comp.set_dialog_open(true);
+    w.turn();
+    w.f.pump_until("the picture", |f| f.h.comp.get_chat_has_still());
+    w.fake().chat_event(|tab| WebEvent::Gone {
+        tab,
+        why: flare_web::PAGE_ENDED.into(),
+    });
+    w.turn();
+    w.f.h.comp.set_dialog_open(false);
+    w.turn();
+    assert!(!w.f.h.comp.get_chat_has_still());
+    assert_eq!(w.line(), ENDED_LINE);
 }
 
 #[test]

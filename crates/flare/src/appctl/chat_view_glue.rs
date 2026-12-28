@@ -54,7 +54,7 @@ mod on {
 
     use crate::appctl::{AppCtl, UiMsg};
     use crate::shell_drawer::Typing;
-    use crate::web_ctl::chat::{chat_context, typed_text};
+    use crate::web_ctl::chat::{chat_context, edit_key, typed_text};
     use crate::web_ctl::{WebMsg, WebMsgBox, key_event_for};
     use crate::{AppWindow, window};
 
@@ -264,8 +264,8 @@ mod on {
             } else if plain && ev.key == "Enter" {
                 // A new line, never a send: the person did not see what would go out.
                 self.web.chat_insert(&tab, "\n");
-            } else if plain && ev.key == "Backspace" {
-                self.web.chat_erase(&tab);
+            } else if let Some(k) = edit_key(ev, command) {
+                self.web.chat_edit(&tab, k);
             } else if let Some(t) = typed_text(ev) {
                 self.web.chat_insert(&tab, &t);
             }
