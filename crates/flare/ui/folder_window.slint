@@ -38,6 +38,8 @@ component LineIcon inherits Rectangle {
 
 component PlaceRow inherits Rectangle {
     in property <SidePlace> place;
+    // The window is open. While it fades out no part of it takes the pointer.
+    in property <bool> live;
     in property <bool> key-mark;
     callback clicked();
     callback folded();
@@ -88,6 +90,7 @@ component PlaceRow inherits Rectangle {
         ink: Theme.secondary-icon.with-alpha(0.7);
     }
     ta := TouchArea {
+        enabled: root.live;
         width: parent.width;
         height: parent.height;
         clicked => { root.clicked(); }
@@ -102,7 +105,7 @@ component PlaceRow inherits Rectangle {
     }
     // The arrow folds the drives away; the rest of the row goes to them.
     fold-ta := TouchArea {
-        enabled: root.place.fold != 0;
+        enabled: root.live && root.place.fold != 0;
         x: 0px;
         width: root.place.fold != 0 ? 26px : 0px;
         height: parent.height;
@@ -119,6 +122,8 @@ component PlaceRow inherits Rectangle {
 
 component FolderRow inherits Rectangle {
     in property <string> name;
+    // The window is open. While it fades out no part of it takes the pointer.
+    in property <bool> live;
     in property <bool> key-mark;
     callback clicked();
     height: 40px;
@@ -149,6 +154,7 @@ component FolderRow inherits Rectangle {
         overflow: elide;
     }
     ta := TouchArea {
+        enabled: root.live;
         width: parent.width;
         height: parent.height;
         clicked => { root.clicked(); }
@@ -157,6 +163,8 @@ component FolderRow inherits Rectangle {
 
 component SessionCard inherits Rectangle {
     in property <SessionSearchRow> item;
+    // The window is open. While it fades out no part of it takes the pointer.
+    in property <bool> live;
     in property <bool> key-mark;
     callback clicked();
     height: 60px;
@@ -246,6 +254,7 @@ component SessionCard inherits Rectangle {
         }
     }
     ta := TouchArea {
+        enabled: root.live;
         width: parent.width;
         height: parent.height;
         clicked => { root.clicked(); }
@@ -476,12 +485,14 @@ export component FolderWindow inherits Rectangle {
         accessible-label: root.title;
         // Presses inside the box never reach the scrim.
         TouchArea {
+            enabled: root.open;
             width: parent.width;
             height: parent.height;
         }
 
         // ---- the places
         place-list := Flickable {
+            interactive: root.open;
             x: 10px;
             // The first place stands level with the path beside it.
             y: 28px;
@@ -506,6 +517,7 @@ export component FolderWindow inherits Rectangle {
                     }
                     PlaceRow {
                         place: p;
+                        live: root.open;
                         key-mark: root.part == 0 && root.at == i;
                         clicked => { root.place(i); }
                         folded => { root.fold(); }
@@ -567,7 +579,7 @@ export component FolderWindow inherits Rectangle {
                             ink: Theme.text;
                         }
                         up-ta := TouchArea {
-                            enabled: root.can-up;
+                            enabled: root.open && root.can-up;
                             changed has-hover => {
                                 if self.has-hover {
                                     root.tip("Up one folder", up-btn.absolute-position.x, up-btn.absolute-position.y, up-btn.width, up-btn.height, TipKind.icon);
@@ -630,7 +642,7 @@ export component FolderWindow inherits Rectangle {
                                     wrap: no-wrap;
                                 }
                                 cta := TouchArea {
-                                    enabled: c.live;
+                                    enabled: root.open && c.live;
                                     clicked => { root.crumb(i); }
                                 }
                             }
@@ -665,7 +677,7 @@ export component FolderWindow inherits Rectangle {
                             wrap: no-wrap;
                         }
                         open-ta := TouchArea {
-                            enabled: root.can-open;
+                            enabled: root.open && root.can-open;
                             clicked => { root.open-here(); }
                         }
                     }
@@ -687,6 +699,7 @@ export component FolderWindow inherits Rectangle {
 
             // ---- the folders in it
             folder-list := Flickable {
+                interactive: root.open;
                 x: 8px;
                 y: root.head-h + 9px;
                 width: max(0px, root.folders-w - 16px);
@@ -702,6 +715,7 @@ export component FolderWindow inherits Rectangle {
                     accessible-label: "Folders";
                     for f[i] in root.folders: FolderRow {
                         name: f;
+                        live: root.open;
                         key-mark: root.part == 1 && root.at == i;
                         clicked => { root.enter(i); }
                     }
@@ -757,6 +771,7 @@ export component FolderWindow inherits Rectangle {
 
             // ---- the sessions in it
             card-list := Flickable {
+                interactive: root.open;
                 x: root.folders-w + 13px;
                 y: root.head-h + 13px;
                 width: max(0px, parent.width - self.x - 12px);
@@ -782,6 +797,7 @@ export component FolderWindow inherits Rectangle {
                     y: root.card-y(i);
                     width: card-list.width;
                     item: s;
+                    live: root.open;
                     key-mark: root.part == 2 && root.at == i;
                     clicked => { root.session(i); }
                 }
