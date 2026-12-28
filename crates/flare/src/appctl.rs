@@ -1237,7 +1237,10 @@ impl AppCtl {
     pub fn new(app: &AppWindow, deps: Deps) -> Rc<RefCell<AppCtl>> {
         let prefs = deps.prefs.clone();
         let now = (deps.clock)();
-        let boot_saved = deps.tabs_store.load(); // sync-ok: startup read of tabs.json
+        let mut boot_saved = deps.tabs_store.load(); // sync-ok: startup read of tabs.json
+        if !crate::chat_gate::chat_usable(&prefs) {
+            boot_saved.all_terminal();
+        }
         let mut model = TabModel::boot(&boot_saved, now);
         // A placeholder comes back to the agent it was saved with: its icon and ring from the first
         // frame.
@@ -1248,7 +1251,8 @@ impl AppCtl {
                 model.set_agent(id, saved.agent);
             }
             // Kept until the tab resumes it, or its Claude names another one (rule 1609).
-            if saved.remote.is_none() && saved.agent == Some(AgentKind::Claude) {
+            // A chat keeps its own.
+            if saved.remote.is_none() && !saved.chat && saved.agent == Some(AgentKind::Claude) {
                 model.keep_session(id, saved.session.as_deref());
             }
         }
@@ -2695,6 +2699,7 @@ impl AppCtl {
 
     /// `tabs.json` records an agent only for a present Claude or Codex (never `other`), and for a
     /// tab coming back to one until the hub has seen it.
+    /// A chat tab has its own agent and session, which nothing under its shell changes.
     fn sync_model_agents(&mut self) {
         let ids: Vec<String> = self
             .model
@@ -2702,6 +2707,7 @@ impl AppCtl {
             .tabs
             .iter()
             .filter(|t| t.kind == TabKind::Shell && t.pending.is_none())
+            .filter(|t| self.model.chat_of(&t.id).is_none())
             .chain(self.model.hidden().iter().map(|h| &h.tab))
             .map(|t| t.id.clone())
             .collect();
@@ -7664,6 +7670,7 @@ mod tests {
     mod arrow_tests;
     mod ask_tests;
     mod auto_msg_tests;
+    mod chat_tests;
     mod claude_sessions_tests;
     mod folder_window_tests;
     mod open_claude_tests;
@@ -7755,6 +7762,8 @@ mod tests {
         plugin_dir: Option<String>,
         /// The places of saved tabs that are remote tabs on the machine `mac` (rule 1390).
         saved_remote: Vec<usize>,
+        /// The places of saved tabs that are chats.
+        saved_chat: Vec<usize>,
         /// The extra accounts each saved tab ran under, by place (rule 1542); missing places: the default ones.
         saved_accounts: Vec<Vec<(&'static str, &'static str)>>,
     }
@@ -7785,6 +7794,7 @@ mod tests {
                     .iter()
                     .enumerate()
                     .map(|(i, (cwd, agent))| SavedTab {
+                        chat: opts.saved_chat.contains(&i),
                         name: None,
                         accounts: opts
                             .saved_accounts

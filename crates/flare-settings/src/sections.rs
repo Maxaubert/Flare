@@ -38,6 +38,8 @@ pub const APP_SECTIONS: &[(&str, &str)] = &[
     // Surfaces stage 7: the notification switch, on the Agents page after the quick view.
     // Provider tabs (issue #354): the quick view's switch and its AIs, first on the Agents page.
     ("quickview", "Quick view"),
+    // The chat of an agent's tab, after the quick view: only in a build that has it.
+    ("chat", "Chat"),
     ("notify", "Notifications"),
     // The automatic messages (owner, 2026-12-25): what Flare may type into an agent by itself, after Notifications.
     ("agent-messages", "Automatic messages"),

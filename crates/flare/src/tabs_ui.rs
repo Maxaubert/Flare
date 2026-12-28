@@ -799,6 +799,7 @@ mod tests {
         SavedTabs {
             tabs: vec![
                 SavedTab {
+                    chat: false,
                     name: None,
                     accounts: Vec::new(),
                     cwd: r"C:\a".into(),
@@ -807,6 +808,7 @@ mod tests {
                     session: None,
                 },
                 SavedTab {
+                    chat: false,
                     name: None,
                     accounts: Vec::new(),
                     cwd: r"C:\b".into(),

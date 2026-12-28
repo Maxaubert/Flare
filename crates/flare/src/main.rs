@@ -18,6 +18,7 @@ mod awake_grace;
 mod backend;
 mod badge;
 mod caret_blink;
+mod chat_gate;
 mod chords;
 mod chrome_apply;
 mod claude_keychain;

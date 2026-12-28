@@ -99,7 +99,7 @@ core-foundation.workspace = true
 default = []
 # The chat in an agent's tab. Off in every default and release build until the owner turns it on (chat-page.md). Its code
 # is behind `cfg(any(test, feature = "chat"))`, so the usual clippy and test runs build and check it.
-chat = []
+chat = ["flare-settings/chat"]
 # Off in every default build; the release workflow turns it on only when the repository is public
 # and the FLARE_LIVE_UPDATES variable says so (M9 Task 28).
 live-updates = ["flare-update/live-updates"]
