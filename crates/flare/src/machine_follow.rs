@@ -174,8 +174,8 @@ pub fn followable(m: &Machine) -> bool {
 }
 
 /// Pure: `<name>.local` when a computer's name is one DNS label (letters, digits and inner dashes, 63 at most), as a
-/// Mac's or a PC's own computer name is (`Maxs-Mac-Mini`, `DESKTOP-4F2K`); none for a name with a space or an
-/// apostrophe ("Max's PC"), which is no host name.
+/// Mac's or a PC's own computer name is (`Sams-Mac-Mini`, `DESKTOP-4F2K`); none for a name with a space or an
+/// apostrophe ("Sam's PC"), which is no host name.
 pub fn local_name(name: &str) -> Option<String> {
     let label = name.strip_suffix(".local").unwrap_or(name);
     let ok = !label.is_empty()
@@ -480,8 +480,8 @@ mod tests {
 
     fn mac(known: &str) -> Machine {
         Machine {
-            id: "maxs-mac-mini".into(),
-            name: "Maxs-Mac-Mini".into(),
+            id: "sams-mac-mini".into(),
+            name: "Sams-Mac-Mini".into(),
             kind: Some(Os::Mac),
             ssh: "192.0.2.242".into(),
             user: Some("max".into()),
@@ -573,7 +573,7 @@ mod tests {
             ..FakeNet::default()
         };
         net.names.insert(
-            "Maxs-Mac-Mini.local.".into(),
+            "Sams-Mac-Mini.local.".into(),
             vec![ip("fe80::1"), ip("192.0.2.251"), ip("192.0.2.76")],
         );
         let keys = HashMap::from([("192.0.2.76", true)]);
@@ -603,7 +603,7 @@ mod tests {
         }
         assert_eq!(
             *net.asked.lock().unwrap(),
-            ["Maxs-Mac-Mini.local.", "Maxs-Mac-Mini-flare.local."]
+            ["Sams-Mac-Mini.local.", "Sams-Mac-Mini-flare.local."]
         );
     }
 
@@ -617,14 +617,14 @@ mod tests {
             ..FakeNet::default()
         };
         net.names
-            .insert("Maxs-Mac-Mini.local.".into(), vec![ip("192.0.2.9")]);
+            .insert("Sams-Mac-Mini.local.".into(), vec![ip("192.0.2.9")]);
         let keys = HashMap::from([("192.0.2.9", false)]);
         let mut ssh = ssh_at(&keys);
         let Err(e) = connect(&m, "ssh", &net, &mut ssh) else {
             panic!("another key is never followed");
         };
         assert_eq!(
-            crate::machines::failure_line("Maxs-Mac-Mini", &e, 1),
+            crate::machines::failure_line("Sams-Mac-Mini", &e, 1),
             "Its identity changed. Pair again"
         );
     }
@@ -647,7 +647,7 @@ mod tests {
         let off = FakeNet::default();
         let e = connect(&m, "ssh", &off, &mut ssh).unwrap_err();
         assert_eq!(
-            crate::machines::failure_line("Maxs-Mac-Mini", &e, 1),
+            crate::machines::failure_line("Sams-Mac-Mini", &e, 1),
             "Not answering"
         );
         // An alias from ~/.ssh/config (no pinned key): ssh as always, nothing looked up.
@@ -680,14 +680,14 @@ mod tests {
     #[test]
     fn names_addresses_and_the_alias_are_read_plainly() {
         assert_eq!(
-            local_name("Maxs-Mac-Mini").as_deref(),
-            Some("Maxs-Mac-Mini.local")
+            local_name("Sams-Mac-Mini").as_deref(),
+            Some("Sams-Mac-Mini.local")
         );
         assert_eq!(
             local_name("DESKTOP-4F2K.local").as_deref(),
             Some("DESKTOP-4F2K.local")
         );
-        for bad in ["Max's PC", "", "-x", "a b", "æøå", &"x".repeat(64)] {
+        for bad in ["Sam's PC", "", "-x", "a b", "æøå", &"x".repeat(64)] {
             assert_eq!(local_name(bad), None, "{bad}");
         }
         let mut m = mac("/p/kh");
@@ -696,16 +696,16 @@ mod tests {
             lookup_names(&m),
             [
                 "studio.local.",
-                "Maxs-Mac-Mini.local.",
-                "Maxs-Mac-Mini-flare.local."
+                "Sams-Mac-Mini.local.",
+                "Sams-Mac-Mini-flare.local."
             ]
         );
-        m.name = "Max's PC".into();
+        m.name = "Sam's PC".into();
         m.hostname = None;
-        assert_eq!(lookup_names(&m), ["Max-s-PC-flare.local."]);
+        assert_eq!(lookup_names(&m), ["Sam-s-PC-flare.local."]);
         // A name typed for it in Flare is not one the network knows.
         crate::computer_look::MachineEdit::Name("Attic".into()).apply(&mut m);
-        assert_eq!(lookup_names(&m), ["Max-s-PC-flare.local."]);
+        assert_eq!(lookup_names(&m), ["Sam-s-PC-flare.local."]);
         assert_eq!(
             usable(
                 vec![
@@ -836,7 +836,7 @@ mod tests {
             ..FakeNet::default()
         };
         net.names
-            .insert("Maxs-Mac-Mini.local.".into(), vec![ip("192.0.2.76")]);
+            .insert("Sams-Mac-Mini.local.".into(), vec![ip("192.0.2.76")]);
         let e = connect(
             &m,
             "ssh",
@@ -936,7 +936,7 @@ mod tests {
             ..FakeNet::default()
         };
         net.names
-            .insert("Maxs-Mac-Mini.local.".into(), vec![ip("192.0.2.76")]);
+            .insert("Sams-Mac-Mini.local.".into(), vec![ip("192.0.2.76")]);
         let keys = HashMap::from([("192.0.2.76", true)]);
         let mut ssh = ssh_at(&keys);
         let mut tried: Vec<String> = Vec::new();

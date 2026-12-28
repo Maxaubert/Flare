@@ -757,9 +757,9 @@ fn scene_list_prints_every_scene_and_exits_0() {
     );
     let text = String::from_utf8_lossy(&out.stdout);
     let names: Vec<&str> = text.lines().collect();
-    // SCENES holds 82 names (43 scenes of the window, the 8 update scenes, the 19 dictation scenes and the 12 of the past sessions; the tab bar's
+    // SCENES holds 85 names (43 scenes of the window, the 8 update scenes, the 19 dictation scenes and the 15 of the past sessions; the tab bar's
     // scenes went with it on 2026-12-25, issue #355); the list prints all of them.
-    assert_eq!(names.len(), 82, "listed: {names:?}");
+    assert_eq!(names.len(), 85, "listed: {names:?}");
     for want in [
         "sidebar-open",
         "term-copied",
@@ -767,6 +767,7 @@ fn scene_list_prints_every_scene_and_exits_0() {
         "settings",
         "update-window-empty",
         "history-long",
+        "history-find-old",
         "folder-window-loading",
     ] {
         assert!(names.contains(&want), "{want} is not listed");
