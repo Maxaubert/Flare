@@ -160,7 +160,7 @@ pub fn way(target: &Target, port: u16, system: &dyn Lookup) -> Way {
         Ok(url::Host::Domain(d)) if d == name => {}
         _ => return Way::Refused("that is not a plain host name"),
     }
-    if KEY_NAMES.contains(&name.as_str()) {
+    if names_keys(&name) {
         return Way::Refused(KEYS);
     }
     if name == "localhost" || name.ends_with(".localhost") {
@@ -188,13 +188,14 @@ pub fn way(target: &Target, port: u16, system: &dyn Lookup) -> Way {
 /// Where a cloud computer gives out its own keys, beside 169.254.0.0/16 ([`private`]). A local name that the host's own
 /// lookup leads there is not seen here.
 const KEYS: &str = "a cloud computer's own keys are there";
-/// Their names; the short ones are what a cloud computer's own lookup completes.
-const KEY_NAMES: [&str; 4] = [
-    "metadata",
-    "metadata.google.internal",
-    "instance-data",
-    "instance-data.ec2.internal",
-];
+/// Their names: `metadata` and `instance-data`, alone (a cloud computer's own lookup completes them) or as any part of a
+/// name under `.internal`, such as `instance-data.eu-north-1.compute.internal`. `name` is lower case with no last dot.
+fn names_keys(name: &str) -> bool {
+    (!name.contains('.') || name.ends_with(".internal"))
+        && name
+            .split('.')
+            .any(|part| matches!(part, "metadata" | "instance-data"))
+}
 
 /// The key addresses inside the private ranges: AWS `fd00:ec2::/32`, Google `fd20:ce::254`, OpenStack
 /// `fe80::a9fe:a9fe`, Alibaba `100.100.100.200`.
@@ -492,6 +493,33 @@ fn through(door_port: u16, to: &Target, port: u16, limits: Limits) -> io::Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A cloud computer's keys have many names: each is refused, and a dev server with a like name is not.
+    #[test]
+    fn every_name_of_a_cloud_computers_keys_is_refused() {
+        for n in [
+            "metadata",
+            "METADATA.",
+            "instance-data",
+            "metadata.google.internal",
+            "Metadata.Google.Internal.",
+            "instance-data.ec2.internal",
+            "instance-data.eu-north-1.compute.internal",
+            "a.metadata.google.internal",
+        ] {
+            let plain = n.trim_end_matches('.').to_ascii_lowercase();
+            assert!(names_keys(&plain), "{n}");
+        }
+        for n in [
+            "metadata-app",
+            "my-metadata.internal",
+            "metadata.local",
+            "box.internal",
+            "internal",
+        ] {
+            assert!(!names_keys(n), "{n}");
+        }
+    }
 
     #[test]
     fn the_browsers_arguments_hold_every_wall_and_are_the_same_each_time() {
