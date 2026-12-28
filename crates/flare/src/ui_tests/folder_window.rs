@@ -313,7 +313,25 @@ fn the_keys_are_the_windows_from_the_moment_it_opens() {
     assert_eq!(said(&h), "cancel,");
 }
 
-/// Closed, or still fading out, it takes no press and no key.
+/// The box covers almost the whole window, so a click on a tab right after "Open here" lands on it while it fades out.
+#[test]
+fn a_window_that_fades_out_lets_every_press_through() {
+    let h = open(1.0);
+    let c = &h.comp;
+    c.set_open(false);
+    h.advance(16);
+    let mut n = 0;
+    for x in (4..160).map(|i| i as f32 * 8.0) {
+        for y in (4..92).map(|i| i as f32 * 8.0) {
+            h.click(x, y);
+            n += 1;
+            assert_eq!(c.get_behind_clicks(), n, "at {x}, {y}");
+        }
+    }
+    assert_eq!(said(&h), "");
+}
+
+/// Closed, it takes no press and no key.
 #[test]
 fn a_closed_window_is_not_there() {
     let h = open(1.0);

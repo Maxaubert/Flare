@@ -12251,3 +12251,11 @@ own grey. An id never changes its colour: a saved pick keeps its name. Held by
 2035. **A selected line of the Changes view keeps a green plus and a red minus.** Their own colours cannot be read on the
 selection, so each is moved toward white or black, the least it takes to have a contrast of 3 there (`sign_inks` in
 `chrome_apply.rs`). Held by `the_signs_of_a_selected_line_read_in_every_theme_and_keep_their_colour`.
+
+## The folder window lets go at once, 2026-12-27
+
+2039. **A folder window that closes takes no press.** It fades out for 160 ms and its box covers most of the window, so a
+click or a right-click just after "Open here" went to a window that was already closed and was lost. Every place, row,
+card, list and the area behind follow `open`, not what is still drawn. Held by
+`a_window_that_fades_out_lets_every_press_through` (`ui_tests/folder_window.rs`) and the Mac end to end test, which
+right-clicks the new tab at once.
