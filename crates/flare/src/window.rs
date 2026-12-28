@@ -1249,12 +1249,18 @@ fn run_window_with(
                 ),
             ));
         let far_links = Arc::clone(&connector);
+        let remote_closes = crate::remote_closes::Closes::new(
+            &inst.profile.dir,
+            Arc::clone(&connector),
+            crate::remote_closes::Times::default(),
+        );
         let remote_spawner = crate::remote_link::RemoteSpawner::new(
             connector,
             crate::remote_link::Timing::default(),
         )
         // A remote tab's status from its host wakes the window (remote sessions PR 4).
-        .with_wake(Arc::clone(&waker));
+        .with_wake(Arc::clone(&waker))
+        .with_closes(Arc::clone(&remote_closes));
         // The environment as the person started Flare with: a mini-app's browser takes some WEBVIEW2_* variables out of
         // this process for good (its walls), and a shell must still get them.
         let base_env = flare_term::session::process_env();
@@ -1742,6 +1748,7 @@ fn run_window_with(
         rc.borrow_mut()
             .set_here_ports(crate::folder_here::HerePorts::real());
         rc.borrow_mut().set_far_links(far_links);
+        rc.borrow_mut().set_remote_closes(remote_closes);
         // The sidebar's slide reads the curve at each frame's own moment, to the fraction of a ms.
         rc.borrow_mut()
             .set_frame_clock(Rc::new(crate::ui_clock::monotonic_ms_f64));

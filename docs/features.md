@@ -3326,7 +3326,8 @@ started it remotely." Spec: `docs/superpowers/specs/2026-11-19-remote-session-on
   progress hears `unavailable`: "this session shows on <opener>; its panels cannot show there yet".
 - **"Hide here only" is gone** on the opener (Max, 2026-11-19).
 - **No list on the host** (Max, 2026-11-19): Settings > Machines shows only the machines. A hidden session whose
-  opener never comes back runs until the host's Flare quits, saved and restored hidden until then. Held by
+  opener never comes back runs until the host's Flare quits, saved and restored hidden until then. A tab closed on the
+  opener is no such case: a host that could not be reached then is told when it is back (rule 2078). Held by
   `ui_tests::agent_flows::remote_flows`, `flare_tabs::model::hidden_tests`, `flare_tabs::restore::tests` (the hidden
   ones), `tab_host::tests::a_hidden_session_is_remote_sized_from_birth_and_keeps_its_size`,
   `ui_tests::term::flow::the_opener_asks_before_closing_an_idle_remote_claude_tab` and the e2e `remoteUi`.

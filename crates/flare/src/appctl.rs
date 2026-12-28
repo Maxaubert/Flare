@@ -639,6 +639,8 @@ pub struct AppCtl {
     here_ports: crate::folder_here::HerePorts,
     /// What makes the links of the windows that show a linked computer's sessions and folders.
     far_links: Option<Arc<dyn crate::remote_link::Connector>>,
+    /// The closed remote tabs their hosts have not confirmed (rule 2078).
+    remote_closes: Option<Arc<crate::remote_closes::Closes>>,
     /// The Claude session each remote tab shows, by tab: the one it was opened for, then what its host says.
     far_sessions: std::collections::HashMap<String, String>,
     /// How long a linked computer has for an answer; only a test sets one.
@@ -1402,6 +1404,7 @@ impl AppCtl {
             rfolder: None,
             here_ports: crate::folder_here::HerePorts::none(),
             far_links: None,
+            remote_closes: None,
             far_sessions: std::collections::HashMap::new(),
             far_limit: None,
             ssearch: None,
@@ -3412,6 +3415,7 @@ impl AppCtl {
         // Only the saved tabs count as seen: a launch folder in front opens its folded group.
         self.groups.seen = Some(self.model.slots().iter().cloned().collect());
         let spawns = self.model.settle(&plan);
+        self.start_remote_closes(&plan);
         self.restore_panels();
         let now = self.now();
         for s in spawns {
@@ -3793,6 +3797,8 @@ impl AppCtl {
         // Before anything forgets it: Ctrl+Shift+T can open it again (rule 1236).
         self.remember_closed(id);
         self.note_close(id);
+        // Before its link hears of it, so a host that cannot be reached now is told later (rule 2078).
+        self.note_remote_close(id);
         self.deps.host.kill(id);
         self.working.remove(id);
         self.model.close(id);
@@ -6860,6 +6866,9 @@ impl AppCtl {
         }
         self.panels.flush();
         self.prefs.flush();
+        if let Some(c) = &self.remote_closes {
+            c.flush();
+        }
         // The browser goes before the window does (rule 28): its views are closed and its calls answered
         // while the window and the COM apartment are still up, so no callback lands during the teardown.
         self.mods_shutdown();

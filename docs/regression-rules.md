@@ -12297,3 +12297,20 @@ click or a right-click just after "Open here" went to a window that was already 
 card, list and the area behind follow `open`, not what is still drawn. Held by
 `a_window_that_fades_out_lets_every_press_through` (`ui_tests/folder_window.rs`) and the Mac end to end test, which
 right-clicks the new tab at once.
+
+## A closed remote tab always ends its session, 2026-12-28
+
+2078. **A close its host did not hear is written down and told later.** Max, 2026-12-28: seven remote agent tabs were
+closed on one PC while the other had just restarted and could not be reached. The link tried once, with a tab id the
+restart had made void, and gave up, so six agents ran on there with no tab on any screen. Now a person's close of a
+remote tab is kept in `remote-closes.json` (beside `tabs.json`) before the link hears of it, and leaves it only when the
+host said that the session is gone. The session is looked up by its open id (`remote.find`, rule 1307), never by a saved
+tab id, and "not there" counts only from `remote.find`, which waits for the host's saved tabs. One worker for all of
+them tries at once when any tab's link reaches the machine, else after 10 s and then twice as long each time, 10 minutes
+at most, and after a restart of this Flare. It never starts a Flare on the host (`--no-start`). Kept 90 days, 500 at
+most. The quit, a broken link and a `tabs.json` that is empty or unreadable write no close, so none of them ends a
+session (rule 288), and a session whose tab is open here is never closed. A host without `remote.find` is told only by
+the tab's own link: it gives tab ids again. No change of the protocol. Native: `crates/flare/src/remote_closes.rs`,
+`remote_link.rs` (`Worker::close_there`, `SshConnector::link`), `appctl/remote_glue.rs` (`note_remote_close`). Held by
+`remote_link::tests` (`a_tab_closed_while_its_host_was_away_ends_there_once_it_is_back` and the ones after it),
+`remote_closes::tests` and `a_closed_remote_tab_is_remembered_and_the_quit_remembers_none`.
