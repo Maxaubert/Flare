@@ -12268,3 +12268,11 @@ notes are pull request titles, which mean nothing to a user. `tools/release/note
 exactly the version and asks GitHub only when there is none. Held by
 `the_release_notes_are_the_versions_section_of_the_changelog` and
 `the_changelog_has_words_for_this_version_and_fits_the_update_window`.
+
+## The folder window lets go at once, 2026-12-27
+
+2039. **A folder window that closes takes no press.** It fades out for 160 ms and its box covers most of the window, so a
+click or a right-click just after "Open here" went to a window that was already closed and was lost. Every place, row,
+card, list and the area behind follow `open`, not what is still drawn. Held by
+`a_window_that_fades_out_lets_every_press_through` (`ui_tests/folder_window.rs`) and the Mac end to end test, which
+right-clicks the new tab at once.
