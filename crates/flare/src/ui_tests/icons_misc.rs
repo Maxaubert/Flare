@@ -916,7 +916,9 @@ fn the_launchers_glyphs_and_open_in_draw_at_full_size_at_every_scale() {
 /// Stroked paths per top-level `ui/*.slint` file that are glyphs with a size test (the test files named in each
 /// file's comment). `tabmark.slint`, `sidebar.slint` and `menus.slint` are covered by `icons_tabs.rs`
 /// and `icons_side.rs`; the rest by this file.
-const SIZED: [(&str, usize); 20] = [
+const SIZED: [(&str, usize); 21] = [
+    // `the_old_sessions_clock_draws_at_full_size_at_every_scale` (icons_side.rs).
+    ("side_old.slint", 1),
     // `the_history_searchs_glass_draws_at_full_size_at_every_scale`.
     ("session_search.slint", 1),
     // A computer's icon in lines: `a_computers_icons_draw_at_full_size_at_every_scale`.

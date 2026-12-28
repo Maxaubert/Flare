@@ -449,7 +449,7 @@ mod tests {
     #[test]
     fn each_host_has_its_first_port() {
         let home = PathBuf::from("/home/max");
-        let cfg = "Host home-pc\n  HostName 192.0.2.139\n  Port 2222\n  Port 22\n\
+        let cfg = "Host hall-pc\n  HostName 192.0.2.139\n  Port 2222\n  Port 22\n\
                    Host pi\n  Port nope\nHost nas\nHost *\n  Port 2200\n";
         let text = cfg.to_string();
         let read = |p: &Path| (p == home.join(".ssh/config")).then(|| text.clone());
@@ -461,7 +461,7 @@ mod tests {
         assert_eq!(
             ports,
             [
-                ("home-pc".to_string(), Some(2222)),
+                ("hall-pc".to_string(), Some(2222)),
                 ("pi".into(), Some(2200)),
                 ("nas".into(), Some(2200)),
             ]

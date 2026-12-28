@@ -260,6 +260,24 @@ fn draw_group_arrow(s: f32, folded: bool) -> Drawn {
     )
 }
 
+/// The clock of the row that looks in the old sessions: a 16 px glyph, 15 px into a row 46 px high that starts 8 px in.
+fn draw_old_clock(s: f32) -> Drawn {
+    const CLOCK: &str = "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18M12 7.5V12l3.5 2";
+    let slint = include_str!("../../ui/side_old.slint");
+    assert!(slint.contains(&format!("commands: \"{CLOCK}\";")));
+    let h = sidebar(s);
+    h.comp.set_old_offered(true);
+    h.advance(0);
+    let f = h.render();
+    let y = h.comp.get_old_offer_y() + 23.0;
+    let r = region_around(&f, 31.0 * s, y * s, 12.0 * s);
+    let bg = ground(&f, r);
+    (
+        ink_edges(&f, r, &Ink::new(bg, TEXT_SOFT)).expect("the clock is drawn"),
+        expected_extent_px(CLOCK, 16.0, 24.0, 1.8 * 16.0 / 24.0, s),
+    )
+}
+
 fn draw_menu_icon(s: f32) -> Drawn {
     let mut r0 = row("One");
     r0.icon = MENU_ICON.into();
@@ -367,6 +385,13 @@ fn sidebar_search_glyph_draws_at_full_size_at_every_scale() {
 fn sidebar_new_tab_arrow_draws_at_full_size_at_every_scale() {
     for s in SCALES {
         assert_size("sidebar new tab arrow", s, draw_sidebar_arrow(s));
+    }
+}
+
+#[test]
+fn the_old_sessions_clock_draws_at_full_size_at_every_scale() {
+    for s in SCALES {
+        assert_size("old sessions clock", s, draw_old_clock(s));
     }
 }
 

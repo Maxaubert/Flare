@@ -5133,7 +5133,7 @@ line is "Flare's key file is not private" (`SshProblem::KeyNotPrivate`), not "No
 `a_key_file_others_may_read_is_its_own_line` (`ssh_problem.rs`). Source: Max, 2026-11-17; ssh's own words on his PC.
 
 1278. **An SSH host in the Machine drop-down shows the logo of the system it runs, found by itself.** Max, 2026-11-17,
-on the same screenshot as rule 1285 (only the nearby Mac had a logo; "mac" and "home-pc" had none): "id like it to
+on the same screenshot as rule 1285 (only the nearby Mac had a logo; "mac" and "hall-pc" had none): "id like it to
 show either the windows, linux or mac icon automatically depending on the device". Approved mockup: every row of the
 drop-down lines up after the logo's space; a host whose system is not known yet shows no logo. While the Add a machine
 dialog is open, each SSH host (not one that is a computer listed nearby) is looked up once a visit of the page, at
@@ -5157,7 +5157,7 @@ joins the Apple and Windows logos. Held by `a_greeting_names_windows_or_a_linux_
 `glyph_paths_match_the_slint_file` (`menus_ui.rs`). Source: Max, 2026-11-17.
 
 1279. **A remote tab takes the folder the host's status names, and reads it by the host's path rules.** Max, 2026-11-17,
-from the Mac viewer: a tab opened on home-pc from the + menu showed `~` as its title and its folder line. The tab opens
+from the Mac viewer: a tab opened on hall-pc from the + menu showed `~` as its title and its folder line. The tab opens
 in the word `~` (`HOST_HOME`), and the first prompt's folder report (OSC 9;9) is stripped from the snapshot a new tab
 starts from (rule 289, which stays). The host's `remote.status` already named each tab's `folder`; the viewer now reads
 it (`HostStatus::folder`, `remote_status::status_of`) and `sync_remote_status` makes it the tab's folder and names the
@@ -5174,7 +5174,7 @@ host's rules on any viewer, with no `~` for this machine's home (`tabs_ui::tab_f
 `research/flare/2026-11-17-remote-ui-issues-from-mac.md`.
 
 1280. **The Windows logo keeps its cross open at the sizes Flare draws it.** Max, 2026-11-17, from the Mac viewer to
-home-pc: the PC logo read as a solid square (a lime block in the + menu). The simple-icons path filled the whole
+hall-pc: the PC logo read as a solid square (a lime block in the + menu). The simple-icons path filled the whole
 24-unit box with a 1.25-unit gap, which blurred shut at 11 to 15 px. Approved mockup, option B: `Glyphs.logo-pc` (and
 its copy `GLYPH_LOGO_PC` in `menus_ui.rs`, kept equal by `glyph_paths_match_the_slint_file`) is four 7.5-unit panes
 inset 3 to 21 with a 3-unit cross between them. In the + menu a machine's logo row (`MenuRowData::logo_icon`, the
@@ -5205,7 +5205,7 @@ serves only the Add a machine dialog's drop-down. Held by
 Source: Max, 2026-11-17; `research/flare/2026-11-17-remote-ui-issues-from-mac.md`.
 
 1282. **A machine's row opens a Flare-drawn folder browser; `remote.ls` is the viewer's own.** Max, 2026-11-17, from the
-Mac viewer: "home-pc" in the + menu only ever opened a shell in the host's home, and looked like a folder. He picked
+Mac viewer: "hall-pc" in the + menu only ever opened a shell in the host's home, and looked like a folder. He picked
 mockup B (`docs/superpowers/specs/remote-sessions-mockups/folder-browser.html`), which reverses the 2026-11-12 "no
 folder browser" pick and brings back R-new-26. A machine's row (the + menu's and Ctrl+Shift+R's) says "choose folder"
 and opens the browser at the host's home: the Dialog look, Back and Home with tips, crumbs with the machine's name
@@ -5304,7 +5304,7 @@ Amended 2026-12-26: replaced by rule 2012. One click goes in.
 "only the mac has an icon in the machine picker, the evo x2 doesnt have one, it should have a windows icon and that
 stuff should be automatic if possible otherwise dont show any icon there, but only after its connected". The picker
 is Settings > Machines > Add a machine's Machine drop-down. The Mac there is the nearby computer, with the logo its
-announcement carries (its `mac` SSH host is left out by rule 1285). home-pc (`HostName 198.51.100.52`, a Windows PC
+announcement carries (its `mac` SSH host is left out by rule 1285). hall-pc (`HostName 198.51.100.52`, a Windows PC
 over a VPN) is an SSH host whose logo comes only from rule 1278's look (its SSH greeting, then `uname -s`); it was not
 reachable when the dialog looked, so nothing was found, and the dialog looked only once a visit. Now: (1) an SSH host
 takes the system a link said for the same computer: a linked machine's `kind` (its own `remote.hello` at Add, or the
@@ -12251,6 +12251,25 @@ own grey. An id never changes its colour: a saved pick keeps its name. Held by
 `every_list_runs_from_black_to_white_and_then_through_the_rainbow` and
 `the_background_has_very_dark_greys_below_flares_own` (`named_colours.rs`).
 
+2035. **A selected line of the Changes view keeps a green plus and a red minus.** Their own colours cannot be read on the
+selection, so each is moved toward white or black, the least it takes to have a contrast of 3 there (`sign_inks` in
+`chrome_apply.rs`). Held by `the_signs_of_a_selected_line_read_in_every_theme_and_keep_their_colour`.
+
+2037. **Find a tab ends with a row that looks in the old sessions, and typing alone never does.** From two characters on
+the last row of the sidebar's list is "Search old sessions for ...", under the tabs that match or under 'No open tab has
+"..."'. The arrows reach it, and Enter or a click starts it with the words already typed. Only then do they go to the
+linked computers. The sessions stand under the tabs with the agent's icon, and the first one is marked, so a second Enter
+opens it. Another letter ends the search and the row is back. Escape, a pick and Enter on a tab clear it, and nothing said
+in a session stays on the window. It is the history search (`SearchUi`, `Sheet`) with its rows in the sidebar, never a
+second search: there is one at a time, and the sheet takes over from it. A row the find box hides takes no room now (it
+kept a gap of 4 px, which left a hole above this row). Native: `appctl/side_find_glue.rs`, `ui/side_old.slint`. Held by
+`the_last_row_of_find_a_tab_offers_the_old_sessions_and_typing_starts_nothing`,
+`enter_searches_the_old_sessions_in_the_sidebar_and_enter_opens_one`,
+`the_mark_goes_from_the_tabs_to_the_old_sessions_and_round`,
+`another_letter_ends_the_old_search_and_asks_no_computer`, `the_sheet_takes_over_from_the_sidebars_search`
+(`appctl/tests/session_search_tests.rs`) and `a_row_the_find_box_hides_takes_no_room`. Source: issue #501, the owner's pick
+of mockup version 2, 2026-12-27.
+
 2032. **The folder menu has one row for the recent folders, "Recent folders", with all of them in its flyout.** Max,
 2026-12-26: "I want to collapse all those into one". Up to 30 recents made the menu longer than the window. The flyout
 holds the recents and the starters. The pins stay in the menu, above that row, because they are one press away on
@@ -12314,3 +12333,31 @@ the reason when no tab can be ended. The runner's own checks stay as they were. 
 `a_shell_prompt_of_claude_says_why_it_is_not_ended`, `a_draft_is_never_sent`, `no_prompt_box_gets_no_exit`,
 `a_shell_prompt_a_draft_or_a_picker_of_codex_or_agy_gets_nothing` (`claude_sessions_tests.rs`) and
 `a_limited_claude_is_continued_after_the_reset` (`auto_msg_tests.rs`).
+
+## Typing before the shell is there, 2026-12-28
+
+2053. **What the person types while a tab's shell starts waits for that shell.** The tab takes keys before its session
+exists, and `SessionManager::write` does nothing without one. Keys, committed text and text pastes made here go
+through `write_typed`: kept in order, one entry per write, at most 256 KB (`EARLY_TYPING_MAX`; once over it the rest
+is dropped too, so there is no hole), and handed over by `State::register` under the same lock that makes the session
+the tab's. The store belongs to one start: a failed start, a close, a release and the quit drop it, and a later
+session never gets it. cd lines, emulator replies, plugin input, session keys, mouse reports and a remote viewer's
+typing never wait. A paste kept for a remote tab is framed (rule 292). In a tab here nobody knows yet whether the
+shell brackets a paste, so a kept paste goes as one line and no part of it runs by itself
+(`a_paste_with_lines_never_runs_in_a_starting_shell`). Copied files, an image and a drop need the running shell (rule
+155). Native: `SessionManager::{keep_typing, write_typed, takes_typing}`, `TermHandle::start`, `TermUi::on_msg`. Held
+by `typing_before_the_shell_exists_is_handed_over_in_order`, `a_spare_gets_what_was_typed_before_the_tab_took_it`,
+`typing_for_a_start_that_ended_never_reaches_a_later_shell`, `typing_kept_for_a_starting_shell_is_bounded`,
+`only_the_persons_typing_waits_for_a_starting_shell`,
+`a_paste_before_the_remote_session_is_there_crosses_as_one_paste`, `text_pasted_while_the_shell_starts_reaches_it`
+and, with real shells, `typing_before_the_shell_is_there_reaches_a_real_shell_whole`.
+
+2054. **The first prompt after early typing is not an empty prompt.** What was typed before the session was there
+lands at the shell's first prompt, so `Shared::handle` queues `Typed` once more right after that prompt's `Cwd`.
+Without it `AgentHub::at_prompt` (rule 1381) would call the prompt fresh, and a line of Flare's own could be typed
+behind the person's words. Held by `the_first_prompt_after_early_typing_is_not_an_empty_one`.
+
+2055. **A tab that starts an agent keeps no early typing.** A resume, a fork, a new Claude with a first message and a
+remote tab that resumes on its host or is brought back drop what is typed before their session exists: the agent can
+open with a question, and a key from before it was on the screen must not answer it. Held by
+`typing_never_waits_for_a_tab_that_starts_an_agent`.
