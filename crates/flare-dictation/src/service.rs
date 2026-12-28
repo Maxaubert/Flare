@@ -278,6 +278,8 @@ pub struct Service {
     last_keys: Vec<u16>,
     last_mask: bool,
     rearm_set: bool,
+    /// The hook is in and does not hear the key (issue 492): the window reads it until the hook does.
+    deaf: bool,
     /// An outside recording is under way (the widget follows it).
     outside: bool,
     /// The recording is live, Start to Stop or Cancel: the hook reports Esc meanwhile (`HookRec`).
@@ -362,6 +364,7 @@ impl Service {
             last_keys: Vec::new(),
             last_mask: false,
             rearm_set: false,
+            deaf: false,
             outside: false,
             rec: false,
             rec_sent: false,
@@ -409,6 +412,11 @@ impl Service {
     /// Whether the hook was asked to run.
     pub fn hook_running(&self) -> bool {
         self.hook_on
+    }
+
+    /// Whether the hook is in and does not hear the key: Settings says so.
+    pub fn hook_deaf(&self) -> bool {
+        self.deaf
     }
 
     pub fn on(&mut self, e: SvcEvent, now_ms: f64) -> Vec<SvcEffect> {
@@ -687,6 +695,7 @@ impl Service {
                 fx.push(SvcEffect::WidgetHide { after_ms: 0 });
             }
             self.clear_rearm(fx);
+            self.deaf = false;
             if self.hook_on {
                 self.hook_on = false;
                 fx.push(SvcEffect::HookPick(false));
@@ -697,6 +706,11 @@ impl Service {
         };
         if self.opts.e2e {
             return;
+        }
+        if changed && std::mem::take(&mut self.deaf) {
+            // Another key or mode is a new try with a fresh hook.
+            fx.push(SvcEffect::HookStop);
+            self.hook_on = false;
         }
         if !self.hook_on {
             self.hook_on = true;
@@ -831,6 +845,7 @@ impl Service {
                     HookEvent::Failed => "failed",
                     _ => "waiting",
                 };
+                self.deaf = false;
                 fx.push(SvcEffect::Crumb(json!({ "hook": name })));
                 if h == HookEvent::Ready {
                     self.become_service(fx);
@@ -846,7 +861,35 @@ impl Service {
                 }
                 return;
             }
+            HookEvent::NoDesktop => {
+                fx.push(SvcEffect::Crumb(json!({ "hook": "no desktop" })));
+                return;
+            }
+            HookEvent::Miss(m) => {
+                // Fixed words and numbers, never which key.
+                fx.push(SvcEffect::Crumb(json!({
+                    "hook": if m.deaf { "deaf" } else { "missed" },
+                    "kind": m.kind.name(),
+                    "front": if m.own_front { "own" } else { "other" },
+                    "seen": m.seen,
+                    "quiet_ms": m.quiet_ms,
+                    "late_ms": m.late_ms,
+                    "removed": m.removed,
+                    "again": m.again,
+                })));
+                if m.deaf {
+                    // Better the key in this window alone than nowhere.
+                    self.drop_recording(fx);
+                    self.become_client(fx);
+                    self.deaf = true;
+                }
+                return;
+            }
             _ => {}
+        }
+        // Deaf, the window reads the key: one that arrives after all must not start a second recording.
+        if self.deaf {
+            return;
         }
         if !self.cfg.as_ref().is_some_and(|c| c.on) {
             return;
@@ -1980,6 +2023,64 @@ mod tests {
         );
         let fx = s.on(SvcEvent::Timer(TimerId::HookRearm), 1004.0);
         assert!(!has(&fx, &SvcEffect::HookStart));
+    }
+
+    fn miss(again: u8, deaf: bool) -> SvcEvent {
+        SvcEvent::Hook(HookEvent::Miss(crate::keyfeed::Miss {
+            kind: crate::keyfeed::MissKind::Quiet,
+            own_front: false,
+            seen: 7,
+            quiet_ms: 900,
+            late_ms: 0,
+            removed: again > 0,
+            again,
+            deaf,
+        }))
+    }
+
+    /// Issue 492: a hook that hears nothing hands the key back to the window until it hears again.
+    #[test]
+    fn a_deaf_hook_gives_the_key_to_the_window_until_it_is_ready_again() {
+        let mut s = serving();
+        let fx = s.on(miss(1, false), 2.0);
+        assert_eq!(
+            fx,
+            vec![SvcEffect::Crumb(json!({
+                "hook": "missed", "kind": "quiet", "front": "other", "seen": 7, "quiet_ms": 900,
+                "late_ms": 0, "removed": true, "again": 1,
+            }))],
+            "a miss that is being mended changes nothing else"
+        );
+        assert!(!s.hook_deaf());
+        let fx = s.on(miss(0, true), 3.0);
+        assert!(has(&fx, &SvcEffect::Role(Role::None)), "{fx:?}");
+        assert!(!has(&fx, &SvcEffect::HookStop), "it may hear again");
+        assert!(s.hook_deaf());
+        assert!(s.on(key(true, None), 4.0).is_empty(), "the window has it");
+        s.on(key(false, None), 5.0);
+        let fx = s.on(SvcEvent::Hook(HookEvent::Ready), 6.0);
+        assert!(has(&fx, &SvcEffect::Role(Role::Service)), "{fx:?}");
+        assert!(!s.hook_deaf());
+    }
+
+    #[test]
+    fn a_new_key_or_off_and_on_tries_a_deaf_hook_afresh() {
+        let mut s = serving();
+        s.on(miss(0, true), 2.0);
+        // The same preferences again change nothing.
+        let fx = s.on(SvcEvent::Config(cfg(f8(), DictMode::Hold)), 3.0);
+        assert!(!has(&fx, &SvcEffect::HookStart));
+        assert!(s.hook_deaf());
+        let fx = s.on(SvcEvent::Config(cfg(f8(), DictMode::Toggle)), 4.0);
+        let stop = fx.iter().position(|e| *e == SvcEffect::HookStop);
+        let start = fx.iter().position(|e| *e == SvcEffect::HookStart);
+        assert!(stop.is_some() && stop < start, "{fx:?}");
+        assert!(!s.hook_deaf());
+        s.on(miss(0, true), 5.0);
+        let mut off = cfg(f8(), DictMode::Toggle);
+        off.on = false;
+        s.on(SvcEvent::Config(off), 6.0);
+        assert!(!s.hook_deaf());
     }
 
     #[test]

@@ -893,6 +893,11 @@ impl Dict {
         self.ctl.role()
     }
 
+    /// Whether the keyboard hook is in and does not hear the dictation key (issue 492).
+    pub fn hook_deaf(&self) -> bool {
+        self.svc.as_ref().is_some_and(Service::hook_deaf)
+    }
+
     // ---- preferences ----
 
     /// Reads the stored keys and brings the machinery up or down to match.
@@ -1333,7 +1338,14 @@ impl Dict {
                 let fx = self.ctl_on(Event::Heard { id, result });
                 self.run(fx);
             }
-            DictMsg::Hook(h) => self.svc_on(SvcEvent::Hook(h)),
+            DictMsg::Hook(h) => {
+                let was = self.hook_deaf();
+                self.svc_on(SvcEvent::Hook(h));
+                if self.hook_deaf() != was {
+                    // Posted: the page asks this very state as it draws.
+                    post_ui(page_changed);
+                }
+            }
             DictMsg::Media { seq, token } => self.on_media(seq, token),
             DictMsg::Tabs(remote) => {
                 let all = self.merged_tabs(&remote);
@@ -2757,6 +2769,17 @@ pub fn page_left() {
 /// Whether the engine fell back to the CPU for this session (the GPU row says so).
 pub fn gpu_fell_back() -> bool {
     with_dict(|d| d.parts.as_ref().is_some_and(|p| p.gpu_fell_back())).unwrap_or(false)
+}
+
+/// What the "Dictate from any app" row says when Windows does not hand the key to the hook.
+pub const HOOK_DEAF: &str =
+    "This key only works in Flare because Windows does not pass it on from other apps.";
+
+/// `HOOK_DEAF` while the hook does not hear the key.
+pub fn hook_problem() -> Option<&'static str> {
+    with_dict(|d| d.hook_deaf())
+        .unwrap_or(false)
+        .then_some(HOOK_DEAF)
 }
 
 /// A press anywhere in the window (PT: `pointerdown` in the capture phase, but not on the field itself).
@@ -6366,6 +6389,32 @@ mod tests {
         r.d.on_timer(TimerKey::SvcRearm);
         assert_eq!(r.count("hook_start"), 2);
     }
+
+    /// Issue 492: with a hook that hears nothing the window reads the key, and the hook's late lines start nothing.
+    #[test]
+    fn a_deaf_hook_leaves_the_key_to_the_window() {
+        let mut r = any_app_rig();
+        r.d.on_msg(DictMsg::Hook(HookEvent::Miss(
+            flare_dictation::keyfeed::Miss {
+                kind: flare_dictation::keyfeed::MissKind::Silent,
+                own_front: true,
+                seen: 0,
+                quiet_ms: 5000,
+                late_ms: 0,
+                removed: false,
+                again: 0,
+                deaf: true,
+            },
+        )));
+        r.pump();
+        assert!(r.d.hook_deaf());
+        assert!(r.d.window_reads_key(), "the key works in the window");
+        assert!(!HOOK_DEAF.contains(','), "a sub text has no commas");
+        r.d.on_msg(DictMsg::Hook(HookEvent::Ready));
+        r.pump();
+        assert!(!r.d.hook_deaf() && !r.d.window_reads_key());
+    }
+
     #[test]
     fn the_hook_never_starts_with_anywhere_off() {
         let mut r = Rig::new(false);
