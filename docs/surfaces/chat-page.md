@@ -47,7 +47,7 @@ no control for it.** There are no dead buttons.
     `search`, `run`, `edit`, `web`, `agent`, `other`. `ok`: null while it runs. `input`: `[[name, value]]`, without the
     raw texts of an edit. `cut`: the input is not whole. `diffs`: one for each file,
     `{path, add, del, more, lines: [[sign, old, new, text]]}`. `add` and `del` count all lines, `lines` has 400 at
-    most (`more`: there are more). A line number is null when the tool does not say it (Claude's edits).
+    most (`more`: there are more). A line number is null when the tool does not say it (Claude's edits). A moved file has both names in `path`, and a file with no changed line has no `lines`.
   - `end`: null while it is written, then `done`, `stopped` or `failed` (with `error`). `took`: ms of the turn. Null for an
     answer that a message cut in two, and when it is not known: the turn's last answer has the time.
 - `{k: "note", text}`: a line of Flare's own.

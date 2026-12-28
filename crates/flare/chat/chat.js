@@ -201,8 +201,8 @@
     return [
       h('div.count', null, h('span', null, d.add ? h('span.plus', null, `+${d.add}`) : null, d.add && d.del ? ' ' : null, d.del ? h('span.minus', null, `-${d.del}`) : null),
         alone ? null : h('span.path', null, d.path), h('button.btn.small', { 'data-do': 'changes' }, 'Open diff')),
-      h('div.diff', { tabindex: 0, 'aria-label': `What changed in ${d.path}` }, h('table', null, h('tbody', null, rows))),
-    ];
+      rows.length && h('div.diff', { tabindex: 0, 'aria-label': `What changed in ${d.path}` }, h('table', null, h('tbody', null, rows))),
+    ].filter(Boolean);
   }
   // The command alone needs no name.
   const named = (fields) => fields.flatMap(([n, v]) => [n === 'command' ? null : h('b', null, n), h('p', null, v)]);
@@ -642,7 +642,7 @@
         if (item.k === 'me' && !mine.has(item.id) && !m.all && head.from >= was.from) sent = true;
       }
       // The work does not fold away under somebody who reads or marks it.
-      if (it.item && it.item.k === 'ai' && it.item.end === null && item.end !== null && (!S.stick || marking())) S.ui.open.add('f' + n);
+      if (it.item && it.item.k === 'ai' && it.item.end === null && item.end !== null && ((!S.stick && !S.back) || marking())) S.ui.open.add('f' + n);
       it.item = item;
       S.items.set(n, it);
       dirty.add(n);

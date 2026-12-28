@@ -199,16 +199,25 @@ pub(crate) fn of_claude(tool: &str, input: &Value) -> Vec<Diff> {
 /// What a `fileChange` of Codex changes: the whole text of a new or deleted file, else hunks.
 pub(crate) fn of_codex(changes: &Value) -> Vec<Diff> {
     let all = changes.as_array().into_iter().flatten().take(FILES_MAX);
-    all.filter_map(|c| {
+    let mut moved = false;
+    let read = |c: &Value| {
         let (path, text) = (c["path"].as_str()?, c["diff"].as_str()?);
-        let d = match c["kind"]["type"].as_str() {
+        let mut d = match c["kind"]["type"].as_str() {
             Some("add") => Diff::whole(path, '+', text),
             Some("delete") => Diff::whole(path, '-', text),
             _ => Diff::hunks(path, text),
         };
-        Some(d).filter(|d| !d.lines.is_empty())
-    })
-    .collect()
+        if let Some(to) = c["kind"]["move_path"].as_str() {
+            moved = true;
+            d.path = format!("{path} \u{2192} {to}");
+        }
+        Some(d)
+    };
+    // A new empty file or a moved one has no lines, and is named beside the others. With nothing to show at all, what the
+    // tool was given says more.
+    let all: Vec<Diff> = all.filter_map(read).collect();
+    let some = moved || all.iter().any(|d| !d.lines.is_empty());
+    if some { all } else { Vec::new() }
 }
 
 #[cfg(test)]
@@ -270,9 +279,12 @@ mod tests {
             {"path": "old.txt", "kind": {"type": "delete"}, "diff": "a\nb\n"},
             {"path": "c.txt", "kind": {"type": "update"},
              "diff": "--- a/c.txt\n+++ b/c.txt\n@@ -7,2 +7,2 @@ fn x\n same\n-- was\n+is\n\\ No newline at end of file\n@@ -20 +20 @@\n-x\n+y\n\n\nMoved to: d.txt"},
-            {"path": "moved.txt", "kind": {"type": "update"}, "diff": ""}
+            {"path": "a.txt", "kind": {"type": "update", "move_path": "b.txt"}, "diff": ""},
+            {"path": "empty.txt", "kind": {"type": "add"}, "diff": ""}
         ]));
-        assert_eq!(d.len(), 3);
+        assert_eq!(d.len(), 5);
+        assert_eq!((d[3].path.as_str(), d[3].lines.len()), ("a.txt \u{2192} b.txt", 0));
+        assert_eq!(d[4].path, "empty.txt");
         assert_eq!(rows(&d[0]), [('+', None, Some(1), "hi")]);
         assert_eq!((d[1].add, d[1].del), (0, 2));
         assert_eq!(
