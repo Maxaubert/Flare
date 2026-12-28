@@ -12265,3 +12265,11 @@ every wgpu update read `acquire_texture` again. macOS gets a real "timed out" fr
 `frames_go_on_while_the_card_keeps_up`, `a_card_that_falls_behind_gets_nothing_until_it_answers`,
 `a_screen_that_takes_no_frame_is_asked_with_a_growing_pause` and `a_real_queue_that_stands_still_gets_no_more_frames`
 (`gpu_pace.rs`).
+
+## The folder window lets go at once, 2026-12-27
+
+2039. **A folder window that closes takes no press.** It fades out for 160 ms and its box covers most of the window, so a
+click or a right-click just after "Open here" went to a window that was already closed and was lost. Every place, row,
+card, list and the area behind follow `open`, not what is still drawn. Held by
+`a_window_that_fades_out_lets_every_press_through` (`ui_tests/folder_window.rs`) and the Mac end to end test, which
+right-clicks the new tab at once.
