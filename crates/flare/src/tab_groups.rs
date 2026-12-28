@@ -236,8 +236,8 @@ pub fn hair_at(k: f64) -> f64 {
     k.floor().max(1.0) / k
 }
 
-/// The slots of the rows from `top` down: the same sums as `sidebar.slint`. A row the find box hides keeps the gap under
-/// it, a folded one keeps nothing.
+/// The slots of the rows from `top` down: the same sums as `sidebar.slint`. A row the find box hides and
+/// a folded one take no room.
 pub fn slots(rows: &[SlotIn], top: f64, hair: f64) -> Vec<Slot> {
     let mut y = top;
     rows.iter()
@@ -249,12 +249,10 @@ pub fn slots(rows: &[SlotIn], top: f64, hair: f64) -> Vec<Slot> {
                 _ => (y, y),
             };
             let foot = card
-                + if r.folded {
+                + if r.folded || !r.kept {
                     0.0
-                } else if r.kept {
-                    ROW_H + ROW_GAP
                 } else {
-                    ROW_GAP
+                    ROW_H + ROW_GAP
                 };
             let slot = Slot {
                 top: y,
@@ -479,7 +477,7 @@ mod tests {
             head,
             first,
         };
-        // No groups: 50 px a row, 4 px for one the find box hides.
+        // No groups: 50 px a row, nothing for one the find box hides.
         let plain = slots(
             &[
                 row(true, false, 0, false),
@@ -491,7 +489,7 @@ mod tests {
         );
         assert_eq!(
             plain.iter().map(|s| s.card).collect::<Vec<_>>(),
-            [100.0, 150.0, 154.0]
+            [100.0, 150.0, 150.0]
         );
         let s = slots(
             &[
