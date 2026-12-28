@@ -1967,6 +1967,15 @@ impl AppCtl {
                 c.tip_request_toward(&t, x, y, w, h, tip_kind(k), Some(TipSide::Above));
             }
         );
+        // Below a recent folder is the next one: its tip goes beside it, as a sidebar row's does.
+        bind!(
+            app,
+            rc,
+            on_start_tip,
+            |c, t: SharedString, x: f32, y: f32, w: f32, h: f32, k: crate::TipKind| {
+                c.tip_request_toward(&t, x, y, w, h, tip_kind(k), Some(TipSide::Right));
+            }
+        );
         bind!(app, rc, on_bar_double_clicked, |c| c.bar_double_clicked());
         bind!(app, rc, on_title_pressed, |c| c.title_pressed());
         bind!(app, rc, on_mark_clicked, |c| c.mark_clicked());
@@ -4360,7 +4369,8 @@ impl AppCtl {
 
     /// A tooltip on the side `side` asks for (still flipped when there is no room), or where tips usually go. The web
     /// bar's More button asks for the left (rule 1389): below it is the page's own window, which would hide the tip. The
-    /// quick view's logos ask for above (rule 1590): beside a logo is the next one.
+    /// quick view's logos ask for above (rule 1590): beside a logo is the next one. The start screen's recent folders ask
+    /// for the right (rule 2085): below a row is the next one.
     /// A tip that is due at once (an icon's, or a name's while a tip is open) shows here, in the same frame as the
     /// hover (rule 1770); an empty text is a leave, settled when the round of hover changes is over.
     #[allow(clippy::too_many_arguments)]
