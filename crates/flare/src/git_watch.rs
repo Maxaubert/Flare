@@ -288,8 +288,8 @@ impl ProcRunner {
             Err(e) => return Err(RunOut::Failed(e.to_string())),
         };
         // Git for Windows' `git.exe` is a launcher that starts the real one: a kill-on-close job ends the whole tree
-        // when it is dropped (at a timeout, before the pipes are read, or when this call returns), so a hung program
-        // never outlives its timeout.
+        // when it is dropped, once the program ended or timed out and before the pipes are read, so a hung program never
+        // outlives its timeout and nothing a program left behind keeps the reads waiting.
         #[cfg(windows)]
         let mut tree = flare_proc::job::guard_child(&child).ok();
         // Both pipes drain on threads of their own, so a chatty program never blocks on a full pipe. Past `max` the
@@ -363,6 +363,10 @@ impl ProcRunner {
                 Err(_) => break None,
             }
         };
+        // Windows: a program that ended on its own can leave something holding the pipes too. What it printed is in the
+        // pipes already, so the leftover is ended now.
+        #[cfg(windows)]
+        drop(tree.take());
         // macOS (audit 2026-12-23): a program that ended on its own can leave something in its group holding the
         // pipes (a login shell's `agent &` from the profile), and the reads would wait for it for good. After
         // READ_GRACE the group is killed; a leftover that left the group too is given up on (timed out).
@@ -1356,6 +1360,25 @@ mod tests {
             .parse()
             .unwrap();
         assert!(flare_proc::wait_for_exit(pid, Duration::from_secs(5)));
+    }
+
+    /// Issue 478: on Windows too, what a program leaves behind with its pipes never keeps the worker waiting.
+    #[cfg(windows)]
+    #[test]
+    fn a_leftover_holding_the_pipes_does_not_keep_a_windows_run_waiting() {
+        let args = ["/c", "echo done& start /b ping -n 20 127.0.0.1"].map(str::to_string);
+        let start = Instant::now();
+        let long = Duration::from_secs(60);
+        let got = ProcRunner::run_at(Path::new("cmd.exe"), &args, None, long, None);
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            start.elapsed()
+        );
+        assert!(
+            matches!(&got, RunOut::Ok(s) if s.contains("done")),
+            "{got:?}"
+        );
     }
 
     /// Issue 478: a change while git ran may not be in its answer, so the next pass reads again, once.
