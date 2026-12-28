@@ -2006,6 +2006,7 @@ name = "flare-chat"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "flare-convo",
  "flare-proc",
  "flare-shells",
  "serde_json",

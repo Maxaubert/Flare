@@ -7,7 +7,9 @@ needs. Names and shapes are the same on purpose: carry later changes over by han
 | Part | What it does |
 |---|---|
 | `event` | What a tool says (`Event`) and what the person answers (`Reply`), the same for both tools |
-| `chat` | The chat as a page draws it, built from the events |
+| `chat` | The chat as a page draws it, built from the events: an answer's text and steps in their order, and the turn's time |
+| `step` | What a step is (read, search, run, edit, web, agent) and what an edit changes |
+| `page` | The page that draws a chat, and what it and the app say to each other ([chat-page.md](chat-page.md)) |
 | `claude`, `codex` | Each tool's own lines to events, and answers to lines. No process in them |
 | `run` | The process: its start, its pipes, its end |
 | `handoff` | A shortened copy of a chat for a tool that was not in it (16,000 tokens) |

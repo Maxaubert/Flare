@@ -11,6 +11,7 @@ out. A build with it also needs the setting "Chat" to be on.
 - Every message is one JSON object with `t` (what it is) and `chat` (the tab's id). The app drops a message for a tab
   that is not the one in front. The page drops one for a chat that it does not show.
 - An answer names its question (`id`). The app takes it only while that question is open, and not in the first 500 ms.
+  The page's own buttons wait 600 ms.
 - Text is data. The page makes text nodes, never HTML from it. No network, no frames, one script with a nonce.
 - The app checks each message against the closed list below, with its size limits. Anything else is dropped.
 - Nothing of a message goes to a log: only `t`, sizes and times.
@@ -38,9 +39,10 @@ The window has one view for every chat (`Slot::chat`, `crates/flare/src/web_ctl/
 
 | `t` | Fields | What it does |
 |---|---|---|
-| `theme` | `dark` (bool), `tokens` (name to colour), `font_px` | Colours and text size |
-| `chat` | `all`, `len`, `set`, and the head fields below | The chat's state. `all`: forget what you had. `set`: `[index, item]` for each item that is new or changed. `len`: how many there are |
-| `append` | `item`, `part`, `text` | More text at the end of a text part, so a long answer is not sent again |
+| `theme` | `dark` (bool), `tokens` (`accent`, `onAccent`), `font_px` | The page has its own dark and light colours. The app gives the accent, the colour on it and the text size (14 is the size the page is drawn for) |
+| `chat` | `all`, `from`, `len`, `set`, and the head fields below | The chat's state. `all`: forget what you had. `from`: the first item the page has (200 at once, 200 more for each `older`). `set`: `[index, item]` for each item that is new or changed. An index counts from the chat's start, also with `older`. An answer can come in above a message that waits: both are in `set` then, each with its new index, and the message keeps its `id`. `len`: how many there are |
+| `append` | `item`, `part`, `text` | More text at the end of a text part, so a long answer is not sent again. A `part` one past the last is a new text |
+| `steps` | `item`, `part`, `set`: `[index, step]` | Steps of an answer that is being written, new or changed. A `part` one past the last is a new group. So a turn with hundreds of steps does not send them all again for each one. Both come after the `chat` of the same news, in the order of the parts |
 | `draft` | `text`, `files` | The draft of this chat, sent when the page changes to it |
 | `insert` | `text` | Put text in the field at the caret (dictation, notes). Never sends |
 | `edit` | `key`, `shift`, `word` | A key that the window got in the page's place, for the field: `Backspace`, `Delete`, `ArrowLeft`, `ArrowRight`, `Home`, `End`, `ArrowUp`, `ArrowDown`, `PageUp`, `PageDown` or `SelectAll`. `shift: true`: it selects. `word: true`: by words, and with `Home` and `End` the start or end of the whole text |
@@ -61,10 +63,13 @@ no control for it.** There are no dead buttons.
 - `{k: "me", id, text, files: [name], waits}`: the person's message. `waits`: the agent has not taken it yet.
 - `{k: "ai", parts, end, error, took}`: an answer. `parts` keeps the order in which things happened:
   - `{p: "text", text}`: Markdown.
-  - `{p: "steps", steps: [{id, kind, title, input, ok, diff}]}`: steps with no text between them. `kind`: `read`,
-    `search`, `run`, `edit`, `web`, `agent`, `other`. `ok`: null while it runs. `input`: `[[name, value]]`. `diff`:
-    `{path, add, del, lines: [[sign, old, new, text]]}` or null.
-  - `end`: null while it is written, then `done`, `stopped` or `failed` (with `error`). `took`: ms of the turn.
+  - `{p: "steps", steps: [{id, kind, title, input, cut, ok, diffs}]}`: steps with no text between them. `kind`: `read`,
+    `search`, `run`, `edit`, `web`, `agent`, `other`. `ok`: null while it runs. `input`: `[[name, value]]`, without the
+    raw texts of an edit. `cut`: the input is not whole. `diffs`: one for each file,
+    `{path, add, del, more, lines: [[sign, old, new, text]]}`. `add` and `del` count all lines, `lines` has 400 at
+    most (`more`: there are more). A line number is null when the tool does not say it (Claude's edits). A moved file has both names in `path`, and a file with no changed line has no `lines`.
+  - `end`: null while it is written, then `done`, `stopped` or `failed` (with `error`). `took`: ms of the turn. Null for an
+    answer that a message cut in two, and when it is not known: the turn's last answer has the time.
 - `{k: "note", text}`: a line of Flare's own.
 
 ### Questions (`asks`)
@@ -74,16 +79,26 @@ no control for it.** There are no dead buttons.
 - `{id, kind: "questions", questions: [{header, text, options: [[label, about]], many, free, secret}]}`
 - `{id, kind: "plan", plan, detail, modes: [{id, name}]}`: Markdown, and the modes a yes can start.
 
+## In Rust: `flare_chat::page`
+
+`document` makes the page, `parse` reads its messages, `Theme::message` and `Sent` make those above. One `Sent` for each
+page: `show(chat)` when it changes to a chat or was loaded anew, then `news(&chat, &head)` after each change, and `older`
+for the message of that name. `takes(&chat, id, &reply)` says if an answer may go to the tool. `Chat::tick(now)` comes
+before each of them. `draft`, `insert`, `files`, `focus`, `hold` and `copied` are plain: the app makes them itself.
+
+The page in a browser, with a fake app: `node tools/chat-page/build.mjs <folder>`, then open `chat.html?play=done&t=dark`
+there (the names are in `tools/chat-page/chats.js`). Its tests, in a headless Edge: `node tools/chat-page/test.mjs`.
+
 ## Page to app
 
 | `t` | Fields | Limit |
 |---|---|---|
 | `ready` | | The page is loaded: the app sends `theme`, then `chat` with `all` |
-| `say` | `text`, `files` (ids) | 200,000 characters. While a turn runs it goes into that turn |
+| `say` | `text`, `files` (ids) | 200,000 characters. While a turn runs it goes into that turn. The app forgets the chat's draft and its attached files: no empty `draft` follows |
 | `stop` | | |
 | `reply` | `id`, `how`: `allow`, `chat`, `deny`; `words` with `deny`; `mode` with `allow` of a plan | `words` 20,000 characters |
 | `answers` | `id`, `answers`: a list of picks for each question | 20 questions |
-| `model`, `mode` | `id` | One of the ids in the head |
+| `model`, `mode` | `id` | One of the ids in the head. Shift+Tab in the field asks for the next mode, but never for `bypassPermissions` |
 | `draft` | `text` | What is typed and not sent, at most every 300 ms |
 | `paste` | | The clipboard holds no text: the app looks for a picture and answers with `files` |
 | `drop_file` | `id` | Take an attached file away |

@@ -66,6 +66,8 @@ fn an_answer_comes_once_with_its_steps() {
             Event::Step {
                 id: "t1".into(),
                 title: "Read notes.txt".into(),
+                kind: Kind::Read,
+                diffs: Vec::new(),
                 input: Input::of(&json!({"file_path": "C:\\x\\notes.txt"})),
             },
             Event::StepDone {

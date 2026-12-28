@@ -15,6 +15,7 @@ use crate::attach::Attachments;
 use crate::event::{Ask, AskKind, Command, End, Event, Mode, Question, Reply, Tokens, Usage};
 use crate::input::Input;
 use crate::run::Talk;
+use crate::step::{self, Kind};
 
 /// How to start it.
 #[derive(Debug, Clone, Default)]
@@ -412,7 +413,9 @@ impl Claude {
                 "tool_use" => out.push(Event::Step {
                     id: text(&b["id"]),
                     title: title(b["name"].as_str().unwrap_or_default(), &b["input"]),
+                    kind: Kind::of(b["name"].as_str().unwrap_or_default()),
                     input: Input::of(&b["input"]),
+                    diffs: step::of_claude(b["name"].as_str().unwrap_or_default(), &b["input"]),
                 }),
                 "text" if !streamed => {
                     self.gap = self.said;
