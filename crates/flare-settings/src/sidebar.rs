@@ -177,6 +177,27 @@ pub fn set_computer_folded(s: &PrefStore, id: &str, folded: bool) {
     );
 }
 
+/// This computer's name and icon in Flare (2026-12-26), as typed and picked in its header's menu; "" for its own. A
+/// linked machine's are in `machines.json`.
+const HERE_NAME_KEY: &str = "flare.computer.name";
+const HERE_ICON_KEY: &str = "flare.computer.icon";
+
+pub fn here_name(s: &PrefStore) -> String {
+    s.get(HERE_NAME_KEY).unwrap_or_default().trim().to_string()
+}
+
+pub fn set_here_name(s: &PrefStore, name: &str) {
+    s.set(HERE_NAME_KEY, name.trim());
+}
+
+pub fn here_icon(s: &PrefStore) -> String {
+    s.get(HERE_ICON_KEY).unwrap_or_default()
+}
+
+pub fn set_here_icon(s: &PrefStore, word: &str) {
+    s.set(HERE_ICON_KEY, word);
+}
+
 /// Fires for both the mode and the width.
 pub fn on_sidebar_change(s: &PrefStore, cb: impl Fn() + Send + Sync + 'static) -> Subscription {
     on_any_change(s, &[MODE_KEY, WIDTH_KEY], cb)
@@ -207,6 +228,20 @@ mod tests {
         assert_eq!(folded_computers(&s), [""]);
         s.set(FOLDED_KEY, "junk");
         assert!(folded_computers(&s).is_empty());
+    }
+
+    #[test]
+    fn this_computers_name_and_icon_are_remembered() {
+        let s = PrefStore::memory();
+        assert_eq!((here_name(&s), here_icon(&s)), Default::default());
+        set_here_name(&s, " Desk ");
+        set_here_icon(&s, "server");
+        assert_eq!(
+            (here_name(&s), here_icon(&s)),
+            ("Desk".into(), "server".into())
+        );
+        set_here_name(&s, "");
+        assert_eq!(here_name(&s), "");
     }
 
     #[test]

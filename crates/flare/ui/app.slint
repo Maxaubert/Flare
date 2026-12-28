@@ -64,6 +64,7 @@ export { TabSidebarPreview } from "sidebar.slint";
 export { QuickViewPopoverPreview, TempHelperSheetPreview } from "quick_view.slint";
 export { StartScreenPreview } from "start.slint";
 export { MenusPreview, LogoPreview } from "menus.slint";
+export { MachineLogoPreview } from "machine_logo.slint";
 export { DialogPreview } from "dialog.slint";
 export { FolderWindowPreview } from "folder_window.slint";
 export { WorktreeSheetPreview } from "worktree_sheet.slint";
@@ -1437,6 +1438,8 @@ export component AppWindow inherits Window {
     in-out property <int> menu-open-sub <=> menu.open-sub;
     out property <length> menu-fly-x: menu.fly-x;
     out property <length> menu-fly-y: menu.fly-y;
+    out property <length> menu-fly-w: menu.fly-w;
+    out property <length> menu-fly-h: menu.fly-h;
     out property <int> menu-kb: menu.kb;
     // A Settings row's action menu's panel (rule 1281), for the tests.
     out property <length> row-menu-panel-x: row-menu.panel-x;
@@ -1634,6 +1637,7 @@ export component AppWindow inherits Window {
     callback side-head-moved(length);
     callback side-head-released();
     callback side-head-fold(string);
+    callback side-head-menu(string, length, length);
     // A right-click on the sidebar's empty space.
     callback side-empty-menu(length, length);
     // The rows of the group that folds next glide.
@@ -2541,6 +2545,7 @@ export component AppWindow inherits Window {
                     head-moved(a) => { root.side-head-moved(a); }
                     head-released => { root.side-head-released(); }
                     head-fold(k) => { root.side-head-fold(k); }
+                    head-menu(k, x, y) => { root.side-head-menu(k, x, y); }
                     empty-menu(x, y) => { root.side-empty-menu(x, y); }
                     tip(a, b, c, d, e, tk) => { root.tip-request(a, b, c, d, e, tk); }
                     quick-ai-tip(a, b, c, d, e, tk) => { root.quick-ai-tip(a, b, c, d, e, tk); }

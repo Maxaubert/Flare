@@ -313,6 +313,8 @@ pub(super) fn mini() -> crate::machines::Machine {
         known_hosts: None,
         host_key: None,
         hostname: None,
+        own_name: None,
+        icon: None,
     }
 }
 

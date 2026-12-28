@@ -125,6 +125,8 @@ pub struct MachineRow {
     pub id: String,
     pub name: String,
     pub os: Option<MachineOs>,
+    /// The word of the icon picked for it in the sidebar, drawn in place of the system's logo; "" for none.
+    pub icon: &'static str,
     /// Where ssh connects: the machine's address, or its SSH host when it has none.
     pub address: String,
     /// The Flare version the host said at its last check ("" until one answered).
@@ -380,6 +382,7 @@ mod tests {
             id: "mac".into(),
             name: "Mac Mini".into(),
             os: Some(MachineOs::Mac),
+            icon: "",
             address: "mac-mini".into(),
             version: "0.1.0".into(),
             status: LinkStatus::Linked,
@@ -423,6 +426,7 @@ mod tests {
             id: "pc".into(),
             name: "Desk".into(),
             os: Some(MachineOs::Pc),
+            icon: "",
             address: "desk".into(),
             version: String::new(),
             status: LinkStatus::Failed("Not answering".into()),

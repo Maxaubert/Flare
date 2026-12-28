@@ -196,7 +196,8 @@ fn the_folder_menus_flyout_lists_the_front_folder_first_and_no_starter() {
     let c = menu(f).iter().position(|(_, p)| p == "C:\\a").unwrap();
     f.h.comp.invoke_menu_trailing(i32::try_from(c).unwrap());
     let rows = menu(f);
-    let heads: Vec<usize> = (0..rows.len()).filter(|&i| rows[i].0.flyout).collect();
+    let trees = |i: &usize| rows[*i].0.flyout && rows[*i].0.label == NEW_WORKTREE;
+    let heads: Vec<usize> = (0..rows.len()).filter(trees).collect();
     assert_eq!(heads.len(), 1);
     assert_eq!(offered(f), ["C:\\b", "C:\\a", "C:\\c"]);
     let under = |(r, _): &(MenuRowData, String)| r.parent == i32::try_from(heads[0]).unwrap();
