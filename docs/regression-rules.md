@@ -12274,3 +12274,11 @@ pairing keeps what was typed. Never read the icon from `kind` where a computer i
 `a_computers_icon_is_picked_in_its_headers_menu`, `a_new_name_and_icon_are_saved_and_shown_on_the_page` and
 `a_name_that_cannot_be_saved_goes_back_with_a_notice`,
 `a_name_that_cannot_be_saved_sends_the_reason_and_no_list` (a failed save never empties the window's list).
+
+## The folder window lets go at once, 2026-12-27
+
+2039. **A folder window that closes takes no press.** It fades out for 160 ms and its box covers most of the window, so a
+click or a right-click just after "Open here" went to a window that was already closed and was lost. Every place, row,
+card, list and the area behind follow `open`, not what is still drawn. Held by
+`a_window_that_fades_out_lets_every_press_through` (`ui_tests/folder_window.rs`) and the Mac end to end test, which
+right-clicks the new tab at once.
