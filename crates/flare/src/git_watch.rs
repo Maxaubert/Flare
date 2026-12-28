@@ -426,7 +426,10 @@ pub struct RepoDirs {
 }
 
 /// The repo a folder sits in, found by walking up to a `.git` folder or a worktree's `.git` file. No process.
-pub fn find_repo(folder: &Path) -> Option<RepoDirs> {
+/// A `.git` file and a `commondir` are data in a folder that may be anyone's: a git folder they name on the network
+/// ([`local_folder`], `on_local_volume`, rule 1915) is never read, and there is no repo then.
+pub fn find_repo(folder: &Path, on_local_volume: fn(&Path) -> bool) -> Option<RepoDirs> {
+    let here = |p: &Path| local_folder(&p.to_string_lossy()) && on_local_volume(p);
     for dir in folder.ancestors() {
         let dot = dir.join(".git");
         let git_dir = if dot.is_dir() {
@@ -439,7 +442,7 @@ pub fn find_repo(folder: &Path) -> Option<RepoDirs> {
         } else {
             continue;
         };
-        if !git_dir.join("HEAD").is_file() {
+        if !here(&git_dir) || !git_dir.join("HEAD").is_file() {
             return None;
         }
         // sync-ok: the git marks worker
@@ -450,6 +453,9 @@ pub fn find_repo(folder: &Path) -> Option<RepoDirs> {
                 if p.is_absolute() { p } else { git_dir.join(p) }
             })
             .unwrap_or_else(|| git_dir.clone());
+        if !here(&common) {
+            return None;
+        }
         return Some(RepoDirs {
             top: dir.to_path_buf(),
             git_dir,
@@ -462,7 +468,9 @@ pub fn find_repo(folder: &Path) -> Option<RepoDirs> {
 /// A folder the marks may be read for: not a network share (UNC) or a `\\?\` path, and not empty. A macOS network
 /// volume is a plain path: the worker skips it (rule 1915), since asking may block.
 pub fn local_folder(f: &str) -> bool {
-    !f.is_empty() && !f.starts_with("\\\\") && !f.starts_with("//")
+    // Windows takes either slash, so a mixed pair names a server too.
+    let slashes = f.chars().take_while(|c| matches!(c, '/' | '\\')).count();
+    !f.is_empty() && slashes < 2
 }
 
 /// The files whose change means the branch's counts may have moved: HEAD, the index, the branch's ref, the upstream's
@@ -708,7 +716,7 @@ impl Worker {
                 // A network volume is never read (rule 1915): git and the stats would cross the network.
                 let dirs = Some(Path::new(f))
                     .filter(|p| (self.on_local_volume)(p))
-                    .and_then(find_repo);
+                    .and_then(|p| find_repo(p, self.on_local_volume));
                 let top = dirs.as_ref().map(|d| d.top.clone());
                 if let Some(d) = dirs {
                     self.repos.entry(d.top.clone()).or_insert(RepoState {
@@ -1184,7 +1192,7 @@ mod tests {
     fn a_worktree_finds_its_own_git_dir_and_the_common_one() {
         let t = tempfile::tempdir().unwrap();
         let wt = repo(t.path(), true);
-        let d = find_repo(&wt.join("src")).unwrap();
+        let d = find_repo(&wt.join("src"), |_| true).unwrap();
         assert_eq!(d.top, wt);
         assert!(d.git_dir.ends_with("worktrees/wt"));
         assert_eq!(
@@ -1192,7 +1200,7 @@ mod tests {
             std::fs::canonicalize(t.path().join("main/.git")).unwrap()
         );
         assert_eq!(
-            find_repo(&t.path().join("main")).unwrap().top,
+            find_repo(&t.path().join("main"), |_| true).unwrap().top,
             t.path().join("main")
         );
     }
@@ -1201,7 +1209,7 @@ mod tests {
     fn a_folder_outside_any_repo_has_none() {
         let t = tempfile::tempdir().unwrap();
         // The temp folder may itself sit in a repo on some machines: only a match inside it counts.
-        if let Some(d) = find_repo(t.path()) {
+        if let Some(d) = find_repo(t.path(), |_| true) {
             assert!(!d.top.starts_with(t.path()));
         }
     }
@@ -1211,6 +1219,8 @@ mod tests {
         assert!(!local_folder("\\\\server\\share\\x"));
         assert!(!local_folder("\\\\?\\C:\\x"));
         assert!(!local_folder("//server/share"));
+        assert!(!local_folder("/\\server/share"));
+        assert!(!local_folder("\\/server/share"));
         assert!(!local_folder(""));
         assert!(local_folder("C:\\Users\\x"));
         assert!(local_folder("/Users/x"));
@@ -1367,6 +1377,29 @@ mod tests {
         }
     }
 
+    /// Issue 478, rule 1915: a worktree on this disk whose own or common git folder is on a network volume runs no git.
+    #[test]
+    fn a_worktree_whose_git_folder_is_on_a_network_volume_runs_no_git() {
+        let t = tempfile::tempdir().unwrap();
+        let wt = repo(t.path(), true);
+        let git_calls = |on_local_volume: fn(&Path) -> bool| {
+            let fake = Arc::new(Fake::default());
+            fake.set_git(STATUS);
+            let (mut w, _got) = worker(&fake);
+            w.on_local_volume = on_local_volume;
+            w.set_want(Want {
+                folders: [wt.display().to_string()].into(),
+                ..Default::default()
+            });
+            w.pass(Instant::now());
+            fake.calls.lock().unwrap().len()
+        };
+        assert_eq!(git_calls(|_| true), 1);
+        assert_eq!(git_calls(|p| !p.ends_with("worktrees/wt")), 0, "its own");
+        // The common folder is `<own>/../..`, as `commondir` names it.
+        assert_eq!(git_calls(|p| !p.ends_with("..")), 0, "the common one");
+    }
+
     #[test]
     fn a_folder_made_a_repo_is_found_after_a_turn_ends() {
         let t = tempfile::tempdir().unwrap();
@@ -1383,7 +1416,7 @@ mod tests {
         });
         w.pass(Instant::now());
         // The temp folder may sit in a repo on some machines: only then can git have run.
-        let outside = find_repo(&plain).is_none();
+        let outside = find_repo(&plain, |_| true).is_none();
         if outside {
             assert!(fake.calls.lock().unwrap().is_empty());
         }
@@ -1867,7 +1900,7 @@ mod tests {
     fn the_pr_key_follows_the_upstream_or_falls_back_to_origin() {
         let t = tempfile::tempdir().unwrap();
         let main = repo(t.path(), false);
-        let d = find_repo(&main).unwrap();
+        let d = find_repo(&main, |_| true).unwrap();
         let l = parse_status_v2(STATUS).unwrap();
         assert_eq!(
             pr_key(&d, &l),
