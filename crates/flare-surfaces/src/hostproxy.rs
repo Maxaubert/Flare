@@ -344,6 +344,7 @@ fn to_loopback(door_port: u16, first: Local, port: u16, limits: Limits) -> Optio
             continue;
         }
         open += 1;
+        // sync-ok: a connection's own thread, 50 ms
         match told.recv_timeout(SECOND) {
             Ok(Some(s)) => return Some(s),
             Ok(None) => open -= 1,
@@ -352,6 +353,7 @@ fn to_loopback(door_port: u16, first: Local, port: u16, limits: Limits) -> Optio
     }
     // Each asker ends in its own time and tells; one that could not has let go of its end.
     drop(tell);
+    // sync-ok: a connection's own thread; each asker has `connect_time`
     (0..open).find_map(|_| told.recv().ok().flatten())
 }
 
