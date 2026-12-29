@@ -15,7 +15,7 @@ use flare_agent::reveal::{self, RevealState};
 use flare_render::decor::Decor;
 use flare_shells::env::PluginEnv;
 use std::num::NonZeroU32;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Instant;
 
@@ -200,6 +200,12 @@ pub enum Typist {
     Remote,
 }
 
+/// Whether these typed bytes can end an agent: a line that was sent, Ctrl+C or Ctrl+D. Not an escape sequence, so not a
+/// bracketed paste either.
+fn may_end_agent(bytes: &[u8]) -> bool {
+    !bytes.starts_with(b"\x1b") && bytes.iter().any(|b| matches!(b, b'\r' | 3 | 4))
+}
+
 const TYPIST_NONE: u8 = 0;
 const TYPIST_LOCAL: u8 = 1;
 const TYPIST_REMOTE: u8 = 2;
@@ -263,6 +269,8 @@ struct Shared {
     starts_remote: AtomicBool,
     /// Something typed before the session was there waits for the shell's first prompt, where it lands.
     typed_early: AtomicBool,
+    /// How many times something was typed that can end an agent ([`may_end_agent`]).
+    end_keys: AtomicU64,
 }
 
 impl Shared {
@@ -330,6 +338,13 @@ impl Shared {
                 }
                 other => lk(&self.events).push(other),
             }
+        }
+    }
+
+    /// Counts the typed `bytes` that can end an agent, before their `Typed` is queued ([`TermHandle::end_keys`]).
+    fn note_end_key(&self, bytes: &[u8]) {
+        if may_end_agent(bytes) {
+            self.end_keys.fetch_add(1, Ordering::SeqCst);
         }
     }
 
@@ -509,6 +524,7 @@ impl TermHandle {
             typist: AtomicU8::new(TYPIST_NONE),
             starts_remote: AtomicBool::new(false),
             typed_early: AtomicBool::new(false),
+            end_keys: AtomicU64::new(0),
         });
         Arc::new(Self { sh, emu })
     }
@@ -757,6 +773,7 @@ impl TermHandle {
         self.sh.finish_reveal();
         self.sh.snap_to_bottom();
         self.write_by(&bytes, by);
+        self.sh.note_end_key(&bytes);
         self.sh.mark_typed_by(by);
         let data = String::from_utf8_lossy(&bytes);
         if flare_agent::question::answers_question(&data) {
@@ -777,6 +794,7 @@ impl TermHandle {
         self.sh.finish_reveal();
         self.sh.snap_to_bottom();
         self.write_by(text.as_bytes(), by);
+        self.sh.note_end_key(text.as_bytes());
         self.sh.mark_typed_by(by);
     }
 
@@ -827,6 +845,7 @@ impl TermHandle {
         self.sh.finish_reveal();
         self.sh.snap_to_bottom();
         self.write_by(&bytes, by);
+        self.sh.note_end_key(&bytes);
         self.sh.mark_typed_by(by);
     }
 
@@ -1014,6 +1033,7 @@ impl TermHandle {
                 self.sh.finish_reveal();
                 self.sh.snap_to_bottom();
                 self.sh.mgr.write(&self.sh.id, b"\r");
+                self.sh.note_end_key(b"\r");
                 self.sh.mark_typed();
             }
             PluginInput::Choose(n) => {
@@ -1033,6 +1053,7 @@ impl TermHandle {
                 self.sh.finish_reveal();
                 self.sh.snap_to_bottom();
                 self.sh.mgr.write(&self.sh.id, bytes);
+                self.sh.note_end_key(bytes);
                 self.sh.mark_typed();
             }
             PluginInput::Type(text) => {
@@ -1087,6 +1108,7 @@ impl TermHandle {
         self.sh.finish_reveal();
         self.sh.snap_to_bottom();
         self.sh.mgr.write(&self.sh.id, bytes);
+        self.sh.note_end_key(bytes);
         self.sh.mark_typed();
         true
     }
@@ -1139,6 +1161,11 @@ impl TermHandle {
         let mut evs = lk(&self.sh.events);
         self.sh.output_pending.store(false, Ordering::SeqCst);
         std::mem::take(&mut *evs)
+    }
+
+    /// How many times something was typed that can end an agent: a line sent, Ctrl+C or Ctrl+D. Only the count is kept.
+    pub fn end_keys(&self) -> u64 {
+        self.sh.end_keys.load(Ordering::SeqCst)
     }
 
     /// How many times something was typed that [`TermHandle::drain_events`] did not hand out yet: typing wakes nobody,
@@ -1705,6 +1732,23 @@ mod tests {
         let got = String::from_utf8(f.written()).unwrap();
         assert!(!got.contains(['\r', '\n']), "{got:?}");
         assert!(got.starts_with("rm -rf build make"), "{got:?}");
+    }
+
+    /// A sent line, Ctrl+C and Ctrl+D can end an agent; letters, arrows and a bracketed paste cannot.
+    #[test]
+    fn only_a_line_and_the_end_keys_count_as_an_end() {
+        let t = T::started();
+        t.h.send_text("exit");
+        assert!(t.h.send_key(&key_a()));
+        assert!(t.h.send_key(&KeyEvent::new("ArrowUp", "ArrowUp")));
+        t.h.write_paste("a\rb", true);
+        assert_eq!(t.h.end_keys(), 0);
+        assert!(t.h.send_key(&KeyEvent::new("Enter", "Enter")));
+        assert!(t.h.send_key(&KeyEvent::new("c", "KeyC").text("c").ctrl()));
+        assert!(t.h.send_key(&KeyEvent::new("d", "KeyD").text("d").ctrl()));
+        t.h.send_text("/exit\r");
+        assert!(t.h.session_key(SessionKey::Enter));
+        assert_eq!(t.h.end_keys(), 5);
     }
 
     /// Early typing lands at the first prompt, so that prompt is not told as an empty one (rule 1381); the next one is.

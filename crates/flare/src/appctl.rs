@@ -264,6 +264,7 @@ mod git_glue;
 mod groups_glue;
 mod install_glue;
 mod launcher_glue;
+mod left_glue;
 mod mods_glue;
 mod notice_glue;
 mod past_glue;
@@ -659,6 +660,8 @@ pub struct AppCtl {
     /// A shell ended with the session (rule 1239): the tabs stay as they stood and no smaller list is saved again.
     /// Unlike `ended` it leaves the quit's own end of life armed.
     session_hold: bool,
+    /// The agents that left by themselves and are still saved, and the end of the hold.
+    left: left_glue::LeftAgents,
     /// Whether the OS is ending the session (`flare_win::session_end::session_ending`; a test may set it).
     session_ending: fn() -> bool,
     /// Whose keys the chords and the terminal follow: macOS in a Mac build, Windows otherwise and in
@@ -1413,6 +1416,7 @@ impl AppCtl {
             working: HashMap::new(),
             ended: false,
             session_hold: false,
+            left: left_glue::LeftAgents::default(),
             session_ending: flare_win::session_end::session_ending,
             key_os: crate::keymap::app_key_os(),
             handoff_stop: None,
@@ -2717,6 +2721,7 @@ impl AppCtl {
                 self.note_claude_left(&id, want);
             }
             if self.model.agent_kind(&id) != want {
+                self.note_agent_change(&id, want);
                 self.model.set_agent(&id, want);
             }
             let session = self.session_to_save(&id, want);
@@ -6106,6 +6111,7 @@ impl AppCtl {
             self.rc_next_due(),
             // The minute the keep-awake outlives the last work (rule 296).
             self.awake.next_due(),
+            self.left_due(),
         ]
         .into_iter()
         .flatten()
@@ -6171,6 +6177,7 @@ impl AppCtl {
             self.sync_model_agents();
             changed = true;
         }
+        changed |= self.left_step(now);
         // Remote Control first: a compact or a move that waited for its job goes in the same step (rule 1799).
         self.rc_step();
         self.claude_step();
@@ -6799,7 +6806,7 @@ impl AppCtl {
             .map(|t| {
                 serde_json::json!({
                     "id": t.id,
-                    "saved": self.model.agent_kind(&t.id).map(|k| format!("{k:?}").to_lowercase()),
+                    "saved": self.model.saved_agent_session(&t.id).0.map(|k| format!("{k:?}").to_lowercase()),
                     "here": self.hub.agent_here(&t.id),
                     "kind": self.hub.agent_kind(&t.id).map(|k| format!("{k:?}").to_lowercase()),
                     "session": self.hub.claude_session(&t.id).is_some(),
@@ -6810,7 +6817,8 @@ impl AppCtl {
     }
 
     /// A shell ended with the session (rule 1239): the strip as it stands is saved and written once, and from here
-    /// no refresh saves the tabs again. Nothing else stops: a quit still runs the whole end of life.
+    /// no refresh saves the tabs again, until the end proves cancelled ([`AppCtl::left_step`]). Nothing else stops: a
+    /// quit still runs the whole end of life.
     fn hold_for_session_end(&mut self) {
         if self.session_hold {
             return;
@@ -6819,6 +6827,7 @@ impl AppCtl {
             self.rename_done();
         }
         self.session_hold = true;
+        self.left.hold(self.now());
         if !self.ended
             && let Some(s) = self.model.saved_if_restored()
         {
@@ -7347,12 +7356,13 @@ impl AppCtl {
                 // A shell the session's end killed is not a tab the person closed (rule 1239): Windows ends the
                 // console processes with DBG_TERMINATE_PROCESS about 220 ms before WM_ENDSESSION, and closing each
                 // tab then saved a strip of one (2026-11-14: 8 of 9 tabs lost on a restart).
-                HostEvent::Exited { code, .. }
+                HostEvent::Exited { id, code }
                     if self.session_hold
                         || (self.session_ending)()
                         || code == Some(flare_win::session_end::DBG_TERMINATE_PROCESS) =>
                 {
                     self.hold_for_session_end();
+                    self.left.shell_ended(&id);
                 }
                 // A hidden session whose shell never started goes (rule 1302): nobody here reads its "Could not start"
                 // line, and its opener hears `no_tab` instead of attaching to it forever.
@@ -7630,6 +7640,7 @@ mod tests {
     mod drawer_tests;
     mod files_tests;
     mod groups_tests;
+    mod keep_session_tests;
     mod key_release_tests;
     mod launcher_tests;
     mod live_switch_tests;
