@@ -455,6 +455,9 @@ pub fn tool_preview(tool: &str, input: &Value) -> Option<String> {
     (!s.is_empty()).then_some(s)
 }
 
+/// The longest plan handed on (characters). A longer one is not: a cut plan must not be approved.
+const PLAN_MAX: usize = 100_000;
+
 /// The `convo.question` report of a hook's input (question bridge, phase 2), or None when it names no question: an
 /// AskUserQuestion's questions and options (from its `PreToolUse` or `PermissionRequest` input), or a permission
 /// prompt's tool and a preview of its input (`PermissionRequest`). Field names from Claude Code's hooks reference
@@ -502,6 +505,17 @@ pub fn question_report(input: &str) -> Option<Value> {
         return None;
     }
     let mut report = json!({"kind": "permission", "tool": tool});
+    if tool == "ExitPlanMode" {
+        // The whole plan, for Flare's own panel (issue #498). No preview: a plugin has no use for a cut piece of it.
+        if let Some(plan) = tool_input
+            .get("plan")
+            .and_then(Value::as_str)
+            .filter(|p| p.chars().count() <= PLAN_MAX)
+        {
+            report["plan"] = json!(plan);
+        }
+        return Some(report);
+    }
     if let Some(detail) = tool_preview(tool, tool_input) {
         report["detail"] = json!(detail);
     }
@@ -1157,6 +1171,16 @@ mod tests {
         assert_eq!(
             report("ExitPlanMode", Value::Null),
             Some(json!({"kind": "permission", "tool": "ExitPlanMode"}))
+        );
+        // A plan goes whole (measured with 2.1.358).
+        assert_eq!(
+            report(
+                "ExitPlanMode",
+                json!({"plan": "## Steps\n1. One\n", "planFilePath": "C:\\p.md"})
+            ),
+            Some(
+                json!({"kind": "permission", "tool": "ExitPlanMode", "plan": "## Steps\n1. One\n"})
+            )
         );
         // A tool other than AskUserQuestion before it runs is no question; odd input is nothing.
         let pre = json!({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "ls"}});
