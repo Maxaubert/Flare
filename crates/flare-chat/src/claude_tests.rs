@@ -793,3 +793,56 @@ fn a_question_for_one_yes_offers_no_more_and_says_why_it_came() {
     }
     assert_eq!(c.reply("q1", &Reply::AllowForChat), None);
 }
+
+#[test]
+fn work_that_goes_on_after_a_turn_is_said_and_so_is_its_end() {
+    let system = |sub: &str, more: Value| {
+        let mut m = json!({"type": "system", "subtype": sub});
+        for (k, v) in more.as_object().into_iter().flatten() {
+            m[k] = v.clone();
+        }
+        m
+    };
+    let behind = |c: &mut Claude, m: Value| -> Vec<bool> {
+        let all = c.line(&m.to_string()).into_iter();
+        all.filter_map(|e| match e {
+            Event::Behind(b) => Some(b),
+            _ => None,
+        })
+        .collect()
+    };
+    let list = |tasks: Value| system("background_tasks_changed", json!({"tasks": tasks}));
+    let no: [bool; 0] = [];
+    let mut c = Claude::default();
+    assert_eq!(behind(&mut c, list(json!([{"task_id": "a"}]))), [true]);
+    assert_eq!(behind(&mut c, done("Runs")), no);
+    assert_eq!(behind(&mut c, list(json!([{"task_id": "b"}]))), no);
+    assert_eq!(behind(&mut c, list(json!([]))), [false]);
+    // One that sleeps until a command of its own ends stands in another list.
+    let sleeps = system(
+        "background_tasks_changed",
+        json!({"tasks": [], "waiting": ["x"]}),
+    );
+    assert_eq!(behind(&mut c, sleeps), [true]);
+    assert_eq!(behind(&mut c, list(json!([]))), [false]);
+    // With no list, each task's own words count.
+    let one = json!({"task_id": "a"});
+    assert_eq!(behind(&mut c, system("task_started", one.clone())), [true]);
+    assert_eq!(behind(&mut c, system("task_notification", one)), [false]);
+    // A wake-up, also one that an agent of its own planned. Nobody says when there is none left.
+    for (tool, agent) in [
+        ("ScheduleWakeup", false),
+        ("CronCreate", true),
+        ("Monitor", false),
+    ] {
+        let mut c = Claude::default();
+        let mut m = json!({"type": "assistant", "message": {"id": "m", "content":
+            [{"type": "tool_use", "id": "t", "name": tool, "input": {}}]}});
+        if agent {
+            m["parent_tool_use_id"] = json!("p");
+        }
+        assert_eq!(behind(&mut c, m), [true], "{tool}");
+        assert_eq!(behind(&mut c, list(json!([]))), no, "{tool}");
+        assert_eq!(behind(&mut c, done("")), no, "{tool}");
+    }
+}

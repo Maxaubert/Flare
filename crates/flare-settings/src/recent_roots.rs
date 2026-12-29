@@ -97,7 +97,7 @@ pub fn recent_labels(paths: &[String]) -> Vec<Label> {
 
 /// A stored JSON array of strings. Anything else (an object, junk) reads as empty; non-string and
 /// empty entries are dropped.
-fn read_list(s: &PrefStore, key: &str) -> Vec<String> {
+pub(crate) fn read_list(s: &PrefStore, key: &str) -> Vec<String> {
     let Some(raw) = s.get(key) else {
         return Vec::new();
     };
@@ -113,7 +113,7 @@ fn read_list(s: &PrefStore, key: &str) -> Vec<String> {
     }
 }
 
-fn write_list(s: &PrefStore, key: &str, list: &[String]) {
+pub(crate) fn write_list(s: &PrefStore, key: &str, list: &[String]) {
     if let Ok(text) = serde_json::to_string(list) {
         s.set(key, &text);
     }

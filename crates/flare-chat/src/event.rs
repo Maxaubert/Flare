@@ -45,6 +45,9 @@ pub enum Event {
     AskGone(String),
     /// What it used, as far as the tool said it.
     Usage(Usage),
+    /// Work that goes on after a turn: a command or an agent in the background, a wake-up it planned. True as long as there
+    /// may be some, also when nobody can tell. The process must not be ended for being quiet then.
+    Behind(bool),
     /// A turn ended.
     TurnEnd(End),
     /// The chat with this process is over. `error`: its last words, when it did not end well. Only [`Event::Gone`] comes

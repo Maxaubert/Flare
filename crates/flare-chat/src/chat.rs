@@ -431,8 +431,21 @@ impl Chat {
                 self.stopped.clear();
                 self.no_asks();
             }
-            // For who holds the session (`crate::writer`).
-            Event::Gone => {}
+            // For who holds the session (`crate::writer`), and for who ends a quiet process.
+            Event::Gone | Event::Behind(_) => {}
+        }
+    }
+
+    /// [`Event::Closed`] of a process whose session goes on in another one: the messages `keep` were said for that one, so
+    /// they go on waiting and nobody gets them back.
+    pub fn closed_before(&mut self, keep: &[String], error: Option<String>) {
+        let sent = std::mem::take(&mut self.sent);
+        let (kept, sent) = sent.into_iter().partition(|s| keep.contains(s));
+        self.sent = sent;
+        self.apply(Event::Closed { error });
+        self.sent = kept;
+        if !self.sent.is_empty() {
+            self.begin();
         }
     }
 
@@ -604,6 +617,28 @@ mod tests {
         assert_eq!((unsent(&c), c.state()), (vec!["b"], State::Idle));
         let back: Vec<String> = c.take_unsent().into_iter().map(|u| u.text).collect();
         assert_eq!(back, ["Two"]);
+    }
+
+    #[test]
+    fn a_message_for_the_next_process_waits_over_the_end_of_the_one_before() {
+        let mut c = Chat::default();
+        c.sent("a", "One");
+        play(
+            &mut c,
+            &[Event::Took("a".into()), Event::TurnEnd(End::Done)],
+        );
+        // The quiet process is on its way out when the person writes.
+        let had = c.items.len();
+        c.sent("b", "Two");
+        c.closed_before(&["b".to_string()], Some(String::new()));
+        assert_eq!((c.items.len(), c.state()), (had + 1, State::Working));
+        assert!(c.waits("b") && unsent(&c).is_empty());
+        assert_eq!(c.take_unsent(), []);
+        // One that was for the process that ended does come back.
+        c.sent("d", "Three");
+        c.closed_before(&["b".to_string()], None);
+        assert_eq!(unsent(&c), ["d"]);
+        assert!(c.waits("b") && !c.waits("d"));
     }
 
     #[test]

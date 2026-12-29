@@ -296,6 +296,17 @@ impl TabHost {
         self.tab_env.borrow().get(id).cloned().unwrap_or_default()
     }
 
+    /// The environment of the shell in tab `id` in its parts, with the plugin's and the tab's accounts, for an agent that
+    /// runs beside it. None: its shell does not run yet.
+    #[cfg(any(test, feature = "chat"))]
+    pub fn agent_env(
+        &self,
+        id: &str,
+    ) -> Option<(flare_term::session::AgentEnv, Option<PluginEnv>)> {
+        let env = self.mgr.agent_env(id)?;
+        Some((env, self.plugin_env_with(self.tab_env_of(id))))
+    }
+
     /// The account variables a new shell gets now.
     pub fn account_env(&self) -> Vec<(String, String)> {
         self.account_env.borrow().clone()

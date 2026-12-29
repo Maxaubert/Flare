@@ -34,6 +34,8 @@ const LAST_WORDS: Duration = Duration::from_millis(500);
 const LAST_STEPS: Duration = Duration::from_secs(5);
 /// How long the end of a process that was told to end is waited for before the chat says so.
 const END_MAX: Duration = Duration::from_secs(30);
+/// How often somebody who asks a few things is asked if they still want the answer.
+const ENOUGH: Duration = Duration::from_millis(100);
 /// How long a tool may take to stop its turn. Then its process is ended.
 const STOP_MAX: Duration = Duration::from_secs(10);
 const DEAF: &str = "It did not stop in time, so it was ended. Your next message starts it again.";
@@ -349,7 +351,7 @@ pub fn forget_codex(place: &Place, of: &Path, max: Duration) -> Result<usize, St
     let mut talk = crate::codex::Forget::new(&of.to_string_lossy());
     let first = talk.hello();
     let args = crate::codex::ARGS.map(String::from);
-    small_talk(place, &args, first, max, |l| {
+    small_talk(place, &args, first, max, &|| false, |l| {
         talk.line(l).map_err(|end| end.map(|()| talk.deleted))
     })
 }
@@ -357,12 +359,17 @@ pub fn forget_codex(place: &Place, of: &Path, max: Duration) -> Result<usize, St
 /// The commands and skills that Claude Code has in the folder of `place`, before a word is said to it. As [`forget_codex`]
 /// waits. It keeps no session, but `-p` runs the folder's own hooks and MCP servers and asks nobody: only for a folder
 /// that the person trusts, and with an [`environment`] that has no tab in it, or its start hooks speak for that tab.
-pub fn claude_commands(place: &Place, max: Duration) -> Result<Vec<Offer>, String> {
+/// `enough` is asked again and again: once it says yes, the process is ended.
+pub fn claude_commands(
+    place: &Place,
+    max: Duration,
+    enough: &dyn Fn() -> bool,
+) -> Result<Vec<Offer>, String> {
     let mut talk = crate::claude::ClaudeTalk::default();
     talk.hello();
     let first = talk.lines().concat();
     let args = crate::claude::ASK_ARGS.map(String::from);
-    small_talk(place, &args, first, max, |l| {
+    small_talk(place, &args, first, max, enough, |l| {
         for e in talk.line(l) {
             match e {
                 Event::Commands(all) => return Err(Ok(all)),
@@ -380,7 +387,7 @@ pub fn claude_commands(place: &Place, max: Duration) -> Result<Vec<Offer>, Strin
 pub fn codex_skills(place: &Place, max: Duration) -> Result<Vec<Offer>, String> {
     let talk = crate::codex::Skills::new(&place.folder.to_string_lossy());
     let args = crate::codex::ARGS.map(String::from);
-    small_talk(place, &args, talk.hello(), max, |l| talk.line(l))
+    small_talk(place, &args, talk.hello(), max, &|| false, |l| talk.line(l))
 }
 
 /// A process of its own for a few questions: `line` gives what to send next, or how it ended. BLOCKING: `max` at most, and
@@ -390,6 +397,7 @@ fn small_talk<T>(
     args: &[String],
     first: String,
     max: Duration,
+    enough: &dyn Fn() -> bool,
     line: impl FnMut(&str) -> Result<Vec<String>, Result<T, String>>,
 ) -> Result<T, String> {
     let (mut child, tree) = command(&place.program, args, place)
@@ -397,7 +405,7 @@ fn small_talk<T>(
         .and_then(|mut c| Tree::start(c.stderr(Stdio::null())))
         .map_err(|e| e.to_string())?;
     let tree = Arc::new(tree);
-    let r = ask(&mut child, first, max, line);
+    let r = ask(&mut child, first, max, enough, line);
     tree.kill();
     let gone = Gone::follow(child, &tree, || {}).map_err(|e| e.to_string())?;
     gone.within(END_MAX);
@@ -408,6 +416,7 @@ fn ask<T>(
     child: &mut Child,
     first: String,
     max: Duration,
+    enough: &dyn Fn() -> bool,
     mut line: impl FnMut(&str) -> Result<Vec<String>, Result<T, String>>,
 ) -> Result<T, String> {
     let (Some(mut to), Some(from)) = (child.stdin.take(), child.stdout.take()) else {
@@ -426,12 +435,21 @@ fn ask<T>(
             writeln!(to, "{l}").map_err(|e| e.to_string())?;
         }
         to.flush().map_err(|e| e.to_string())?;
-        let left = max.saturating_sub(t0.elapsed());
-        // sync-ok: the caller's own thread, `max` at most
-        let l = rx.recv_timeout(left).map_err(|e| match e {
-            RecvTimeoutError::Timeout => "it did not answer in time",
-            RecvTimeoutError::Disconnected => "it ended with no answer",
-        })?;
+        let l = loop {
+            if enough() {
+                return Err("nobody waits for it".into());
+            }
+            let left = max.saturating_sub(t0.elapsed());
+            // sync-ok: the caller's own thread, `max` at most
+            match rx.recv_timeout(left.min(ENOUGH)) {
+                Ok(l) => break l,
+                Err(RecvTimeoutError::Disconnected) => return Err("it ended with no answer".into()),
+                Err(RecvTimeoutError::Timeout) if left <= ENOUGH => {
+                    return Err("it did not answer in time".into());
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+        };
         out = match line(&l) {
             Ok(out) => out,
             Err(end) => return end,
@@ -662,12 +680,20 @@ mod tests {
             "two" => Err(Ok(2)),
             _ => Ok(Vec::new()),
         };
-        assert_eq!(small_talk(&place, &args, "one".into(), max, hear), Ok(2));
+        let ask = |max, enough: &dyn Fn() -> bool| {
+            let none = |_: &str| Ok::<_, Result<(), String>>(Vec::new());
+            small_talk(&place, &args, "one".into(), max, enough, none)
+        };
+        let two = small_talk(&place, &args, "one".into(), max, &|| false, hear);
+        assert_eq!(two, Ok(2));
         // Never answered: it ends all the same.
-        let none = |_: &str| Ok::<_, Result<(), String>>(Vec::new());
-        let max = Duration::from_millis(300);
-        let got = small_talk(&place, &args, "one".into(), max, none);
+        let got = ask(Duration::from_millis(300), &|| false);
         assert_eq!(got, Err("it did not answer in time".into()));
+        // Nobody wants the answer any more (its tab closed): it is not waited for.
+        let from = Instant::now();
+        let got = ask(max, &|| from.elapsed() > ENOUGH);
+        assert_eq!(got, Err("nobody waits for it".into()));
+        assert!(from.elapsed() < max / 2);
     }
 
     #[test]

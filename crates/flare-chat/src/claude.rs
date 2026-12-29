@@ -189,6 +189,47 @@ pub struct Claude {
     used: Tokens,
     context: Option<u64>,
     windows: HashMap<String, u64>,
+    /// What goes on behind the turns.
+    behind: Behind,
+}
+
+/// Work of Claude's that outlives a turn (2.1.358).
+#[derive(Default)]
+struct Behind {
+    /// Tasks that began and did not end. `background_tasks_changed` has them all and wins over the single words.
+    tasks: HashSet<String>,
+    listed: bool,
+    /// It planned to wake up, or watches something. Its end is not said for certain, so it counts for as long as the process
+    /// lives.
+    waits: bool,
+    said: bool,
+}
+
+impl Behind {
+    fn hear(&mut self, m: &Value, sub: &str) {
+        let task = || text(&m["task_id"]);
+        match sub {
+            "task_started" => drop(self.tasks.insert(task())),
+            "task_notification" => drop(self.tasks.remove(&task())),
+            "background_tasks_changed" => {
+                self.tasks.clear();
+                // Also the agents that sleep until a task of their own ends stand in a list of this message.
+                let mut lists = m.as_object().into_iter().flat_map(|o| o.values());
+                self.listed = lists.any(|v| v.as_array().is_some_and(|a| !a.is_empty()));
+            }
+            _ => {}
+        }
+    }
+
+    fn step(&mut self, tool: &str) {
+        self.waits |= matches!(tool, "ScheduleWakeup" | "CronCreate" | "Monitor");
+    }
+
+    /// Said when it is another word than the last one.
+    fn news(&mut self) -> Option<Event> {
+        let now = self.listed || self.waits || !self.tasks.is_empty();
+        (std::mem::replace(&mut self.said, now) != now).then_some(Event::Behind(now))
+    }
 }
 
 /// A question that waits for the person.
@@ -330,12 +371,24 @@ impl Claude {
             return Vec::new();
         };
         let (kind, sub) = (text(&m["type"]), text(&m["subtype"]));
+        if kind == "system" {
+            self.behind.hear(&m, &sub);
+        }
+        // Also what an agent of its own planned wakes the session.
+        let steps = m["message"]["content"].as_array().into_iter().flatten();
+        if kind == "assistant" {
+            steps
+                .filter(|b| b["type"] == "tool_use")
+                .for_each(|b| self.behind.step(b["name"].as_str().unwrap_or_default()));
+        }
+        let behind = self.behind.news();
         // What an agent of its own says is that step's business, not the answer. Its questions come as control requests.
         let agent = m["parent_tool_use_id"].is_string();
         if agent && matches!(kind.as_str(), "assistant" | "user" | "stream_event") {
-            return Vec::new();
+            return behind.into_iter().collect();
         }
         let mut out = self.names(&m, &kind, &sub);
+        out.extend(behind);
         self.turn |= matches!(kind.as_str(), "assistant" | "stream_event");
         out.extend(match kind.as_str() {
             "system" if sub == "init" => self.init(&m),
