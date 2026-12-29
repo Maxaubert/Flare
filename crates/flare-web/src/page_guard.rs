@@ -47,10 +47,12 @@ try{guard(window);}catch(e){}
 ///
 /// A new window is guarded as it is returned, for the reason above. The page is not trusted: what this calls later was
 /// taken before the page could replace it. What it sets stays writable, since [`GUARD_SCRIPT`] wraps it for print; a
-/// page that writes there only loses its own way in. Left open: a page can take the browser's own `document.open` from a
-/// frame in a new window that Flare has not got yet, empty its page with it, which drops the listeners, and then copy
-/// with that frame's `execCommand` after a click. Nothing outside the page stops that (measured on WebView2 159: no
-/// permission, no policy header, and a page that is held back until the window is Flare's still gets that frame).
+/// page that writes there only loses its own way in.
+///
+/// Left open: a page can take the browser's own `execCommand` from a frame in a new window that Flare has not got yet. It
+/// then writes its document anew, which drops the listeners, and a script in what it writes runs before they are back:
+/// after a click that copies. Nothing outside the page stops it (measured on WebView2 159: the denial and a policy header
+/// do not count for this command, and a page that is held back until the window is Flare's still gets that frame).
 pub const REMOTE_SCRIPT: &str = r#"(function(){
 var call=Reflect.apply,def=Object.defineProperty,str=String,low=str.prototype.toLowerCase;
 var P=Promise,no=P.reject,E=DOMException,S=new WeakSet(),has=S.has,add=S.add,none=Object.create(null);

@@ -364,6 +364,8 @@ fn a_page_of_the_computer_is_found_again_after_a_visit_to_a_public_site() {
             if note.kind() == NoteKind::Engine && (note.word(), note.site()) == ("reuse", "remote"))
     };
     assert!(p.told().iter().any(reused), "its browser was kept");
+    p.say("t", CLIPBOARD);
+    says(&mut p, "t", "denied");
     p.end();
 }
 
@@ -459,102 +461,124 @@ const REALMS: &str = "{ const frame = d => { const f = d.createElement('iframe')
        copy: last.Document.prototype.execCommand, over: last.HTMLVideoElement.prototype.requestPictureInPicture }; \
      window.natives = Object.values(taken).filter(f => String(f).includes('native code')).length; }";
 
-/// No page of the computer opens a window over the others: not a page in one, not a video, not the share window. The
-/// browser itself has them turned off, so it does not matter whose function is called, or that the video is in a closed
-/// shadow root, where no listener of the window hears of it.
+/// A page of the computer in the tab `a` and the same page in the person's own browser in `mine`, which is the
+/// counterpart: both have their [`REALMS`].
+fn both(p: &mut Panels, w: &Walls, page: &str) {
+    let r = remote(Computer::new("a", "key"), w);
+    p.host.open_remote("a", &r, page, AT, true);
+    p.host.open("mine", page, AT, true);
+    for tab in ["a", "mine"] {
+        p.is_at(tab, page);
+        p.click(tab, REALMS);
+        assert_eq!(p.say(tab, "natives"), "4", "{tab}: the instrument");
+    }
+}
+
+/// Waits for the page's word in `said`.
+fn says(p: &mut Panels, tab: &str, what: &str) {
+    let want = format!("\"{what}\"");
+    let mut last = String::new();
+    let there = p.turn(SOON, |p| {
+        last = p.say(tab, "said");
+        last == want
+    });
+    assert!(there, "{tab}: {last}, not {want}");
+}
+
+/// No page of the computer opens a page or the share window over the others: the browser has neither, in a document of
+/// any kind.
 #[test]
-fn a_page_of_the_computer_puts_nothing_over_other_windows() {
+fn a_page_of_the_computer_opens_no_page_over_other_windows() {
     let host = Site::start("host");
     let w = walls(vec![(host.plain, host.plain)]);
     let mut p = Panels::new();
-    let page = format!("http://localhost:{}/blank", host.plain);
-    let r = remote(Computer::new("a", "key"), &w);
-    p.host.open_remote("a", &r, &page, AT, true);
-    p.host.open("mine", &page, AT, true);
+    both(
+        &mut p,
+        &w,
+        &format!("http://localhost:{}/blank", host.plain),
+    );
     for (tab, own) in [("a", false), ("mine", true)] {
-        p.is_at(tab, &page);
-        p.click(tab, REALMS);
-        for has in [
-            "'documentPictureInPicture' in r",
-            "'share' in r.navigator",
-            "r.document.pictureInPictureEnabled",
-        ] {
+        for has in ["'documentPictureInPicture' in r", "'share' in r.navigator"] {
             let n = p.say(tab, &format!("realms.filter(r => {has}).length"));
             assert_eq!(n, if own { "4" } else { "0" }, "{tab}: {has}");
         }
+        // Documents with no server.
+        p.say(
+            tab,
+            "window.told = {}; onmessage = e => { told[e.data[0]] = e.data[1]; }; \
+             const doc = n => `<script>parent.postMessage(['${n}', 'documentPictureInPicture' in window || 'share' in navigator], '*')<\\/script>`.replace('\\\\', ''); \
+             for (const [k, v] of [['srcdoc', doc('srcdoc')], ['src', URL.createObjectURL(new Blob([doc('blob')], { type: 'text/html' }))], \
+               ['src', 'data:text/html,' + encodeURIComponent(doc('data'))]]) { const f = document.createElement('iframe'); f[k] = v; document.body.append(f); } 1",
+        );
+        assert!(
+            p.turn(SOON, |p| p.say(tab, "Object.keys(told).length") == "3"),
+            "{tab}: {}",
+            p.say(tab, "JSON.stringify(told)")
+        );
+        // The browser gives a `data:` page neither, anywhere.
+        let has = p.say(tab, "[told.srcdoc, told.blob, told.data].join()");
+        let want = if own {
+            "true,true,"
+        } else {
+            "false,false,false"
+        };
+        assert!(has.contains(want), "{tab}: {has}");
+    }
+    p.end();
+}
+
+/// No video of the computer's page goes over the other windows, whoever's function is called, also not one in a closed
+/// shadow root, where no listener of the window hears of it.
+#[test]
+fn a_page_of_the_computer_puts_no_video_over_other_windows() {
+    let host = Site::start("host");
+    let w = walls(vec![(host.plain, host.plain)]);
+    let mut p = Panels::new();
+    both(
+        &mut p,
+        &w,
+        &format!("http://localhost:{}/blank", host.plain),
+    );
+    for (tab, own) in [("a", false), ("mine", true)] {
         p.say(
             tab,
             "window.said = ''; const c = document.createElement('canvas'), g = c.getContext('2d'); setInterval(() => g.fillRect(0, 0, 9 * Math.random(), 9), 30); \
              const v = document.createElement('video'), at = document.createElement('div'); v.muted = true; v.srcObject = c.captureStream(); \
              document.body.append(at); at.attachShadow({ mode: 'closed' }).append(v); window.v = v; v.play().then(() => { said = 'plays'; }); 1",
         );
-        assert!(p.turn(SOON, |p| p.say(tab, "said") == "\"plays\""), "{tab}");
+        says(&mut p, tab, "plays");
         p.click(
             tab,
             "taken.over.call(v).then(() => { said = 'over'; }, e => { said = e.name; })",
         );
-        let answer = if own {
-            "\"over\""
-        } else {
-            "\"NotSupportedError\""
-        };
-        assert!(
-            p.turn(SOON, |p| p.say(tab, "said") == answer),
-            "{tab}: {}",
-            p.say(tab, "said")
+        says(&mut p, tab, if own { "over" } else { "NotSupportedError" });
+        let n = p.say(
+            tab,
+            "realms.filter(r => r.document.pictureInPictureEnabled).length",
         );
+        assert_eq!(n, if own { "4" } else { "0" }, "{tab}");
     }
     p.end();
 }
 
-/// A page of the computer writes nothing to the clipboard, also with a function that it took from a frame in a new window
-/// before the browser had given Flare that window. (Nothing is copied here: the page's own listener stops what gets by.)
+/// The browser denies every page of the computer the clipboard's functions, also one that a page took from a frame in a
+/// new window before the browser had given Flare that window, and the denial stays when a pop-up or another page closes.
 #[test]
-fn a_page_of_the_computer_copies_nothing_with_a_function_of_a_new_window() {
+fn the_clipboards_functions_are_denied_to_every_page_of_the_computer() {
     let host = Site::start("host");
     let w = walls(vec![(host.plain, host.plain)]);
     let mut p = Panels::new();
     let page = format!("http://localhost:{}/blank", host.plain);
     let r = remote(Computer::new("a", "key"), &w);
-    for tab in ["a", "second"] {
-        p.host.open_remote(tab, &r, &page, AT, true);
-    }
-    p.host.open("mine", &page, AT, true);
+    p.host.open_remote("second", &r, &page, AT, true);
     p.is_at("second", &page);
+    both(&mut p, &w, &page);
+    p.say("mine", CLIPBOARD);
+    p.turn(SOON, |p| p.say("mine", "said") != "\"\"");
+    assert_ne!(p.say("mine", "said"), "\"denied\"");
     let focus = r#"{"enabled":true}"#;
-    for (tab, own) in [("a", false), ("mine", true)] {
-        p.is_at(tab, &page);
-        p.host
-            .cdp(tab, 0, "Emulation.setFocusEmulationEnabled", focus);
-        p.click(tab, REALMS);
-        assert_eq!(p.say(tab, "natives"), "4", "{tab}: the instrument");
-        let state = "window.said = ''; navigator.permissions.query({ name: 'clipboard-write' }).then(s => { said = s.state; }); 1";
-        p.say(tab, state);
-        assert!(p.turn(SOON, |p| p.say(tab, "said") != "\"\""));
-        assert_eq!(p.say(tab, "said") == "\"denied\"", !own, "{tab}");
-
-        let listen = "window.saw = 0; addEventListener('copy', e => { saw++; e.preventDefault(); }); \
-             const t = document.createElement('p'); t.append('text'); document.body.append(t); getSelection().selectAllChildren(document.body);";
-        let copy = "taken.copy.call(document, 'copy')";
-        p.click(tab, &format!("{{ {listen} {copy}; }}"));
-        assert_eq!(p.say(tab, "saw"), if own { "1" } else { "0" }, "{tab}");
-        // A page that is written anew has lost its listeners.
-        p.click(
-            tab,
-            &format!("{{ document.open(); document.write('<body>'); document.close(); {listen} {copy}; }}"),
-        );
-        assert_eq!(p.say(tab, "saw"), if own { "1" } else { "0" }, "{tab}");
-        // The person's own Ctrl+C is no script's.
-        p.say(tab, "saw = 0");
-        let key = r#"{"type":"rawKeyDown","modifiers":2,"key":"c","code":"KeyC","windowsVirtualKeyCode":67,"commands":["copy"]}"#;
-        p.host.cdp(tab, 0, "Input.dispatchKeyEvent", key);
-        assert!(p.turn(SOON, |p| p.say(tab, "saw") == "1"), "{tab}: by hand");
-    }
-    // The window is Flare's by now, and so are the functions of the frame that was in it.
-    let own = "String(realms[3].Document.prototype.execCommand).includes('native code')";
-    assert!(p.turn(SOON, |p| p.say("a", own) == "false"));
-
-    // The denial is the browser's, for every page of it, and stays when a pop-up or another page of it closes.
+    p.host
+        .cdp("a", 0, "Emulation.setFocusEmulationEnabled", focus);
     let write = "window.said = ''; taken.writeText.call(navigator.clipboard, 'x') \
          .then(() => { said += 'copied'; }, e => { said += e.message; }); \
          taken.write.call(navigator.clipboard, [new ClipboardItem({ 'text/plain': new Blob(['x'], { type: 'text/plain' }) })]) \
@@ -579,7 +603,51 @@ fn a_page_of_the_computer_copies_nothing_with_a_function_of_a_new_window() {
             !said.contains("copied") && said.contains("denied"),
             "{step}: {said}"
         );
+        p.say("a", CLIPBOARD);
+        says(&mut p, "a", "denied");
     }
+    p.end();
+}
+
+/// What the browser says of the clipboard, in `said`.
+const CLIPBOARD: &str = "window.said = ''; navigator.permissions.query({ name: 'clipboard-write' }).then(s => { said = s.state; }); 1";
+
+/// A script of the computer's page copies nothing with `execCommand` either, also not with that of a new window's frame.
+/// (Nothing is copied here: the page's own listener stops what gets by.) The person's own Ctrl+C works.
+#[test]
+fn a_script_of_the_computers_page_copies_nothing_with_a_command() {
+    let host = Site::start("host");
+    let w = walls(vec![(host.plain, host.plain)]);
+    let mut p = Panels::new();
+    both(
+        &mut p,
+        &w,
+        &format!("http://localhost:{}/blank", host.plain),
+    );
+    for (tab, own) in [("a", false), ("mine", true)] {
+        // A page with no focus copies nothing anywhere.
+        let focus = r#"{"enabled":true}"#;
+        p.host
+            .cdp(tab, 0, "Emulation.setFocusEmulationEnabled", focus);
+        let listen = "window.saw = 0; addEventListener('copy', e => { saw++; e.preventDefault(); }); \
+             const t = document.createElement('p'); t.append('text'); document.body.append(t); getSelection().selectAllChildren(document.body);";
+        let copy = "taken.copy.call(document, 'copy')";
+        p.click(tab, &format!("{{ {listen} {copy}; }}"));
+        assert_eq!(p.say(tab, "saw"), if own { "1" } else { "0" }, "{tab}");
+        // A page that is written anew has lost its listeners.
+        p.click(
+            tab,
+            &format!("{{ document.open(); document.write('<body>'); document.close(); {listen} {copy}; }}"),
+        );
+        assert_eq!(p.say(tab, "saw"), if own { "1" } else { "0" }, "{tab}");
+        p.say(tab, "saw = 0");
+        let key = r#"{"type":"rawKeyDown","modifiers":2,"key":"c","code":"KeyC","windowsVirtualKeyCode":67,"commands":["copy"]}"#;
+        p.host.cdp(tab, 0, "Input.dispatchKeyEvent", key);
+        assert!(p.turn(SOON, |p| p.say(tab, "saw") == "1"), "{tab}: by hand");
+    }
+    // The window is Flare's by now, and so are the functions of the frame that was in it.
+    let own = "String(realms[3].Document.prototype.execCommand).includes('native code')";
+    assert!(p.turn(SOON, |p| p.say("a", own) == "false"));
     p.end();
 }
 
