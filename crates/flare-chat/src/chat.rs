@@ -1,6 +1,6 @@
 //! The chat as the page draws it, built from a tool's [`Event`]s. Pure.
 
-use crate::event::{Ask, Command, End, Event, Mode, Usage};
+use crate::event::{Ask, AskKind, Command, End, Event, Mode, Refusal, Reply, Usage};
 use crate::input::Input;
 use crate::step::{Diff, Kind};
 
@@ -32,6 +32,8 @@ pub enum Item {
         text: String,
         /// The names of the files that went with it.
         with: Vec<String>,
+        /// The tool never took it: a stop or its end came first.
+        unsent: bool,
     },
     Answer {
         parts: Vec<Part>,
@@ -41,8 +43,23 @@ pub enum Item {
         /// time stands at the turn's last one.
         took: Option<u64>,
     },
+    /// Questions the tool asked, each with the person's answer (empty: skipped). For a secret one only the word
+    /// [`ANSWERED`]: the answer itself is never in here. What the tool says next is an answer of its own.
+    Asked(Vec<(String, String)>),
     /// The app's own line between them ("Codex goes on from here").
     Note(String),
+}
+
+/// What stands in the chat for the answer to a secret question.
+pub const ANSWERED: &str = "Answered";
+
+/// A message that the tool never took, for the person to have back ([`Chat::take_unsent`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unsent {
+    pub id: String,
+    pub text: String,
+    /// The names of its files. The app knows the files by the message's id.
+    pub with: Vec<String>,
 }
 
 /// What the list in the sidebar shows of a chat.
@@ -62,16 +79,54 @@ pub struct Chat {
     pub model: String,
     pub mode: Option<Mode>,
     pub usage: Usage,
+    /// The model that the person picked and the tool has not said yes to, and the last one it did.
+    wanted: Option<String>,
+    picked: Option<String>,
     /// The messages the tool has not taken yet, and whether a turn for one it took runs.
     sent: Vec<String>,
     /// Those it had not taken when it was stopped: it drops them (seen with 2.1.358), but may still take one.
     stopped: Vec<String>,
+    /// Those of them, and of an ended process, that the person did not get back yet.
+    back: Vec<String>,
     running: bool,
     /// The app's clock in ms ([`Chat::tick`]), and when the work that runs began.
     now: Option<u64>,
     began: Option<u64>,
     /// When each open question came.
     came: Vec<(String, Option<u64>)>,
+}
+
+/// What the person reads when something was refused.
+fn refusal(r: &Refusal) -> String {
+    // A line of ours, whatever the tool says about it.
+    let short = |why: &str| {
+        let one: Vec<&str> = why.split_whitespace().collect();
+        let why = crate::claude::cut(&one.join(" "), 300);
+        if why.is_empty() {
+            String::new()
+        } else {
+            format!(": {why}")
+        }
+    };
+    match r {
+        Refusal::Form(of) => {
+            let who = if of.is_empty() { "A tool" } else { of };
+            format!("{who} sent a form. The chat cannot show forms, so it got no answer.")
+        }
+        Refusal::Model { id, why } => {
+            format!(
+                "The model {id} was refused, so the one before stays{}",
+                short(why)
+            )
+        }
+        Refusal::Mode { mode, why } => {
+            let mode = crate::page::mode_name(mode);
+            format!(
+                "The mode {mode} was refused, so the one before stays{}",
+                short(why)
+            )
+        }
+    }
 }
 
 /// The text of an answer, without its steps.
@@ -131,14 +186,94 @@ impl Chat {
             id: id.to_string(),
             text: text.to_string(),
             with,
+            unsent: false,
         });
+    }
+
+    /// The person picked this model (`Run::model`). It shows at once, and goes away again when the tool refuses it.
+    pub fn pick_model(&mut self, id: &str) {
+        self.wanted = Some(id.to_string());
+    }
+
+    /// The id of the pick that is on, or about to be. `None`: the one that the tool was started with.
+    pub fn model_pick(&self) -> Option<&str> {
+        self.wanted.as_deref().or(self.picked.as_deref())
+    }
+
+    /// The messages that the tool never took and that the person did not get back yet, each once. Their text belongs in
+    /// the field again: call it after each [`Event::TurnEnd`] and [`Event::Closed`].
+    pub fn take_unsent(&mut self) -> Vec<Unsent> {
+        let back = std::mem::take(&mut self.back);
+        let all = self.items.iter().filter_map(|i| match i {
+            Item::Mine { id, text, with, .. } if back.contains(id) => Some(Unsent {
+                id: id.clone(),
+                text: text.clone(),
+                with: with.clone(),
+            }),
+            _ => None,
+        });
+        all.collect()
+    }
+
+    /// Marks the messages `ids` as not taken, or as taken after all.
+    fn mark(&mut self, ids: &[String], not: bool) {
+        for i in &mut self.items {
+            if let Item::Mine { id, unsent, .. } = i
+                && ids.contains(id)
+            {
+                *unsent = not;
+            }
+        }
+        self.back.retain(|b| !ids.contains(b));
+        if not {
+            self.back.extend_from_slice(ids);
+        }
     }
 
     pub fn note(&mut self, text: &str) {
         self.items.push(Item::Note(text.to_string()));
     }
 
-    /// The person answered the question `id`.
+    /// The person's reply to the question `id` went to the tool (`Run::reply` said yes). Questions stay in the chat with
+    /// their answers.
+    pub fn replied(&mut self, id: &str, how: &Reply) {
+        let ask = self.asks.iter().find(|a| a.id == id);
+        if let Some(AskKind::Questions(all)) = ask.map(|a| &a.kind) {
+            let said = |n: usize, secret: bool| match how {
+                Reply::Answers(a) => match a.get(n) {
+                    Some(a) if secret && !a.is_empty() => ANSWERED.to_string(),
+                    a => a.cloned().unwrap_or_default(),
+                },
+                _ => String::new(),
+            };
+            let all = all.iter().enumerate();
+            let all = all.map(|(n, q)| (q.text.clone(), said(n, q.secret)));
+            let asked = Item::Asked(all.collect());
+            self.between(asked);
+        }
+        self.answered(id);
+    }
+
+    /// Puts `i` under what was said so far and above the messages that wait. What comes next is an answer of its own, under
+    /// it.
+    fn between(&mut self, i: Item) {
+        let at = match self.writing() {
+            Some(at) => {
+                self.close(End::Done, None);
+                at + 1
+            }
+            None => self.waits_at().unwrap_or(self.items.len()),
+        };
+        self.items.insert(at, i);
+    }
+
+    /// The first message that waits.
+    fn waits_at(&self) -> Option<usize> {
+        let waits = |i: &Item| matches!(i, Item::Mine { id, .. } if self.sent.contains(id));
+        self.items.iter().position(waits)
+    }
+
+    /// The question `id` is closed. For an answer to it: [`Chat::replied`].
     pub fn answered(&mut self, id: &str) {
         self.asks.retain(|a| a.id != id);
         self.came.retain(|(c, _)| c != id);
@@ -159,6 +294,16 @@ impl Chat {
             Event::Ready { session, model } => (self.session, self.model) = (session, model),
             Event::Session(id) => self.session = id,
             Event::Mode(m) => self.mode = Some(m),
+            Event::Model(id) => {
+                self.wanted.take_if(|w| *w == id);
+                self.picked = Some(id);
+            }
+            Event::Refused(r) => {
+                if let Refusal::Model { id, .. } = &r {
+                    self.wanted.take_if(|w| w == id);
+                }
+                self.between(Item::Note(refusal(&r)));
+            }
             Event::Usage(u) => {
                 self.usage = Usage {
                     turn: u.turn.or(self.usage.turn),
@@ -175,6 +320,7 @@ impl Chat {
                 if self.sent.len() + self.stopped.len() == before {
                     return;
                 }
+                self.mark(std::slice::from_ref(&id), false);
                 self.running = true;
                 self.begin();
                 // Taken into the turn that runs: what comes now answers this message, and stands under it.
@@ -182,6 +328,14 @@ impl Chat {
                 let at = self.items.iter().position(mine);
                 if at > self.writing() && self.writing().is_some() {
                     self.close(End::Done, None);
+                }
+            }
+            Event::NotTaken(id) => {
+                let before = self.sent.len();
+                self.sent.retain(|s| *s != id);
+                if self.sent.len() < before {
+                    self.mark(std::slice::from_ref(&id), true);
+                    self.stopped.push(id);
                 }
             }
             Event::Text(t) => {
@@ -221,7 +375,7 @@ impl Chat {
             Event::StepDone { id, ok } => {
                 let answers = self.items.iter_mut().rev().filter_map(|i| match i {
                     Item::Answer { parts, .. } => Some(parts),
-                    Item::Mine { .. } | Item::Note(_) => None,
+                    Item::Mine { .. } | Item::Asked(_) | Item::Note(_) => None,
                 });
                 let steps = answers.flatten().filter_map(|p| match p {
                     Part::Steps(s) => Some(s),
@@ -237,10 +391,9 @@ impl Chat {
             }
             Event::AskGone(id) => self.answered(&id),
             Event::TurnEnd(end) => {
+                // The end of a stop stands above what was said after it.
+                self.running |= end == End::Stopped;
                 // A turn of its own (after a resume, say) that said nothing is not the answer to a message.
-                if end == End::Stopped {
-                    self.stopped.append(&mut self.sent);
-                }
                 if self.running || end != End::Done || self.open() {
                     self.close(end, self.since());
                     self.began = None;
@@ -273,10 +426,13 @@ impl Chat {
                     self.close(how, self.since());
                 }
                 self.began = None;
-                self.sent.clear();
+                let sent = std::mem::take(&mut self.sent);
+                self.mark(&sent, true);
                 self.stopped.clear();
                 self.no_asks();
             }
+            // For who holds the session (`crate::writer`).
+            Event::Gone => {}
         }
     }
 
@@ -287,7 +443,7 @@ impl Chat {
 
     /// An answer is being written.
     fn open(&self) -> bool {
-        matches!(self.items.last(), Some(Item::Answer { end: None, .. }))
+        self.writing().is_some()
     }
 
     /// The answer that is being written, above messages that wait.
@@ -300,10 +456,9 @@ impl Chat {
         self.begin();
         // A message the tool has not taken yet stands under the answer: that answer goes on, or begins, above it.
         let at = self.writing().unwrap_or_else(|| {
-            let waits = |i: &Item| matches!(i, Item::Mine { id, .. } if self.sent.contains(id));
-            let at = self.items.iter().position(waits);
             // With no turn for a message, it is about all that wait (a start that failed).
-            let at = at.filter(|_| self.running).unwrap_or(self.items.len());
+            let at = self.waits_at().filter(|_| self.running);
+            let at = at.unwrap_or(self.items.len());
             self.items.insert(
                 at,
                 Item::Answer {
@@ -316,7 +471,7 @@ impl Chat {
         });
         match &mut self.items[at] {
             Item::Answer { parts, .. } => parts,
-            Item::Mine { .. } | Item::Note(_) => unreachable!("`at` is an answer"),
+            Item::Mine { .. } | Item::Asked(_) | Item::Note(_) => unreachable!("`at` is an answer"),
         }
     }
 
@@ -366,6 +521,196 @@ mod tests {
             input: Input::default(),
             diffs: Vec::new(),
         }
+    }
+
+    fn not(id: &str) -> Event {
+        Event::NotTaken(id.into())
+    }
+
+    fn unsent(c: &Chat) -> Vec<&str> {
+        let all = c.items.iter().filter_map(|i| match i {
+            Item::Mine {
+                id, unsent: true, ..
+            } => Some(id.as_str()),
+            _ => None,
+        });
+        all.collect()
+    }
+
+    fn questions(all: &[(&str, bool)]) -> Event {
+        let one = |(text, secret): &(&str, bool)| crate::event::Question {
+            text: text.to_string(),
+            secret: *secret,
+            ..crate::event::Question::default()
+        };
+        Event::Ask(Ask {
+            id: "q".into(),
+            kind: AskKind::Questions(all.iter().map(one).collect()),
+        })
+    }
+
+    #[test]
+    fn what_was_not_taken_at_a_stop_is_marked_and_comes_back_once() {
+        let mut c = Chat::default();
+        c.sent("a", "One");
+        play(&mut c, &[Event::Took("a".into()), Event::Text("x".into())]);
+        c.sent_with("b", "Two", vec!["p.png".into()]);
+        // Said after the stop: it is the next turn's, and is not given back.
+        c.sent("d", "Three");
+        play(&mut c, &[not("b"), Event::TurnEnd(End::Stopped)]);
+        assert_eq!((unsent(&c), c.state()), (vec!["b"], State::Working));
+        assert!(c.waits("d") && !c.waits("b"));
+        let back = Unsent {
+            id: "b".into(),
+            text: "Two".into(),
+            with: vec!["p.png".into()],
+        };
+        assert_eq!(c.take_unsent(), [back]);
+        assert_eq!(c.take_unsent(), []);
+        assert_eq!(c.items[1], answer("x", Some(End::Stopped)));
+        play(
+            &mut c,
+            &[Event::Took("d".into()), Event::TurnEnd(End::Done)],
+        );
+        assert_eq!((unsent(&c), c.state()), (vec!["b"], State::Idle));
+        // Taken after all.
+        play(&mut c, &[Event::Took("b".into())]);
+        assert_eq!((unsent(&c), c.state()), (vec![], State::Working));
+
+        // Taken before anybody asked for the text: there is nothing to give back.
+        let mut c = Chat::default();
+        c.sent("a", "Hi");
+        play(&mut c, &[not("a"), Event::Took("a".into())]);
+        assert_eq!(c.take_unsent(), []);
+    }
+
+    #[test]
+    fn the_end_of_a_stop_stands_above_what_was_said_after_it() {
+        let mut c = Chat::default();
+        c.sent("a", "One");
+        c.sent("b", "Two");
+        play(&mut c, &[not("a"), Event::TurnEnd(End::Stopped)]);
+        assert_eq!(c.items[1], answer("", Some(End::Stopped)));
+        assert!(matches!(&c.items[2], Item::Mine { id, .. } if id == "b"));
+    }
+
+    #[test]
+    fn what_an_ended_process_did_not_take_comes_back_too() {
+        let mut c = Chat::default();
+        c.sent("a", "One");
+        play(&mut c, &[Event::Took("a".into())]);
+        c.sent("b", "Two");
+        play(&mut c, &[Event::Closed { error: None }, Event::Gone]);
+        assert_eq!((unsent(&c), c.state()), (vec!["b"], State::Idle));
+        let back: Vec<String> = c.take_unsent().into_iter().map(|u| u.text).collect();
+        assert_eq!(back, ["Two"]);
+    }
+
+    #[test]
+    fn what_follows_a_question_is_an_answer_of_its_own() {
+        let mut c = Chat::default();
+        c.tick(1000);
+        c.sent("a", "Help");
+        let (took, first) = (Event::Took("a".into()), Event::Text("First.".into()));
+        play(&mut c, &[took, first, questions(&[("Which?", false)])]);
+        c.sent("b", "And this");
+        c.replied("q", &Reply::Answers(vec!["The red".into()]));
+        assert_eq!((c.state(), c.asks.len()), (State::Working, 0));
+        play(&mut c, &[Event::Text("Then.".into())]);
+        assert_eq!(c.items[1], answer("First.", Some(End::Done)));
+        let asked = vec![("Which?".to_string(), "The red".to_string())];
+        assert_eq!(c.items[2], Item::Asked(asked));
+        assert_eq!(c.items[3], answer("Then.", None));
+        assert!(matches!(&c.items[4], Item::Mine { id, .. } if id == "b"));
+        // The turn's time stands at its last answer.
+        c.tick(3000);
+        play(&mut c, &[Event::TurnEnd(End::Done)]);
+        let Item::Answer { took, .. } = &c.items[3] else {
+            panic!("no answer");
+        };
+        assert_eq!(*took, Some(2000));
+        // A question with nothing said before it, skipped.
+        let mut c = Chat::default();
+        c.sent("a", "Help");
+        play(
+            &mut c,
+            &[Event::Took("a".into()), questions(&[("Which?", false)])],
+        );
+        c.replied("q", &Reply::Deny);
+        let asked = vec![("Which?".to_string(), String::new())];
+        assert_eq!(c.items[1..], [Item::Asked(asked)]);
+    }
+
+    #[test]
+    fn the_answer_to_a_secret_question_is_nowhere_in_the_chat() {
+        let mut c = Chat::default();
+        c.sent("a", "Sign in");
+        let all = questions(&[("Password?", true), ("Name?", false), ("Pin?", true)]);
+        play(&mut c, &[Event::Took("a".into()), all]);
+        let answers = ["hunter2", "Ann", ""].map(String::from).to_vec();
+        c.replied("q", &Reply::Answers(answers));
+        let asked = [("Password?", ANSWERED), ("Name?", "Ann"), ("Pin?", "")];
+        let asked = asked.map(|(q, a)| (q.to_string(), a.to_string())).to_vec();
+        assert_eq!(c.items[1], Item::Asked(asked));
+        assert!(!format!("{c:?}").contains("hunter2"));
+        let copy = crate::handoff::copy(&c.items).expect("a copy");
+        assert!(copy.contains("Ann") && !copy.contains("hunter2"), "{copy}");
+    }
+
+    #[test]
+    fn a_refused_model_goes_back_to_the_last_one_that_was_taken() {
+        let mut c = Chat::default();
+        assert_eq!(c.model_pick(), None);
+        c.pick_model("a");
+        assert_eq!(c.model_pick(), Some("a"), "it shows at once");
+        let no = |id: &str| {
+            Event::Refused(Refusal::Model {
+                id: id.into(),
+                why: "Not\nyours".into(),
+            })
+        };
+        play(&mut c, &[no("a")]);
+        assert_eq!(c.model_pick(), None);
+        let Some(Item::Note(n)) = c.items.last() else {
+            panic!("nobody was told");
+        };
+        assert!(n.contains("model a") && n.ends_with(": Not yours"), "{n}");
+        c.pick_model("b");
+        play(&mut c, &[Event::Model("b".into())]);
+        c.pick_model("d");
+        c.pick_model("e");
+        // The no to one is not a no to the next.
+        play(&mut c, &[no("d")]);
+        assert_eq!(c.model_pick(), Some("e"));
+        play(&mut c, &[no("e")]);
+        assert_eq!(c.model_pick(), Some("b"));
+    }
+
+    #[test]
+    fn a_refusal_in_the_middle_of_an_answer_stands_where_it_came() {
+        let mut c = Chat::default();
+        c.sent("a", "Hi");
+        play(&mut c, &[Event::Took("a".into()), Event::Text("x".into())]);
+        c.sent("b", "Two");
+        c.apply(Event::Mode(Mode::Ask));
+        play(
+            &mut c,
+            &[
+                Event::Refused(Refusal::Form("maps".into())),
+                Event::Text("y".into()),
+                Event::Refused(Refusal::Mode {
+                    mode: Mode::Bypass,
+                    why: String::new(),
+                }),
+                Event::TurnEnd(End::Done),
+            ],
+        );
+        assert_eq!(c.items[1], answer("x", Some(End::Done)));
+        assert!(matches!(&c.items[2], Item::Note(n) if n.starts_with("maps sent a form.")));
+        assert_eq!(c.items[3], answer("y", Some(End::Done)));
+        assert!(matches!(&c.items[4], Item::Note(n) if n.contains("Full access was refused")));
+        assert_eq!(c.mode, Some(Mode::Ask), "what is on stays on");
+        assert!(matches!(&c.items[c.items.len() - 1], Item::Mine { id, .. } if id == "b"));
     }
 
     #[test]
@@ -473,7 +818,7 @@ mod tests {
     fn a_stop_before_the_message_was_taken_ends_it() {
         let mut c = Chat::default();
         c.sent("a", "Hi");
-        play(&mut c, &[Event::TurnEnd(End::Stopped)]);
+        play(&mut c, &[not("a"), Event::TurnEnd(End::Stopped)]);
         assert_eq!((c.state(), c.items.len()), (State::Idle, 2));
         c.sent("b", "Again");
         assert_eq!(c.state(), State::Working);

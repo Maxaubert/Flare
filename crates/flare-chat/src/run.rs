@@ -1,14 +1,15 @@
 //! The tool's process. Five small threads of its own read, write, keep its last error words and wait for its end: the
 //! caller never waits for it.
 //!
-//! [`Event::Closed`] comes last, and only once the process and all that it started are gone: from then on another program
-//! may write to the session ([`crate::writer`]).
+//! [`Event::Gone`] comes last, and only once the process and all that it started are gone: from then on another program
+//! may write to the session ([`crate::writer`]). [`Event::Closed`] comes before it. It waits for that end too, but not for
+//! ever.
 
 use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, channel, sync_channel};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -16,7 +17,7 @@ use std::time::{Duration, Instant};
 use flare_shells::env::{CtlEnv, Env, PluginEnv, pty_env};
 
 use crate::attach::Attachments;
-use crate::event::{Event, Mode, Reply};
+use crate::event::{Command as Offer, Event, Mode, Reply};
 use crate::tree::Tree;
 
 /// Longest line taken from a tool (a picture in a step's result is one line). A longer one ends the process.
@@ -31,6 +32,12 @@ const LAST_WORDS: Duration = Duration::from_millis(500);
 
 /// How long a process that says no more may take to end by itself (it may still write its session's file).
 const LAST_STEPS: Duration = Duration::from_secs(5);
+/// How long the end of a process that was told to end is waited for before the chat says so.
+const END_MAX: Duration = Duration::from_secs(30);
+/// How long a tool may take to stop its turn. Then its process is ended.
+const STOP_MAX: Duration = Duration::from_secs(10);
+const DEAF: &str = "It did not stop in time, so it was ended. Your next message starts it again.";
+const STAYS: &str = "It could not be ended yet. This session cannot go on before that. Restart the PC if it stays so.";
 /// Variables of a Codex that this app was started from.
 const CODEX_MARKS: [&str; 4] = [
     "CODEX_THREAD_ID",
@@ -54,8 +61,9 @@ pub trait Talk: Send {
         false
     }
     fn model(&mut self, model: &str);
-    /// Stops the turn that runs; the process stays.
-    fn stop(&mut self);
+    /// Stops the turn that runs; the process stays. False when there is nothing to stop: no [`Event::TurnEnd`] is to
+    /// come then.
+    fn stop(&mut self) -> bool;
     /// False when the question waits no more, or when this is no answer to it.
     fn reply(&mut self, id: &str, reply: &Reply) -> bool;
     /// One line from the tool. After an [`Event::Closed`] nothing more is read from it.
@@ -66,6 +74,10 @@ pub trait Talk: Send {
 
 /// Lines for the writer's thread; `None` once the process is told to end (its input closes with the last sender).
 type Lines = Arc<Mutex<Option<Sender<String>>>>;
+
+/// When a tool that was told to stop has to have done it. Changed only while the talk is locked: a turn that ends just then
+/// is never taken for the next one.
+type StopBy = Arc<Mutex<Option<Instant>>>;
 
 fn held<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -120,6 +132,30 @@ impl Gone {
         self.1.notify_all();
     }
 
+    /// Says it on a thread of its own once the process and all that it started are gone. When there is no such thread, the
+    /// process is ended.
+    fn follow(
+        child: Child,
+        tree: &Arc<Tree>,
+        then: impl FnOnce() + Send + 'static,
+    ) -> io::Result<Arc<Gone>> {
+        let gone = Arc::new(Gone::default());
+        let (its, says) = (tree.clone(), gone.clone());
+        let thread = thread::Builder::new().name("agent-end".into());
+        let started = thread.spawn(move || {
+            its.wait(child); // sync-ok: this thread is there to wait
+            says.say();
+            then();
+        });
+        match started {
+            Ok(_) => Ok(gone),
+            Err(e) => {
+                tree.kill();
+                Err(e)
+            }
+        }
+    }
+
     /// Waits for it, `max` at most. BLOCKING: for the run's own threads, and for [`Run::end`].
     fn within(&self, max: Duration) -> bool {
         // sync-ok: the documented blocking wait, for a time
@@ -134,6 +170,8 @@ pub struct Run {
     lines: Lines,
     tree: Arc<Tree>,
     gone: Arc<Gone>,
+    stop_by: StopBy,
+    look: SyncSender<Piece>,
     pid: u32,
 }
 
@@ -161,26 +199,19 @@ impl Run {
         let words = Arc::new(Mutex::new(VecDeque::new()));
         let kept = words.clone();
         let (said, all_said) = channel::<()>();
-        let gone = Arc::new(Gone::default());
         let (piece, pieces) = sync_channel::<Piece>(AHEAD);
-        let ended = piece.clone();
+        let (ended, look) = (piece.clone(), piece.clone());
         let named = |n: &str| thread::Builder::new().name(format!("agent-{n}"));
-        let (its, says) = (tree.clone(), gone.clone());
+        let stop_by = StopBy::default();
         // First: whatever fails after it, the process is waited for.
-        let threads = named("end")
+        let gone = Gone::follow(child, &tree, move || drop(ended.send(Piece::Gone)))?;
+        let threads = named("in")
             .spawn(move || {
-                its.wait(child); // sync-ok: this thread is there to wait
-                says.say();
-                let _ = ended.send(Piece::Gone);
-            })
-            .and_then(|_| {
-                named("in").spawn(move || {
-                    for l in rx {
-                        if writeln!(to, "{l}").and_then(|()| to.flush()).is_err() {
-                            return;
-                        }
+                for l in rx {
+                    if writeln!(to, "{l}").and_then(|()| to.flush()).is_err() {
+                        return;
                     }
-                })
+                }
             })
             .and_then(|_| {
                 named("err").spawn(move || {
@@ -191,18 +222,18 @@ impl Run {
             .and_then(|_| named("read").spawn(move || read(from, &piece)))
             .and_then(|_| {
                 let (talk, lines) = (talk.clone(), lines.clone());
-                let (tree, gone) = (tree.clone(), gone.clone());
+                let (tree, gone, stop_by) = (tree.clone(), gone.clone(), stop_by.clone());
                 let mut on = on;
                 named("out").spawn(move || {
-                    let end = hear(pieces, &talk, &lines, &mut on);
+                    let end = hear(pieces, &talk, &lines, &stop_by, &mut on);
                     // Nothing more is said to it, and its input closes.
                     *held(&lines) = None;
                     if end != Ended::Quiet || !gone.within(LAST_STEPS) {
                         tree.kill();
                     }
-                    while !gone.within(LAST_STEPS) {}
-                    let error = match end {
+                    say_end(&gone, END_MAX, &mut on, || match end {
                         Ended::Said(e) => e,
+                        Ended::Deaf => Some(DEAF.to_string()),
                         Ended::TooMuch => {
                             Some("The tool sent more than the chat can take.".to_string())
                         }
@@ -212,9 +243,6 @@ impl Run {
                             let words = held(&words);
                             Some(words.iter().cloned().collect::<Vec<_>>().join("\n"))
                         }
-                    };
-                    on(Event::Closed {
-                        error: error.filter(|e| !e.is_empty()),
                     });
                 })
             });
@@ -227,6 +255,8 @@ impl Run {
             lines,
             tree,
             gone,
+            stop_by,
+            look,
             pid,
         };
         run.tell(|c| c.hello());
@@ -253,8 +283,24 @@ impl Run {
         talk.mode(mode) && send(&mut **talk, &self.lines)
     }
 
+    /// Stops the turn that runs; the process stays. One that has not stopped after ten seconds is ended, and
+    /// [`Event::Closed`] says so. False when there is nothing to stop.
     pub fn stop(&mut self) -> bool {
-        self.tell(|c| c.stop())
+        self.stop_within(STOP_MAX)
+    }
+
+    /// The same with another limit.
+    pub fn stop_within(&mut self, max: Duration) -> bool {
+        let mut talk = held(&self.talk);
+        let stops = talk.stop();
+        send(&mut **talk, &self.lines);
+        if stops {
+            // A second stop does not give it more time.
+            held(&self.stop_by).get_or_insert(Instant::now() + max);
+            // The thread that listens has to know. When there is no room, it is awake.
+            let _ = self.look.try_send(Piece::Look);
+        }
+        stops
     }
 
     /// False when the question is gone, or when this is no answer to it.
@@ -274,10 +320,12 @@ impl Run {
         self.tree.kill();
     }
 
-    /// Ends it now and waits until it is gone, with the files it held and all that it started. Not for a window's thread.
-    pub fn end(self) {
+    /// Ends it now and waits until it is gone, with the files it held and all that it started, but half a minute at most.
+    /// False: it is still there, and only [`Event::Gone`] says when it is not. Not for a window's thread.
+    #[must_use]
+    pub fn end(self) -> bool {
         self.tree.kill();
-        while !self.gone.within(LAST_STEPS) {}
+        self.gone.within(END_MAX)
     }
 
     pub fn pid(&self) -> u32 {
@@ -296,18 +344,70 @@ impl Run {
 /// for a window's thread. Only for a folder that belongs to one chat, as Flare Browser gives each one. A chat in a folder
 /// of the person's must never use it: their own sessions there would go too.
 pub fn forget_codex(place: &Place, of: &Path, max: Duration) -> Result<usize, String> {
+    let mut talk = crate::codex::Forget::new(&of.to_string_lossy());
+    let first = talk.hello();
     let args = crate::codex::ARGS.map(String::from);
-    let (mut child, tree) = command(&place.program, &args, place)
+    small_talk(place, &args, first, max, |l| {
+        talk.line(l).map_err(|end| end.map(|()| talk.deleted))
+    })
+}
+
+/// The commands and skills that Claude Code has in the folder of `place`, before a word is said to it. As [`forget_codex`]
+/// waits. It keeps no session, but `-p` runs the folder's own hooks and MCP servers and asks nobody: only for a folder
+/// that the person trusts, and with an [`environment`] that has no tab in it, or its start hooks speak for that tab.
+pub fn claude_commands(place: &Place, max: Duration) -> Result<Vec<Offer>, String> {
+    let mut talk = crate::claude::ClaudeTalk::default();
+    talk.hello();
+    let first = talk.lines().concat();
+    let args = crate::claude::ASK_ARGS.map(String::from);
+    small_talk(place, &args, first, max, |l| {
+        for e in talk.line(l) {
+            match e {
+                Event::Commands(all) => return Err(Ok(all)),
+                Event::Other { kind, .. } if kind == "control_response/error" => {
+                    return Err(Err("it did not say its commands".into()));
+                }
+                _ => {}
+            }
+        }
+        Ok(talk.lines())
+    })
+}
+
+/// The skills that Codex has in the folder of `place`, the same way.
+pub fn codex_skills(place: &Place, max: Duration) -> Result<Vec<Offer>, String> {
+    let talk = crate::codex::Skills::new(&place.folder.to_string_lossy());
+    let args = crate::codex::ARGS.map(String::from);
+    small_talk(place, &args, talk.hello(), max, |l| talk.line(l))
+}
+
+/// A process of its own for a few questions: `line` gives what to send next, or how it ended. BLOCKING: `max` at most, and
+/// then for the end of that process.
+fn small_talk<T>(
+    place: &Place,
+    args: &[String],
+    first: String,
+    max: Duration,
+    line: impl FnMut(&str) -> Result<Vec<String>, Result<T, String>>,
+) -> Result<T, String> {
+    let (mut child, tree) = command(&place.program, args, place)
         // Nobody reads its error words here: with a pipe it would stand still once that is full.
         .and_then(|mut c| Tree::start(c.stderr(Stdio::null())))
         .map_err(|e| e.to_string())?;
-    let r = forget(&mut child, &of.to_string_lossy(), max);
+    let tree = Arc::new(tree);
+    let r = ask(&mut child, first, max, line);
     tree.kill();
-    tree.wait(child); // sync-ok: the caller's own thread, and it was killed
+    let gone = Gone::follow(child, &tree, || {}).map_err(|e| e.to_string())?;
+    gone.within(END_MAX);
     r
 }
 
-fn forget(child: &mut Child, folder: &str, max: Duration) -> Result<usize, String> {
+fn ask<T>(
+    child: &mut Child,
+    first: String,
+    max: Duration,
+    mut line: impl FnMut(&str) -> Result<Vec<String>, Result<T, String>>,
+) -> Result<T, String> {
     let (Some(mut to), Some(from)) = (child.stdin.take(), child.stdout.take()) else {
         return Err("no pipes".into());
     };
@@ -317,8 +417,7 @@ fn forget(child: &mut Child, folder: &str, max: Duration) -> Result<usize, Strin
         let lines = BufReader::new(from).lines();
         let _ = lines.map_while(Result::ok).try_for_each(|l| tx.send(l));
     });
-    let mut talk = crate::codex::Forget::new(folder);
-    let mut out = vec![talk.hello()];
+    let mut out = vec![first];
     let t0 = Instant::now();
     loop {
         for l in out {
@@ -326,10 +425,14 @@ fn forget(child: &mut Child, folder: &str, max: Duration) -> Result<usize, Strin
         }
         to.flush().map_err(|e| e.to_string())?;
         let left = max.saturating_sub(t0.elapsed());
-        let line = rx.recv_timeout(left).map_err(|e| e.to_string())?; // sync-ok: the caller's own thread, `max` at most
-        out = match talk.line(&line) {
+        // sync-ok: the caller's own thread, `max` at most
+        let l = rx.recv_timeout(left).map_err(|e| match e {
+            RecvTimeoutError::Timeout => "it did not answer in time",
+            RecvTimeoutError::Disconnected => "it ended with no answer",
+        })?;
+        out = match line(&l) {
             Ok(out) => out,
-            Err(end) => return end.map(|()| talk.deleted),
+            Err(end) => return end,
         };
     }
 }
@@ -365,6 +468,28 @@ enum Ended {
     /// It said that it cannot go on, and why.
     Said(Option<String>),
     TooMuch,
+    /// It was told to stop, and did not in time.
+    Deaf,
+}
+
+/// Says that the talk is over, once the process is gone or after `max`, and then that it is gone. BLOCKING: for the run's
+/// own thread.
+fn say_end(
+    gone: &Gone,
+    max: Duration,
+    on: &mut impl FnMut(Event),
+    error: impl FnOnce() -> Option<String>,
+) {
+    let is_gone = gone.within(max);
+    let error = error().filter(|e| !e.is_empty());
+    let stays = (!is_gone).then(|| STAYS.to_string());
+    let all: Vec<String> = error.into_iter().chain(stays).collect();
+    on(Event::Closed {
+        error: (!all.is_empty()).then(|| all.join("\n")),
+    });
+    // Nobody waits for this: the person knows, and the session stays taken until then.
+    while !gone.within(LAST_STEPS) {}
+    on(Event::Gone);
 }
 
 /// What the reader's thread hands on.
@@ -376,6 +501,8 @@ enum Piece {
     Quiet,
     /// The process and all that it started are gone (from the thread that waits for that).
     Gone,
+    /// The tool was told to stop: there is a time to look at.
+    Look,
 }
 
 /// Reads its lines until there are no more, or nobody wants them.
@@ -401,14 +528,29 @@ fn hear(
     from: Receiver<Piece>,
     talk: &Mutex<Box<dyn Talk>>,
     lines: &Lines,
+    stop_by: &StopBy,
     on: &mut impl FnMut(Event),
 ) -> Ended {
     let mut gone: Option<Instant> = None;
     loop {
-        let piece = match gone {
-            None => from.recv().ok(), // sync-ok: this thread is there to wait
+        let by = *held(stop_by);
+        let piece = match (gone, by) {
+            (None, None) => from.recv().ok(), // sync-ok: this thread is there to wait
+            (None, Some(by)) => {
+                // Looked at each time: one that does not stop may well go on talking.
+                let left = by.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return Ended::Deaf;
+                }
+                // sync-ok: as above, and for a time
+                match from.recv_timeout(left) {
+                    Ok(p) => Some(p),
+                    Err(RecvTimeoutError::Timeout) => continue,
+                    Err(RecvTimeoutError::Disconnected) => None,
+                }
+            }
             // What it said last may still be on its way.
-            Some(at) => {
+            (Some(at), _) => {
                 let left = LAST_STEPS.saturating_sub(at.elapsed()).min(LAST_WORDS);
                 from.recv_timeout(left).ok() // sync-ok: as above, and for a time
             }
@@ -419,6 +561,7 @@ fn hear(
                 gone = Some(Instant::now());
                 continue;
             }
+            Some(Piece::Look) => continue,
             Some(Piece::TooMuch) => return Ended::TooMuch,
             Some(Piece::Quiet) | None => return Ended::Quiet,
         };
@@ -427,6 +570,9 @@ fn hear(
             let mut talk = held(talk);
             let events = talk.line(line.trim());
             send(&mut **talk, lines);
+            if events.iter().any(|e| matches!(e, Event::TurnEnd(_))) {
+                *held(stop_by) = None;
+            }
             events
         };
         for e in events {
@@ -467,14 +613,115 @@ fn keep_last(err: impl Read, kept: &Mutex<VecDeque<String>>) {
 mod tests {
     use super::*;
 
+    /// Not a test on its own: macOS guards of this binary run as this test.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn guard_entry() {
+        flare_proc::guard::run_if_guard();
+    }
+
+    const CHATTY: &str = "FLARE_CHAT_CHATTY";
+
+    /// Not a test on its own: a tool that writes more error words than a pipe takes, and then answers.
+    #[test]
+    fn chatty() {
+        if std::env::var(CHATTY).is_err() {
+            return;
+        }
+        let line = "x".repeat(1000);
+        for _ in 0..1000 {
+            let _ = writeln!(io::stderr(), "{line}");
+        }
+        let mut out = io::stdout();
+        for l in io::stdin().lines().map_while(Result::ok) {
+            writeln!(out, "\n{l}")
+                .and_then(|()| out.flush())
+                .expect("a line");
+        }
+        std::process::exit(0);
+    }
+
+    #[test]
+    fn a_short_talk_is_not_held_up_by_error_words_that_nobody_reads() {
+        #[cfg(target_os = "macos")]
+        flare_proc::guard::use_test_entry("run::tests::guard_entry").expect("a guard");
+        let dir = tempfile::tempdir().expect("a folder");
+        let mut env: Vec<(String, String)> = std::env::vars().collect();
+        env.push((CHATTY.into(), "1".into()));
+        let place = Place {
+            program: std::env::current_exe().expect("this program"),
+            folder: dir.path().to_path_buf(),
+            env,
+        };
+        let args = ["run::tests::chatty", "--exact", "--nocapture"].map(String::from);
+        let max = Duration::from_secs(30);
+        let hear = |l: &str| match l {
+            "one" => Ok(vec!["two".to_string()]),
+            "two" => Err(Ok(2)),
+            _ => Ok(Vec::new()),
+        };
+        assert_eq!(small_talk(&place, &args, "one".into(), max, hear), Ok(2));
+        // Never answered: it ends all the same.
+        let none = |_: &str| Ok::<_, Result<(), String>>(Vec::new());
+        let max = Duration::from_millis(300);
+        let got = small_talk(&place, &args, "one".into(), max, none);
+        assert_eq!(got, Err("it did not answer in time".into()));
+    }
+
+    #[test]
+    fn a_process_that_cannot_be_ended_is_said_and_keeps_the_session() {
+        let gone = Arc::new(Gone::default());
+        let (tx, rx) = channel();
+        let (its, mut on) = (gone.clone(), move |e| drop(tx.send(e)));
+        let words = || Some("Session ID x is already in use".to_string());
+        let t = thread::spawn(move || say_end(&its, Duration::from_millis(20), &mut on, words));
+        let next = || rx.recv_timeout(Duration::from_secs(20)).expect("an event");
+        let Event::Closed { error: Some(e) } = next() else {
+            panic!("the chat waits for ever");
+        };
+        assert!(e.contains("could not be ended"), "{e}");
+        // Its own words are still read.
+        assert_eq!(crate::lost(&e), Some(crate::Lost::Taken));
+        let early = rx.recv_timeout(Duration::from_millis(100));
+        assert!(early.is_err(), "it may still write: {early:?}");
+        gone.say();
+        assert_eq!(next(), Event::Gone);
+        t.join().expect("it ends");
+    }
+
+    #[test]
+    fn a_tool_that_goes_on_talking_after_a_stop_is_ended_and_one_that_stopped_is_not() {
+        let (to, from) = sync_channel(AHEAD);
+        let stop_by: StopBy = Arc::new(Mutex::new(Some(Instant::now() + LAST_WORDS)));
+        let word = br#"{"type":"assistant","message":{"id":"a","content":[]}}"#;
+        let talks = thread::spawn(move || while to.send(Piece::Line(word.to_vec())).is_ok() {});
+        let talk: Box<dyn Talk> = Box::new(crate::claude::ClaudeTalk::default());
+        let talk = Mutex::new(talk);
+        let end = hear(from, &talk, &Lines::default(), &stop_by, &mut |_| {});
+        assert_eq!(end, Ended::Deaf);
+        talks.join().expect("it ends");
+
+        // The turn's end comes in time: the next silence is no reason to end it.
+        let (to, from) = sync_channel(AHEAD);
+        *held(&stop_by) = Some(Instant::now() + LAST_WORDS);
+        let over = br#"{"type":"result","subtype":"success","result":""}"#;
+        to.send(Piece::Line(over.to_vec())).expect("room");
+        let quiet = thread::spawn(move || {
+            thread::sleep(LAST_WORDS * 2);
+            to.send(Piece::Quiet).is_ok()
+        });
+        let end = hear(from, &talk, &Lines::default(), &stop_by, &mut |_| {});
+        assert_eq!(end, Ended::Quiet);
+        assert!(quiet.join().expect("it ends"));
+    }
+
     fn heard(out: &str, talk: Box<dyn Talk>) -> (Vec<Event>, Ended) {
         let mut got = Vec::new();
         let (to, from) = sync_channel(AHEAD);
         let out = out.to_string();
         thread::spawn(move || read(out.as_bytes(), &to));
-        let end = hear(from, &Mutex::new(talk), &Lines::default(), &mut |e| {
-            got.push(e)
-        });
+        let (talk, never) = (Mutex::new(talk), StopBy::default());
+        let end = hear(from, &talk, &Lines::default(), &never, &mut |e| got.push(e));
         (got, end)
     }
 
@@ -514,9 +761,8 @@ mod tests {
         let mut got = Vec::new();
         let talk: Box<dyn Talk> = Box::new(crate::claude::ClaudeTalk::default());
         // `to` lives on, as the pipe does.
-        let end = hear(from, &Mutex::new(talk), &Lines::default(), &mut |e| {
-            got.push(e);
-        });
+        let (talk, never) = (Mutex::new(talk), StopBy::default());
+        let end = hear(from, &talk, &Lines::default(), &never, &mut |e| got.push(e));
         assert_eq!(end, Ended::Quiet);
         let all = ["a", "b"].map(|m| Event::Took(m.into()));
         assert_eq!(got, all, "with what it said last");

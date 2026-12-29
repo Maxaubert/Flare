@@ -220,15 +220,188 @@ fn another_tool_with_questions_in_it_takes_a_yes() {
 fn a_stop_is_not_a_failure() {
     let mut c = Claude::default();
     let broke = json!({"type": "result", "subtype": "error_during_execution", "is_error": true, "errors": ["broke"]});
-    c.stop();
+    c.say("a", "Hi");
+    feed(&mut c, &[sent_back("a", "Hi")]);
+    assert!(c.stop().is_some());
     assert_eq!(
         feed(&mut c, std::slice::from_ref(&broke)),
         [Event::TurnEnd(End::Stopped)]
     );
+    let failed = [Event::TurnEnd(End::Failed("broke".into()))];
+    assert_eq!(feed(&mut c, std::slice::from_ref(&broke)), failed);
+    // Nothing runs and nothing waits: the next turn's failure is not hidden by that stop.
+    assert_eq!(c.stop(), None);
+    c.say("b", "Hi");
+    let got = feed(&mut c, &[sent_back("b", "Hi"), broke.clone()]);
+    assert_eq!(got[1..], failed);
+    // A turn that it began by itself can be stopped too.
+    feed(&mut c, &begins("x"));
+    assert!(c.stop().is_some());
+    assert_eq!(feed(&mut c, &[broke]), [Event::TurnEnd(End::Stopped)]);
+}
+
+#[test]
+fn a_stop_names_the_messages_that_were_not_taken_before_it() {
+    let not = |id: &str| Event::NotTaken(id.into());
+    let mut c = Claude::default();
+    for id in ["a", "b"] {
+        c.say(id, "Hi");
+    }
+    feed(&mut c, &[sent_back("a", "Hi")]);
+    c.stop();
+    c.say("after", "Go on");
+    let broke = json!({"type": "result", "subtype": "error_during_execution", "is_error": true});
+    let got = feed(&mut c, std::slice::from_ref(&broke));
+    assert_eq!(got, [not("b"), Event::TurnEnd(End::Stopped)]);
+    let got = feed(&mut c, &[sent_back("after", "Go on"), done("")]);
     assert_eq!(
-        feed(&mut c, &[broke]),
-        [Event::TurnEnd(End::Failed("broke".into()))]
+        got,
+        [Event::Took("after".into()), Event::TurnEnd(End::Done)]
     );
+    assert_eq!(c.stop(), None, "nothing is left of it");
+    // The turn was over before the stop came.
+    for id in ["a", "b"] {
+        c.say(id, "Hi");
+    }
+    feed(&mut c, &[sent_back("a", "Hi")]);
+    c.stop();
+    let ends = [End::Done, End::Stopped].map(Event::TurnEnd);
+    let got = feed(&mut c, &[done("")]);
+    assert_eq!((&got[0], &got[1..]), (&not("b"), &ends[..]));
+}
+
+/// A message that began, and the same sent back.
+fn began(id: &str) -> Value {
+    json!({"type": "command_lifecycle", "command_uuid": id, "state": "started"})
+}
+
+fn sent_back(id: &str, content: &str) -> Value {
+    json!({"type": "user", "uuid": id, "isReplay": true, "message": {"role": "user", "content": content}})
+}
+
+#[test]
+fn a_commands_answer_stands_under_it_though_another_message_waits() {
+    use crate::chat::{Item, text};
+    let mut c = Claude::default();
+    let mut chat = crate::Chat::default();
+    chat.sent("ctx", "/context");
+    chat.sent("b", "Say ok");
+    // 2.1.358 sends the command back only after its answer.
+    let lines = [
+        began("ctx"),
+        json!({"type": "assistant", "message": {"id": "x", "model": "<synthetic>", "content": [{"type": "text", "text": "44k"}]}}),
+        sent_back("ctx", "<command-name>/context</command-name>"),
+        done("44k"),
+        began("b"),
+        sent_back("b", "Say ok"),
+        json!({"type": "assistant", "message": {"id": "y", "model": "m", "content": [{"type": "text", "text": "Ok"}]}}),
+        done("Ok"),
+    ];
+    for e in feed(&mut c, &lines) {
+        chat.apply(e);
+    }
+    let one = |i: &Item| match i {
+        Item::Mine { text, .. } | Item::Note(text) => text.clone(),
+        Item::Answer { parts, .. } => text(parts),
+        Item::Asked(_) => "asked".to_string(),
+    };
+    let all: Vec<String> = chat.items.iter().map(one).collect();
+    assert_eq!(all, ["/context", "44k", "Say ok", "Ok"]);
+}
+
+#[test]
+fn a_command_that_only_prints_has_an_answer() {
+    let mut c = Claude::default();
+    let mut out = sent_back(
+        "z",
+        "<local-command-stdout>\u{1b}[2mCompacted \u{1b}[22m</local-command-stdout>",
+    );
+    out["local_command_run"] = json!({"command": "compact", "args": ""});
+    let lines = [
+        began("a"),
+        json!({"type": "user", "message": {"role": "user", "content": "A summary of the chat"}}),
+        out,
+        sent_back("a", "<command-name>/compact</command-name>"),
+        done(""),
+    ];
+    assert_eq!(
+        feed(&mut c, &lines),
+        [
+            Event::Took("a".into()),
+            Event::Text("Compacted".into()),
+            Event::TurnEnd(End::Done),
+        ]
+    );
+}
+
+#[test]
+fn steps_that_say_nothing_get_no_line() {
+    let mut c = Claude::default();
+    let uses = |tool: &str| {
+        json!({"type": "assistant", "message": {"id": "a", "content": [
+            {"type": "tool_use", "id": "t", "name": tool, "input": {}}]}})
+    };
+    for tool in [
+        "AskUserQuestion",
+        "ToolSearch",
+        "mcp__flare-browser__snapshot",
+    ] {
+        assert_eq!(feed(&mut c, &[uses(tool)]), [], "{tool}");
+    }
+    for tool in ["Read", "mcp__flare-browser__click", "mcp__other__snapshot"] {
+        assert_eq!(feed(&mut c, &[uses(tool)]).len(), 1, "{tool}");
+    }
+}
+
+#[test]
+fn a_model_or_a_mode_is_on_only_when_it_says_yes() {
+    let mut c = Claude::default();
+    let id = |line: String| {
+        let v: Value = serde_json::from_str(&line).expect("json");
+        v["request_id"].clone()
+    };
+    let yes = |id: &Value| json!({"type": "control_response", "response": {"subtype": "success", "request_id": id}});
+    let no = |id: &Value| json!({"type": "control_response", "response": {"subtype": "error", "request_id": id, "error": "Not yours"}});
+    let (one, two) = (id(c.model("opus")), id(c.model("nope")));
+    let why = || "Not yours".to_string();
+    let refused = |r| [Event::Refused(r)];
+    let model = Refusal::Model {
+        id: "nope".into(),
+        why: why(),
+    };
+    assert_eq!(feed(&mut c, &[no(&two)]), refused(model));
+    assert_eq!(feed(&mut c, &[yes(&one)]), [Event::Model("opus".into())]);
+    let one = id(c.mode(&Mode::Bypass));
+    let mode = Refusal::Mode {
+        mode: Mode::Bypass,
+        why: why(),
+    };
+    assert_eq!(feed(&mut c, &[no(&one)]), refused(mode));
+    let one = id(c.mode(&Mode::Plan));
+    let plan = Event::Mode(Mode::Plan);
+    assert_eq!(feed(&mut c, &[yes(&one)]), [plan]);
+    // Said once, whichever way it comes.
+    let status = json!({"type": "system", "subtype": "status", "permissionMode": "plan"});
+    assert!(!feed(&mut c, &[status]).contains(&Event::Mode(Mode::Plan)));
+}
+
+#[test]
+fn its_commands_come_without_those_for_a_terminal() {
+    let mut c = Claude::default();
+    let list = json!([
+        {"name": "model", "description": "Set the model", "argumentHint": ""},
+        {"name": "tidy", "description": "Tidies up (user)", "descriptionEnding": " (user)", "argumentHint": "[file]"},
+    ]);
+    let want = [Event::Commands(vec![Command {
+        name: "tidy".into(),
+        about: "Tidies up".into(),
+        args: "[file]".into(),
+    }])];
+    let hello = json!({"type": "control_response", "response": {"subtype": "success", "request_id": "app-1",
+        "response": {"commands": list}}});
+    assert_eq!(feed(&mut c, &[hello]), want);
+    let changed = json!({"type": "system", "subtype": "commands_changed", "commands": list});
+    assert_eq!(feed(&mut c, &[changed]), want);
 }
 
 #[test]
@@ -353,21 +526,29 @@ fn what_it_does_not_know_comes_out_whole_and_ends_nothing() {
 #[test]
 fn a_request_that_nobody_here_can_answer_gets_a_no() {
     let mut c = ClaudeTalk::default();
-    let l = json!({"type": "control_request", "request_id": "r", "request": {"subtype": "elicitation"}});
-    let got = c.line(&l.to_string());
-    assert!(
-        matches!(&got[..], [Event::Other { kind, .. }] if kind == "control_request/elicitation")
-    );
-    let sent: Value = serde_json::from_str(&c.lines()[0]).expect("json");
-    assert_eq!(sent["type"], "control_response");
-    assert_eq!(
-        (
-            &sent["response"]["subtype"],
-            &sent["response"]["request_id"]
-        ),
-        (&json!("error"), &json!("r"))
-    );
-    assert!(c.lines().is_empty());
+    for what in ["hook_callback", "elicitation"] {
+        let l = json!({"type": "control_request", "request_id": "r",
+            "request": {"subtype": what, "mcp_server_name": "maps"}});
+        let got = c.line(&l.to_string());
+        if what == "elicitation" {
+            // The person has to know that a form was not shown.
+            assert_eq!(got, [Event::Refused(Refusal::Form("maps".into()))]);
+        } else {
+            assert!(
+                matches!(&got[..], [Event::Other { kind, .. }] if kind == "control_request/hook_callback")
+            );
+        }
+        let sent: Value = serde_json::from_str(&c.lines()[0]).expect("json");
+        assert_eq!(sent["type"], "control_response");
+        assert_eq!(
+            (
+                &sent["response"]["subtype"],
+                &sent["response"]["request_id"]
+            ),
+            (&json!("error"), &json!("r"))
+        );
+        assert!(c.lines().is_empty());
+    }
 }
 
 #[test]

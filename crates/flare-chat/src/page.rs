@@ -14,7 +14,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
 
-use crate::chat::{Chat, Item, Part, State, Step};
+use crate::chat::{Chat, Item, Part, State, Step, Unsent};
 use crate::event::{Ask, AskKind, End, Mode, Question, Reply};
 use crate::step::Diff;
 
@@ -127,6 +127,8 @@ pub enum Req {
     },
     Copy(String),
     Older,
+    /// The person typed "/", and the page has no list yet ([`Head::offers`]).
+    Commands,
     Side(Side),
     Changes,
     /// A key that the page does not use, for the app's shortcuts.
@@ -224,6 +226,7 @@ pub fn parse(message: &str) -> Option<(String, Req)> {
         },
         "copy" => Req::Copy(some("text", MESSAGE_MAX)?),
         "older" => Req::Older,
+        "commands" => Req::Commands,
         "side" if v["to"] == "terminal" => Req::Side(match (is("stop"), is("cancel")) {
             (false, false) => Side::Terminal,
             (true, false) => Side::StopAndGo,
@@ -301,6 +304,19 @@ pub enum Switch {
     Waits,
 }
 
+/// How far the app is with the list of the "/" menu, while the chat has none ([`Chat::commands`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Offers {
+    /// Nobody asked for it.
+    #[default]
+    None,
+    /// The tool is asked now.
+    Asked,
+    /// It has said all it has. There may be none.
+    Ready,
+    Failed,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Todo {
     Todo,
@@ -319,7 +335,8 @@ pub struct Head {
     pub starting: bool,
     /// It cannot go on, and why.
     pub failed: Option<String>,
-    /// The id of the model that is on, and those to pick from.
+    /// The id of the model that the tool was started with, and those to pick from. What was picked since then is the
+    /// chat's ([`Chat::pick_model`]) and goes over it.
     pub model: String,
     pub models: Vec<Model>,
     /// The modes to pick from. The one that is on comes from the chat.
@@ -327,6 +344,7 @@ pub struct Head {
     /// The modes a yes to a plan can start.
     pub plan_modes: Vec<Mode>,
     pub switch: Switch,
+    pub offers: Offers,
     /// The agent's own to-do list.
     pub plan: Vec<(String, Todo)>,
 }
@@ -382,9 +400,15 @@ fn step(s: &Step) -> Value {
 
 fn item(i: &Item, waits: bool) -> Value {
     match i {
-        Item::Mine { id, text, with } => {
-            json!({"k": "me", "id": id, "text": text, "files": with, "waits": waits})
+        Item::Mine {
+            id,
+            text,
+            with,
+            unsent,
+        } => {
+            json!({"k": "me", "id": id, "text": text, "files": with, "waits": waits, "unsent": unsent})
         }
+        Item::Asked(all) => json!({"k": "asked", "all": all}),
         Item::Note(text) => json!({"k": "note", "text": text}),
         Item::Answer { parts, end, took } => {
             let (end, error) = match end {
@@ -428,6 +452,13 @@ fn ask(a: &Ask, head: &Head) -> Value {
             json!({"id": a.id, "kind": "plan", "plan": plan, "detail": detail, "modes": modes(&head.plan_modes)})
         }
     }
+}
+
+/// The messages that the tool never took ([`Chat::take_unsent`]), for the field of `chat`. `None`: there are none.
+pub fn unsent(chat: &str, all: &[Unsent]) -> Option<Value> {
+    let one = |u: &Unsent| json!({"id": u.id, "text": u.text, "files": u.with});
+    let list: Vec<Value> = all.iter().map(one).collect();
+    (!list.is_empty()).then(|| json!({"t": "unsent", "chat": chat, "all": list}))
 }
 
 /// Codex takes no words with a no.
@@ -701,6 +732,13 @@ fn rest(chat: &Chat, head: &Head) -> Value {
         .iter()
         .map(|c| json!({"name": c.name, "about": c.about, "args": c.args}))
         .collect();
+    let offers = match head.offers {
+        _ if !chat.commands.is_empty() => "ready",
+        Offers::None => "none",
+        Offers::Asked => "asked",
+        Offers::Ready => "ready",
+        Offers::Failed => "failed",
+    };
     let asks: Vec<Value> = chat.asks.iter().map(|a| ask(a, head)).collect();
     let context = match (chat.usage.context, chat.usage.window) {
         (Some(used), Some(max)) if max > 0 => json!({"used": used, "max": max}),
@@ -727,9 +765,9 @@ fn rest(chat: &Chat, head: &Head) -> Value {
         "agent": match head.agent { Agent::Claude => "claude", Agent::Codex => "codex" },
         "title": head.title, "folder": head.folder, "state": state,
         "error": head.failed.as_deref().unwrap_or_default(),
-        "model": head.model, "models": models,
+        "model": chat.model_pick().unwrap_or(&head.model), "models": models,
         "mode": chat.mode.as_ref().map_or("", Mode::name), "modes": modes(&head.modes),
-        "context": context, "commands": commands, "asks": asks, "plan": plan,
+        "context": context, "commands": commands, "offers": offers, "asks": asks, "plan": plan,
         "switch": match head.switch { Switch::None => "none", Switch::Ready => "ready", Switch::Waits => "waits" },
     })
 }

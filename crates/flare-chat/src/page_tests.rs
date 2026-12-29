@@ -151,6 +151,7 @@ fn every_message_of_the_contract_is_read() {
         ),
         (json!({"t": "copy", "text": "x"}), Req::Copy(s("x"))),
         (json!({"t": "older"}), Req::Older),
+        (json!({"t": "commands"}), Req::Commands),
         (
             json!({"t": "side", "to": "terminal"}),
             Req::Side(Side::Terminal),
@@ -268,7 +269,7 @@ fn only_what_changed_is_sent() {
     );
     assert_eq!(
         m[0]["set"],
-        json!([[0, {"k": "me", "id": "m", "text": "Hi", "files": [], "waits": true}]])
+        json!([[0, {"k": "me", "id": "m", "text": "Hi", "files": [], "waits": true, "unsent": false}]])
     );
     assert_eq!(s.news(&c, &head), [] as [Value; 0]);
 
@@ -424,6 +425,114 @@ fn the_head_says_what_there_is() {
         (&m["context"], &m["plan"], &m["switch"]),
         (&Value::Null, &Value::Null, &json!("none"))
     );
+}
+
+#[test]
+fn what_was_not_sent_says_so_and_goes_back_to_the_field() {
+    let (mut c, mut s, head) = (Chat::default(), Sent::default(), Head::default());
+    s.show("7");
+    c.sent_with("m", "Hi", vec!["a.png".into()]);
+    s.news(&c, &head);
+    play(
+        &mut c,
+        vec![Event::NotTaken("m".into()), Event::TurnEnd(End::Stopped)],
+    );
+    let m = s.news(&c, &head);
+    let i = &m[0]["set"][0][1];
+    assert_eq!((&i["waits"], &i["unsent"]), (&json!(false), &json!(true)));
+    let want =
+        json!({"t": "unsent", "chat": "7", "all": [{"id": "m", "text": "Hi", "files": ["a.png"]}]});
+    assert_eq!(unsent("7", &c.take_unsent()), Some(want));
+    assert_eq!(unsent("7", &c.take_unsent()), None);
+    // It keeps its mark also when it is so old that it comes with `older`.
+    for n in 0..ITEMS {
+        c.note(&n.to_string());
+    }
+    s.show("7");
+    s.news(&c, &head);
+    let m = s.older(&c).expect("the first ones");
+    assert_eq!(m["set"][0][1]["unsent"], true);
+}
+
+#[test]
+fn a_question_stays_with_its_answer_and_no_secret_reaches_the_page() {
+    let (mut c, mut s, head) = (Chat::default(), Sent::default(), Head::default());
+    s.show("7");
+    c.sent("m", "Hi");
+    let one = |text: &str, secret| Question {
+        text: text.into(),
+        secret,
+        ..Question::default()
+    };
+    let q = Ask {
+        id: "q".into(),
+        kind: AskKind::Questions(vec![one("Which?", false), one("Key?", true)]),
+    };
+    play(&mut c, vec![Event::Took("m".into()), Event::Ask(q)]);
+    s.news(&c, &head);
+    c.replied(
+        "q",
+        &Reply::Answers(vec!["Red".into(), "open sesame".into()]),
+    );
+    let m = s.news(&c, &head);
+    assert_eq!(
+        m[0]["set"],
+        json!([[1, {"k": "asked", "all": [["Which?", "Red"], ["Key?", "Answered"]]}]])
+    );
+    assert_eq!(m[0]["asks"], json!([]));
+    s.show("7");
+    let all = s.news(&c, &head);
+    assert!(!json!(all).to_string().contains("sesame"));
+}
+
+#[test]
+fn the_model_is_the_one_that_is_on() {
+    let (mut c, mut s) = (Chat::default(), Sent::default());
+    let head = Head {
+        model: "first".into(),
+        ..Head::default()
+    };
+    s.show("7");
+    let mut now = |c: &Chat| s.news(c, &head).first().map(|m| m["model"].clone());
+    assert_eq!(now(&c), Some(json!("first")));
+    c.pick_model("other");
+    assert_eq!(now(&c), Some(json!("other")));
+    let no = crate::Refusal::Model {
+        id: "other".into(),
+        why: "No".into(),
+    };
+    play(&mut c, vec![Event::Refused(no)]);
+    assert_eq!(now(&c), Some(json!("first")));
+}
+
+#[test]
+fn the_menu_says_how_far_its_list_is() {
+    let mut c = Chat::default();
+    let says = |c: &Chat, offers| {
+        let mut s = Sent::default();
+        s.show("7");
+        let head = Head {
+            offers,
+            ..Head::default()
+        };
+        s.news(c, &head)[0]["offers"].clone()
+    };
+    for (offers, want) in [
+        (Offers::None, "none"),
+        (Offers::Asked, "asked"),
+        (Offers::Ready, "ready"),
+        (Offers::Failed, "failed"),
+    ] {
+        assert_eq!(says(&c, offers), want);
+    }
+    // A tool that runs says its own list, whoever asked.
+    let one = crate::Command {
+        name: "compact".into(),
+        about: String::new(),
+        args: String::new(),
+    };
+    play(&mut c, vec![Event::Commands(vec![one])]);
+    assert_eq!(says(&c, Offers::Failed), "ready");
 }
 
 #[test]

@@ -15,10 +15,17 @@ pub enum Event {
     Session(String),
     /// How it asks for permission now.
     Mode(Mode),
+    /// The model it was told to use is the one that answers from here on.
+    Model(String),
+    /// It refused something, or asked for something that no chat can show. What was on before stays on.
+    Refused(Refusal),
     /// The slash commands and skills it offers.
     Commands(Vec<Command>),
     /// It took the person's message with this id: what comes next answers it.
     Took(String),
+    /// A stop came before it took the person's message with this id, and it dropped it. It may still take it after all
+    /// ([`Event::Took`]).
+    NotTaken(String),
     /// The next piece of the answer.
     Text(String),
     /// It began a step (reads a file, searches the web). `input`: what the tool was given, bounded.
@@ -40,13 +47,33 @@ pub enum Event {
     Usage(Usage),
     /// A turn ended.
     TurnEnd(End),
-    /// The process ended, and all that it started: it is said only once they are gone, so another program may take
-    /// the session. `error`: its last words, when it did not end well. Nothing comes after it.
+    /// The chat with this process is over. `error`: its last words, when it did not end well. Only [`Event::Gone`] comes
+    /// after it.
     Closed { error: Option<String> },
+    /// The process and all that it started are gone: from here on another program may write to the session, not before.
+    /// It comes right behind [`Event::Closed`], or later when the system could not end the process in time. It is the
+    /// last one.
+    Gone,
     /// Something this crate does not read, as it came: a newer tool, a hook's output, a task's news. `kind` is the
     /// tool's own name for it (`system/hook_response`, `turn/plan/updated`). It never ends the run. It may hold what the
     /// person or a page wrote: not for a log.
     Other { kind: String, raw: Value },
+}
+
+/// What did not go as asked ([`Event::Refused`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// A form or a page of this server ("" when it has no name): nobody here can show it, so it got no answer.
+    Form(String),
+    /// The model that was picked, and why not.
+    Model {
+        id: String,
+        why: String,
+    },
+    Mode {
+        mode: Mode,
+        why: String,
+    },
 }
 
 /// Tokens and the context window. Each number is the tool's own.

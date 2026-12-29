@@ -11,9 +11,11 @@ use flare_shells::env::TAB_TOKEN_VAR;
 use serde_json::{Map, Value, json};
 
 use crate::attach::Attachments;
-use crate::claude::{cut, detail, other, shown, text, title};
-use crate::event::{Ask, AskKind, End, Event, Question, Reply, Tokens, Usage};
+use crate::claude::{cut, detail, other, quiet, shown, text, title};
+use crate::event::{Ask, AskKind, Command, End, Event, Question, Refusal, Reply, Tokens, Usage};
 use crate::input::Input;
+use crate::offers::useful;
+use crate::page::Agent;
 use crate::run::Talk;
 use crate::step::{Kind, of_codex};
 
@@ -114,7 +116,10 @@ pub struct Codex {
     start: Start,
     /// Which talk of this app it is.
     talk: u64,
+    /// The model for the next turn, the one of the newest turn, and the last one that did its work.
     model: Option<String>,
+    on: Option<String>,
+    good: Option<String>,
     requests: u64,
     asked: HashMap<u64, Asked>,
     /// The session, once it is up, and its turn.
@@ -131,8 +136,8 @@ pub struct Codex {
     /// This turn takes no more messages: what comes waits for its end.
     full: bool,
     stopping: bool,
-    /// The stop dropped messages that the turn had not taken.
-    dropped: bool,
+    /// The messages that the stop dropped, as the turn had not taken them.
+    dropped: Vec<String>,
     waiting: HashMap<String, Waiting>,
     /// The file changes under way, each with its thread: a question about one does not say what it changes.
     changes: HashMap<String, (String, Value)>,
@@ -149,6 +154,8 @@ impl Codex {
     pub fn new(start: Start) -> Self {
         Self {
             model: start.model.clone(),
+            on: None,
+            good: start.model.clone(),
             start,
             talk: TALKS.fetch_add(1, Ordering::Relaxed),
             requests: 0,
@@ -162,7 +169,7 @@ impl Codex {
             first: None,
             full: false,
             stopping: false,
-            dropped: false,
+            dropped: Vec::new(),
             waiting: HashMap::new(),
             changes: HashMap::new(),
             streamed: HashSet::new(),
@@ -200,6 +207,7 @@ impl Codex {
             if let Some(model) = &self.model {
                 p["model"] = json!(model);
             }
+            self.on.clone_from(&self.model);
             self.turning = true;
             self.first = Some(m.id);
             self.request("turn/start", &p, Asked::Turn);
@@ -263,7 +271,8 @@ impl Codex {
                     session,
                     model: text(&r["model"]),
                 }];
-                self.dropped = false;
+                let dropped = std::mem::take(&mut self.dropped);
+                out.extend(dropped.into_iter().map(Event::NotTaken));
                 if std::mem::take(&mut self.stopping) {
                     out.push(Event::TurnEnd(End::Stopped));
                 }
@@ -281,7 +290,7 @@ impl Codex {
                     self.given.remove(at);
                     if self.stopping {
                         // The stop was for this one too.
-                        self.dropped = true;
+                        self.dropped.push(m.id);
                     } else {
                         self.again(vec![m]);
                         self.full = self.turn.is_some();
@@ -345,16 +354,18 @@ impl Codex {
         let first = self.first.take();
         // What was handed over before a stop goes with it, however the turn ended.
         let stopped = std::mem::take(&mut self.stopping);
-        let dropped = std::mem::take(&mut self.dropped) || (stopped && !left.is_empty());
+        let mut dropped = std::mem::take(&mut self.dropped);
+        if stopped {
+            dropped.extend(left.drain(..).map(|m| m.id));
+        }
         let end = if stopped && end != End::Done {
             End::Stopped
         } else {
             end
         };
         match end {
-            // It dropped them, as Claude Code does.
-            End::Stopped => {}
-            End::Done if stopped => {}
+            // It dropped them, as Claude Code does, also when nobody here told it to stop.
+            End::Stopped => dropped.extend(left.into_iter().map(|m| m.id)),
             // It ended before it read them: they begin the next turn.
             End::Done => {
                 // An answer to one of them that is still on its way says nothing new.
@@ -373,12 +384,37 @@ impl Codex {
             // It failed before it said that it took them: this is their answer.
             End::Failed(_) => out.extend(left.into_iter().map(|m| Event::Took(m.id))),
         }
-        let late = end == End::Done && dropped;
+        let late = end == End::Done && !dropped.is_empty();
+        let model = self.model_after(&end);
+        out.extend(dropped.into_iter().map(Event::NotTaken));
         out.push(Event::TurnEnd(end));
+        out.extend(model);
         // It was done before the stop came; the messages that waited were stopped.
         out.extend(late.then_some(Event::TurnEnd(End::Stopped)));
         self.flush();
         out
+    }
+
+    /// What a turn's end says of the model it ran with. A refused one is sent with each turn, so it would fail every one that
+    /// comes: the one before it is on again.
+    fn model_after(&mut self, end: &End) -> Option<Event> {
+        let id = self.on.clone().filter(|_| self.on != self.good)?;
+        match end {
+            End::Done => {
+                self.good = Some(id.clone());
+                Some(Event::Model(id))
+            }
+            // Only when it is about the model: a used-up limit is no reason to go back.
+            End::Failed(why) if why.contains(&id) => {
+                // Another one may have been picked since.
+                if self.model == self.on {
+                    self.model.clone_from(&self.good);
+                }
+                let why = shown(why);
+                Some(Event::Refused(Refusal::Model { id, why }))
+            }
+            End::Failed(_) | End::Stopped => None,
+        }
     }
 
     fn heard(&mut self, method: &str, p: &Value) -> Vec<Event> {
@@ -471,6 +507,7 @@ impl Codex {
             _ => {}
         }
         match step(i) {
+            Some(_) if quiet(&tool(i)) => Vec::new(),
             Some(title) => vec![Event::Step {
                 id: text(&i["id"]),
                 title,
@@ -542,7 +579,8 @@ impl Codex {
                 None => {
                     // A form or a page we do not show. A "no" may be kept as the person's; this is not.
                     self.reply_raw(id, &json!({"action": "cancel"}));
-                    return Vec::new();
+                    let of = shown(&text(&p["serverName"]));
+                    return vec![Event::Refused(Refusal::Form(of))];
                 }
             },
             "item/tool/requestUserInput" => {
@@ -608,16 +646,19 @@ impl Talk for Codex {
         self.model = Some(model.to_string());
     }
 
-    fn stop(&mut self) {
+    fn stop(&mut self) -> bool {
         let waits = !self.queue.is_empty();
-        self.queue.clear();
-        if self.turn.is_some() {
-            (self.stopping, self.dropped) = (true, self.dropped || waits);
+        // With no turn yet: as soon as there is something to stop.
+        let stops = self.turn.is_some()
+            || self.turning
+            || (waits && self.thread.is_none())
+            || self.stopping;
+        if stops {
+            self.stopping = true;
+            self.dropped.extend(self.queue.drain(..).map(|m| m.id));
             self.interrupt();
-        } else if self.turning || (waits && self.thread.is_none()) {
-            // As soon as there is something to stop.
-            (self.stopping, self.dropped) = (true, waits);
         }
+        stops
     }
 
     fn reply(&mut self, id: &str, reply: &Reply) -> bool {
@@ -660,6 +701,58 @@ impl Talk for Codex {
     fn lines(&mut self) -> Vec<String> {
         std::mem::take(&mut self.out)
     }
+}
+
+/// A short talk of its own for the skills that Codex has in one folder (it makes no session). Pure.
+pub struct Skills {
+    folder: String,
+}
+
+impl Skills {
+    pub fn new(folder: &str) -> Self {
+        let folder = folder.to_string();
+        Self { folder }
+    }
+
+    pub fn hello(&self) -> String {
+        let p = json!({"clientInfo": {"name": "skills", "version": env!("CARGO_PKG_VERSION")}});
+        json!({"id": 1, "method": "initialize", "params": p}).to_string()
+    }
+
+    /// One line of Codex's: the lines to send, or how it ended.
+    pub fn line(&self, line: &str) -> Result<Vec<String>, Result<Vec<Command>, String>> {
+        let m: Value = serde_json::from_str(line).unwrap_or_default();
+        if m.get("method").is_some() {
+            return Ok(Vec::new());
+        }
+        if let Some(e) = m.get("error") {
+            return Err(Err(text(&e["message"])));
+        }
+        match m["id"].as_u64() {
+            Some(1) => {
+                let p = json!({"cwds": [self.folder]});
+                let ask = json!({"id": 2, "method": "skills/list", "params": p});
+                let hello = json!({"method": "initialized"});
+                Ok(vec![hello.to_string(), ask.to_string()])
+            }
+            Some(2) => Err(Ok(useful(Agent::Codex, skills(&m["result"])))),
+            _ => Ok(Vec::new()),
+        }
+    }
+}
+
+fn skills(r: &Value) -> Vec<Command> {
+    let all = r["data"].as_array().into_iter().flatten();
+    let all = all.flat_map(|d| d["skills"].as_array().into_iter().flatten());
+    let one = |s: &Value| {
+        let short = s["interface"]["shortDescription"].as_str();
+        Command {
+            name: text(&s["name"]),
+            about: short.map_or_else(|| text(&s["description"]), String::from),
+            args: String::new(),
+        }
+    };
+    all.filter(|s| s["enabled"] != false).map(one).collect()
 }
 
 /// Deletes every session Codex has of one folder: its own small talk, with no chat in it. Pure.
@@ -1028,16 +1121,21 @@ fn kind(i: &Value) -> Kind {
     }
 }
 
+/// The name of the tool that an item calls, empty for any other item.
+fn tool(i: &Value) -> String {
+    match i["type"].as_str() {
+        Some("mcpToolCall") => format!("mcp__{}__{}", text(&i["server"]), text(&i["tool"])),
+        Some("dynamicToolCall") => text(&i["tool"]),
+        _ => String::new(),
+    }
+}
+
 /// An item that is a step, in a few words.
 fn step(i: &Value) -> Option<String> {
     Some(match i["type"].as_str()? {
         "commandExecution" => title("Bash", &json!({"command": own_command(i)})),
         "fileChange" => change(&i["changes"]),
-        "mcpToolCall" => {
-            let tool = format!("mcp__{}__{}", text(&i["server"]), text(&i["tool"]));
-            title(&tool, &i["arguments"])
-        }
-        "dynamicToolCall" => title(&text(&i["tool"]), &i["arguments"]),
+        "mcpToolCall" | "dynamicToolCall" => title(&tool(i), &i["arguments"]),
         "webSearch" => title("WebSearch", i),
         "imageView" => title("Read", &json!({"file_path": i["path"]})),
         "imageGeneration" => "Make a picture".into(),

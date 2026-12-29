@@ -11,6 +11,8 @@ const ONE_MAX: usize = 16_000;
 
 fn part(i: &Item) -> Option<String> {
     let (who, text) = match i {
+        // The person has it back, and may send it again.
+        Item::Mine { unsent: true, .. } => return None,
         Item::Mine { text, with, .. } => {
             let with = if with.is_empty() {
                 String::new()
@@ -30,6 +32,11 @@ fn part(i: &Item) -> Option<String> {
                 format!("(Steps, without their results: {})\n", did.join("; "))
             };
             ("assistant", format!("{did}{}", text(parts)))
+        }
+        // A secret answer is not in it ([`crate::chat::ANSWERED`]).
+        Item::Asked(all) => {
+            let one = |(q, a): &(String, String)| format!("(Asked: {q})\n{a}");
+            ("user", all.iter().map(one).collect::<Vec<_>>().join("\n"))
         }
         Item::Note(_) => return None,
     };
@@ -86,7 +93,21 @@ mod tests {
             id: String::new(),
             text: t.into(),
             with: Vec::new(),
+            unsent: false,
         }
+    }
+
+    #[test]
+    fn questions_go_along_with_their_answers_and_what_was_never_sent_does_not() {
+        let mut lost = mine("lost");
+        if let Item::Mine { unsent, .. } = &mut lost {
+            *unsent = true;
+        }
+        assert_eq!(copy(std::slice::from_ref(&lost)), None);
+        let asked = Item::Asked(vec![("Which?".into(), "The red".into())]);
+        let c = copy(&[mine("One?"), asked, lost]).expect("a copy");
+        assert!(c.contains(r#"{"user":"(Asked: Which?)\nThe red"}"#), "{c}");
+        assert!(!c.contains("lost"), "{c}");
     }
 
     #[test]
@@ -118,6 +139,7 @@ mod tests {
             id: String::new(),
             text: String::new(),
             with: vec!["a.png".into()],
+            unsent: false,
         }]);
         assert!(c.is_some_and(|c| c.contains("a.png")));
         // Nothing said in it ends it.
