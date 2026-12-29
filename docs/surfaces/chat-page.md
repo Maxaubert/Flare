@@ -50,17 +50,20 @@ The window has one view for every chat (`Slot::chat`, `crates/flare/src/web_ctl/
 | `focus` | | The field takes the keys |
 | `hold` | `ms` | Answer buttons wait this long before they take a click |
 | `copied` | `ok` | The answer to `copy` |
+| `unsent` | `all`: `[{id, text, files: [name]}]` | Messages that the agent never took, because a stop or its end came first. Each comes once. The page puts the texts in an **empty** field, with an empty line between two. If there is text in the field, that text stays and the messages only keep their mark in the chat. The app sends `files` too when it still has them. If another chat is in front, the app adds the texts to this chat's draft and sends no `unsent` |
 
 Head fields of `chat`: `agent` (`claude`, `codex`), `title`, `folder` (its last part), `state` (`idle`, `working`,
-`needs`, `starting`, `failed`), `since` (ms the turn has run, while it works), `error` (a line, for `failed`), `model`,
-`models` (`[{id, name, about}]`), `mode`, `modes` (`[{id, name}]`), `context` (`{used, max}` or null), `commands`
-(`[{name, about, args}]`), `asks`, `switch` (`none`, `ready`, `waits`), `older` (more items can be loaded), `plan`
+`needs`, `starting`, `failed`), `since` (ms the turn has run, while it works), `error` (a line, for `failed`), `model`
+(the pick shows at once, and the one before comes back when the agent refuses it), `models` (`[{id, name, about}]`), `mode`, `modes` (`[{id, name}]`), `context` (`{used, max}` or null), `commands`
+(`[{name, about, args}]`), `offers` (how far that list is: `none`, `asked`, `ready`, `failed`), `asks`, `switch` (`none`, `ready`, `waits`), `older` (more items can be loaded), `plan`
 (`{steps: [{text, state: "todo" | "doing" | "done"}]}` or null). **A field that is null or empty means the page shows
 no control for it.** There are no dead buttons.
 
 ### Items
 
-- `{k: "me", id, text, files: [name], waits}`: the person's message. `waits`: the agent has not taken it yet.
+- `{k: "me", id, text, files: [name], waits, unsent}`: the person's message. `waits`: the agent has not taken it yet.
+  `unsent`: it never took it. It may still do so: then `unsent` is false again, and the page takes the text out of the field
+  when it still stands there as it was.
 - `{k: "ai", parts, end, error, took}`: an answer. `parts` keeps the order in which things happened:
   - `{p: "text", text}`: Markdown.
   - `{p: "steps", steps: [{id, kind, title, input, cut, ok, diffs}]}`: steps with no text between them. `kind`: `read`,
@@ -70,7 +73,13 @@ no control for it.** There are no dead buttons.
     most (`more`: there are more). A line number is null when the tool does not say it (Claude's edits). A moved file has both names in `path`, and a file with no changed line has no `lines`.
   - `end`: null while it is written, then `done`, `stopped` or `failed` (with `error`). `took`: ms of the turn. Null for an
     answer that a message cut in two, and when it is not known: the turn's last answer has the time.
-- `{k: "note", text}`: a line of Flare's own.
+- `{k: "asked", all: [[question, answer]]}`: questions that were answered, where they were asked. An empty answer: it was
+  skipped. For a secret question the answer is the word "Answered", never the answer itself. What the agent says next is an
+  `ai` item of its own, and the time of the turn stands at the last one.
+- `{k: "note", text}`: a line of Flare's own. Also what was refused: a form that no chat can show, a model, a mode.
+
+**Not in the page yet (2026-12-29):** `asked`, `unsent` (both the mark and the message), `offers` and `commands`. `drawItem` in
+`chat.js` takes a kind that it does not know for `me` and fails on `item.files`, so `asked` comes first.
 
 ### Questions (`asks`)
 
@@ -83,7 +92,7 @@ no control for it.** There are no dead buttons.
 
 `document` makes the page, `parse` reads its messages, `Theme::message` and `Sent` make those above. One `Sent` for each
 page: `show(chat)` when it changes to a chat or was loaded anew, then `news(&chat, &head)` after each change, and `older`
-for the message of that name. `takes(&chat, id, &reply)` says if an answer may go to the tool. `Chat::tick(now)` comes
+for the message of that name. `page::unsent` makes that one from `Chat::take_unsent`. `takes(&chat, id, &reply)` says if an answer may go to the tool. `Chat::tick(now)` comes
 before each of them. `draft`, `insert`, `files`, `focus`, `hold` and `copied` are plain: the app makes them itself.
 
 The page in a browser, with a fake app: `node tools/chat-page/build.mjs <folder>`, then open `chat.html?play=done&t=dark`
@@ -107,6 +116,7 @@ there (the names are in `tools/chat-page/chats.js`). Its tests, in a headless Ed
 | `open` | `path`, `line` | A file link. The app checks the path |
 | `copy` | `text` | |
 | `older` | | The items before the first one |
+| `commands` | | The person typed "/" and `offers` is `none` or `failed`: the app reads the list |
 | `side` | `to`: `terminal` | The switch. `stop: true`: stop the turn and switch. `cancel: true`: stay |
 | `changes` | | Open the Changes panel |
 | `key` | `code`, `mods` | A key the page does not use, for the app's shortcuts |

@@ -14,11 +14,34 @@ needs. Names and shapes are the same on purpose: carry later changes over by han
 | `run` | The process: its start, its pipes, its end |
 | `handoff` | A shortened copy of a chat for a tool that was not in it (16,000 tokens) |
 | `attach` | Pictures and files of a message, with limits |
+| `offers` | The "/" menu: which commands and skills are of use here, and a message as its tool wants it |
 | `input` | What a step was given, at most 32 KiB of it |
 | `writer` | Who writes to a session now: the terminal, the chat, or nobody |
 
 `fb-agents` has no `attach`, `input` and `writer`. There, `Run::start` takes an `adopt` that puts the process in the app's
-job; here `flare_proc` holds it. Its app puts the secrets in Codex's settings itself, and its question ids have no talk in them.
+job; here `flare_proc` holds it. Its app puts the secrets in Codex's settings itself, and its question ids have no talk in them. Since 2026-12-29 it also has no `Event::NotTaken`, `Model`, `Refused` and `Gone`, and its
+`offers` are in its app.
+
+## What the app calls
+
+| When | Call |
+|---|---|
+| The person sends | `offers::said(agent, &chat.commands, text)`, then `Chat::sent_with` with the person's own words and `Run::say_with` with those of `said`. `alone`: put nothing before it |
+| The person answers | `Sent::takes`, `Run::reply`, and when that says yes `Chat::replied`. `Chat::answered` alone would lose the answer |
+| The person stops | `Run::stop`. False: nothing runs, so nothing will end |
+| The person picks a model | `Run::model` and `Chat::pick_model`. `Head::model` stays the one of the start |
+| The person picks a mode | `Run::mode`. The chat shows it once the tool says so. False: this tool has none |
+| Each event | `Chat::apply`, `Writers::heard`, and after `TurnEnd` and `Closed` also `Chat::take_unsent` |
+
+## A stop, and what was not taken
+
+- A stop drops the messages that the tool had not taken. The engine names each (`Event::NotTaken`), marks it in the chat
+  (`Item::Mine`, `unsent`) and gives it back once (`Chat::take_unsent`). A process that ends gives its own back too. A
+  message said after the stop is the next turn's and stays.
+- A tool may take one after all: `Took` comes late, and the mark goes. A copy for another tool leaves unsent messages out.
+- **A stop has 10 s.** A tool that has not ended its turn by then is ended, and `Closed` says why. The next message
+  resumes the session. That is also so while the tool still starts. A second stop gives no more time.
+- With nothing to stop, `stop` does nothing: a failure of the next turn never reads as a stop.
 
 ## A start
 
@@ -33,14 +56,18 @@ job; here `flare_proc` holds it. Its app puts the secrets in Codex's settings it
 
 ## The end, and who may write
 
-- `Event::Closed` is the last event. It is said only when the process **and all that it started** are gone.
+- `Event::Closed` ends the talk. It waits for the process **and all that it started**, but 30 s at most: then it comes with
+  an error that says so.
+- **`Event::Gone` is the last event and the only one that frees the session.** It comes right behind `Closed`, or later for a
+  process that the system could not end. Never start the next process for a session before it.
+- `Run::end` waits 30 s too, and says false when the process is still there.
 - `Run::finish` closes its input: it ends the turn and then itself. A background task can hold it for long. Give it a time,
   then call `Run::kill`. A process that closes its output and stays is ended after 5 s.
 - One program can get out: on Windows with `CREATE_BREAKAWAY_FROM_JOB`, on macOS as a daemon that left the session at once.
-  `Closed` does not wait for it, also when it holds the tool's output open.
+  `Gone` does not wait for it, also when it holds the tool's output open.
 - Two processes on one Claude session lose messages with no word about it. `Writers` has one writer per session:
   1. The chat calls `take` and gets `Wait`, because the terminal has the session. The app ends the terminal's process.
-  2. When that process is gone, `gone` gives the chat's ticket back. Only now the chat starts. The way back is the same.
+  2. When that process is gone, `gone` (for the chat's own process `heard`, with each of its events) gives the chat's ticket back. Only now the chat starts. The way back is the same.
 - `Event::Session` can name another session later (`/clear`). Call `Writers::moved` then.
 - `Writers` does not know a tool that runs outside this Flare. Codex refuses a second process by itself, Claude does not.
 
@@ -54,6 +81,10 @@ job; here `flare_proc` holds it. Its app puts the secrets in Codex's settings it
   `interrupt` are requests of ours. A `set_model` leaves the person's saved default alone, a typed `/model` does not.
 - `suppress_always_allow_rule`: no yes for the chat is offered. `decision_reason` and `blocked_path` are shown.
 - An agent can work on after the turn. Its open question gets a no at the turn's end, as its card goes then.
+- **Its own slash commands** (`/context`, `/compact`) answer before their message comes back, and some only in a replayed
+  message with `local_command_run`. `command_lifecycle` says which message began, and `<synthetic>` marks such an answer, so
+  it stands under its command also when another message waits.
+- `set_model` and `set_permission_mode` get a yes (`Event::Model`, `Event::Mode`) or a no (`Event::Refused`).
 - Several picks of one question go back as one text, joined with ", " (`Reply::picks`).
 - A plan: `Allow` leaves the mode to Claude, `AllowAs` names the mode to go on in, `DenyWith` carries the person's words.
 - Hook output comes as `Event::Other` with the kind `system/hook_response`. Flare's state marks have to be read from
@@ -68,6 +99,9 @@ job; here `flare_proc` holds it. Its app puts the secrets in Codex's settings it
   is always one: `shell_environment_policy.set.<NAME> = ""` in the thread's settings.
 - Codex counts its questions from 0 in each process. Our id for one also has the talk in it (`codex-<talk>-<id>`), so a late
   yes never answers a question of the next process.
+- A refused model fails its turn, and it would fail each one after it. When the error names the model, the one before is on
+  again and `Event::Refused` says so. A model counts as good once a turn with it was done.
+- A skill is `$name` in a message. `offers::said` makes it from `/name`.
 - The person's own Codex settings decide what it may do. It has no mode here, and it takes no words with a no.
 - `forget_codex` deletes **every** session of a folder. It is for a folder that belongs to one chat. Flare's chats work in
   the person's own folders, so Flare must not call it.
@@ -76,7 +110,23 @@ job; here `flare_proc` holds it. Its app puts the secrets in Codex's settings it
 
 - A word that the crate does not know is `Event::Other`, with the tool's name for it and its raw JSON. It never ends the
   run. It can hold what the person or a page wrote: never log it.
-- A request that nobody here can answer (a form of an MCP server, say) gets a no, or the turn would wait for ever.
+- A request that nobody here can answer gets a no, or the turn would wait for ever. For a form of an MCP server the chat
+  has a note, so the person knows.
+- **Answered questions stay** (`Item::Asked`), and what the tool says next is an answer of its own. They go along in the
+  copy for another tool. **The answer to a secret question is kept nowhere**: `Chat::replied` writes "Answered" in its place.
+- Steps that tell the person nothing get no line (`claude::quiet`): the question itself, the search for a tool, a look at
+  a page of Flare Browser. Their questions for permission show as before.
+
+## The "/" menu
+
+- A Claude that runs says its commands itself (`Event::Commands`). Before that, `run::claude_commands` and
+  `run::codex_skills` ask in a short process of their own, in the tab's folder, with no message. Give the answer to the chat as
+  `Event::Commands`. Codex never says its skills by itself.
+- **Ask Claude only in a folder that the person trusts.** `-p` runs the folder's hooks and MCP servers without a question.
+  Give `environment` no tab and no control channel for it, or its start hooks speak for the tab.
+- Commands that need a terminal are left out (`HIDDEN` in `offers.rs`). `/clear` and `/init` stay: `/clear` is Claude's own
+  and comes back as `Event::Session`.
+- A command must go alone: with a copy of another chat before it, it is plain text.
 - `Usage::context` is what the newest answer had in its context. `turn` leaves out the tool's own agents. Claude says the
   window and the turn's tokens at a turn's end only, Codex with each answer.
 - Pictures: PNG, JPEG, GIF, WebP, known by their first bytes. For Claude 3.75 MB each and 15 MB together go in the message,
@@ -102,6 +152,11 @@ Only read in the published types (Agent SDK 0.3.326, Codex's own schema), and no
 
 - `agent_id`, `suppress_always_allow_rule`, `decision_reason` and `blocked_path` of a question
 - the plan question and its answers, `set_permission_mode` in a running session, `commands_changed`
+- the name of a form's server (`mcp_server_name`), and the answers to `set_model` and `set_permission_mode`
+- that Claude keeps a message that was written after an `interrupt`, and what it does with one that waits when the stop comes
+  just after a turn's end
+- what a real Codex says of a model that it refuses (the words in the tests are made up), and
+  `skills/list` from Flare (Flare Browser uses it)
 - whether a no to `elicitation` as a plain error is what Claude expects
 - Codex's token numbers, its secret questions, and whether its `cacheWriteInputTokens` is a part of `inputTokens`
 - more than one picture in a message, and the size limits
