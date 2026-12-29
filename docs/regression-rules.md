@@ -12425,3 +12425,22 @@ behind the person's words. Held by `the_first_prompt_after_early_typing_is_not_a
 remote tab that resumes on its host or is brought back drop what is typed before their session exists: the agent can
 open with a question, and a key from before it was on the screen must not answer it. Held by
 `typing_never_waits_for_a_tab_that_starts_an_agent`.
+
+2093. **A remote tab whose link is gone says "Reconnecting" in its top right corner.** The chip shows for the tab in
+front once its link was live and has been down or connecting again for 1 s (`RECONNECTING_AFTER_MS`), and goes as soon
+as the link is live again. Not for a first connect, an ended session, a local tab, under the resume skeleton, or for a
+machine that does not respond (its red line, rule 1613, is the one sign). The time counts for every remote tab, so one
+that broke behind the front tab shows the chip at once when picked. Late clicks stay dropped (rule 1317). Native:
+`AppCtl::sync_reconnecting` (`appctl/remote_glue.rs`), `RemoteLive::lives`. Held by the tests in
+`ui_tests/agent_flows/reconnecting.rs`; the skeleton case has no test.
+
+2094. **A remote link wakes the window when it goes live, when it breaks and when it ends, and never at each try.**
+Without the wake of the end a chip that shows would stay. Native: `Worker::wake_window` (`remote_link.rs`). Held by
+`the_window_is_woken_as_the_link_breaks_returns_and_ends`.
+
+2095. **The Reconnecting chip is a sign, not a control.** It has no touch area and no tooltip, so a click on it goes
+to the terminal under it. It stands left of the Preview chip, on a second row where the terminal is too narrow for
+both, and under the terminal's open find bar. Its ring is `MarkRing` on the mark clock (rules 165 and 1528): still
+with reduced motion, stopped while minimised, no frame while hidden. Its word is a polite live region that is always
+there. Native: `ReconnectingChip` (`ui/devchip.slint`). Held by the Reconnecting tests in `ui_tests/chip.rs` and
+`the_ring_runs_on_the_mark_clock_and_costs_nothing_without_the_chip`.

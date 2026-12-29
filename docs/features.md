@@ -3027,6 +3027,9 @@ Three fixes to a remote tab's link when it is slow or drops, owner approved 2026
   `typing_over_the_cap_while_the_link_is_down_is_dropped_and_the_tab_says_so`,
   `typing_kept_for_a_host_tab_that_is_gone_is_typed_nowhere` and
   `the_kept_typing_keeps_order_and_drops_old_and_over_the_cap_with_no_hole` (all `remote_link::tests`).
+- **A lost link shows (2026-12-29).** When the connection of the remote tab in front has been gone for a second, a
+  small "Reconnecting" chip shows at the top right of the terminal until it is back. Keys typed meanwhile are kept and
+  sent later, clicks are not (rules 2093 to 2095).
 - **Not yet.** Typing in a `remote.input` call that the link broke under is not sent again (the host may have typed it
   already). Against a host older than this change, a lost open can still leave a second tab.
 
