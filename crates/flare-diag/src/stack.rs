@@ -15,6 +15,10 @@ pub trait FrameSource: Send + Sync {
     fn raw_frames(&self) -> Option<([u64; MAX_FRAMES], usize)>;
     /// `exe+0xoffset` for one address; called only after the thread runs again.
     fn describe(&self, addr: u64) -> String;
+    /// The processor time the thread has used so far (ms), where the system says it.
+    fn cpu_ms(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// A [`StackSampler`] over a [`FrameSource`].
@@ -27,6 +31,10 @@ impl<S: FrameSource> StackSampler for Win32Sampler<S> {
             return None;
         }
         Some(frames[..n].iter().map(|a| self.0.describe(*a)).collect())
+    }
+
+    fn cpu_ms(&self) -> Option<u64> {
+        self.0.cpu_ms()
     }
 }
 

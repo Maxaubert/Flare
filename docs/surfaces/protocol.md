@@ -672,7 +672,8 @@ and `tabs.input` are `busy` too. Notes on an option, a typed answer on a
 question with check boxes and "Chat about this" are not supported.
 
 `tabs.send` (rule 1448) types the text as a paste into a tab whose agent is Claude and asks nothing, with Claude's
-prompt box on screen and empty. While Claude works it queues the message and the answer has `queued: true` (rule 1802). Refused: any control character (Flare presses the Enter itself), any
+prompt box on screen and empty (Claude's grey suggestion is empty, rule 2040), a tab on a linked machine included
+(rule 2041). While Claude works it queues the message and the answer has `queued: true` (rule 1802). Refused: any control character (Flare presses the Enter itself), any
 invisible character (`flare_ctl::text::invisible`: zero-width, direction marks, the byte-order mark, tags, variation
 selectors, so an emoji with one too), more than 2000 characters, and a text that starts with `/`, `!` or `#` (a slash
 command, bash mode or a memory, not a message). Its Enter is pressed only if Claude still runs there and asks
@@ -696,7 +697,8 @@ Errors: `bad_params` (a field that is not one, a refused text, an answer that is
 that may be pressed, a tab where Claude does not run), `forbidden` (not `input`, `tabs` and `sessions`, the agent),
 `no_tab`, `not_found` (the tab asks nothing, or not the listed question or prompt, or that prompt was answered
 already), `busy` (the agent asks, the prompt box is not up and empty, the tab was typed into in the last
-second), `unauthorized` (switched off since the call was checked), `unavailable` (a remote tab, a shell not running, no
+second), `unauthorized` (switched off since the call was checked), `unavailable` (a remote tab for `tabs.answer`, a
+linked machine that does not answer for `tabs.send`, a shell not running, no
 actions log or a line that could not be written).
 
 ### bar.show, bar.hide (plugins phase 6)
@@ -1362,12 +1364,14 @@ shell tab of the host. Shared limits are in `crates/flare-ctl/src/remote.rs`.
   follows nothing. A short call, sent once more after a broken pipe connection (it changes nothing). A host older than
   2026-11-19 has no such method (`unknown_method`).
 - `remote.status {}` -> `{tabs: [{tab, state, kind, session, folder, title, sized, context, working_for?,
-  question_text?, failed?}], seq}` (remote sessions PR 4, rule 294; `sized` PR 7, rule 1193). Every hidden session of the host (2026-11-19, rule 1303; before, every shell tab in strip order), as the host's own
+  question_text?, permission_text?, failed?}], seq}` (remote sessions PR 4, rule 294; `sized` PR 7, rule 1193). Every hidden session of the host (2026-11-19, rule 1303; before, every shell tab in strip order), as the host's own
   marks say it:
   `state` is one word, `question`, `failed`, `working`, `done` or `idle`, in that order of weight
   (`flare_ctl::remote::TabState`); `kind` the agent the host found (`claude`, `codex`, `agy`, or null); `session` its
   Claude session; `working_for` the milliseconds it has worked (only while `working`); `question_text` the words of
-  the question the host's screen shows (only while `question`, at most 500 characters); `failed` the failure's kind
+  the question the host's screen shows (only while `question`, at most 500 characters); `permission_text`
+  (2026-12-28) the "Do you want to ...?" line of a permission prompt there, under the same limits, for the tooltip of the
+  viewer's tab only (an older host sends none, an older viewer ignores it); `failed` the failure's kind
   (only while `failed`). Words only: no host file is read for it and the viewer copies no mark from it (it shows work
   and a question as said, and raises its own Finished or Failed mark only when the work it showed stops while nobody
   there looks). `sized` says who sets the tab's one live size now (rule 282): `host` once someone typed in the host's

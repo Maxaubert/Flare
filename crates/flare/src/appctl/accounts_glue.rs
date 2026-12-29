@@ -56,6 +56,16 @@ const LOOK_AGAIN_MS: u64 = 30_000;
 /// words may wrap at the window's edge.
 const NOT_FOUND: &str = "NoconversationfoundwithsessionID:";
 
+/// Why a resume counts as failed, as the log's fixed word (rule 2047): `not-found` (Claude said so itself), `no-screen`
+/// (it never showed), else `ended-early` (it ended before anything was typed).
+fn resume_why(not_found: bool, never_came: bool) -> &'static str {
+    match (not_found, never_came) {
+        (true, _) => "not-found",
+        (_, true) => "no-screen",
+        _ => "ended-early",
+    }
+}
+
 /// What a worker found of a tab that is to leave a removed account (rule 1608).
 #[derive(Debug)]
 pub struct TabChecked {
@@ -810,7 +820,8 @@ impl AppCtl {
         let Some(session) = session.filter(|_| now.is_none() && !self.model.is_hidden(id)) else {
             return;
         };
-        if never || !self.hub.typed_since_start(id) || self.says_not_found(id, &session) {
+        let not_found = self.says_not_found(id, &session);
+        if never || !self.hub.typed_since_start(id) || not_found {
             let folder = self
                 .spawn_marks
                 .get(id)
@@ -821,7 +832,18 @@ impl AppCtl {
                 .failed
                 .insert(id.to_string(), Failed { folder, prompts });
             self.model.keep_session(id, Some(&session));
-            crate::diag_ctl::crumb("resume-failed", &[("tab", crate::diag_ctl::txt(id))]);
+            let ms = self
+                .spawn_marks
+                .get(id)
+                .map_or(0, |(at, _, _)| at.elapsed().as_millis() as u64);
+            crate::diag_ctl::crumb(
+                "resume-failed",
+                &[
+                    ("tab", crate::diag_ctl::txt(id)),
+                    ("why", crate::diag_ctl::txt(resume_why(not_found, never))),
+                    ("ms", ms.into()),
+                ],
+            );
         }
     }
 
@@ -1247,5 +1269,17 @@ impl AppCtl {
         };
         let e = hub.borrow_mut().add(ai.as_str());
         self.accounts_effect(e);
+    }
+}
+
+#[cfg(test)]
+mod why_tests {
+    use super::resume_why;
+
+    #[test]
+    fn a_failed_resume_has_a_fixed_reason() {
+        assert_eq!(resume_why(true, true), "not-found");
+        assert_eq!(resume_why(false, true), "no-screen");
+        assert_eq!(resume_why(false, false), "ended-early");
     }
 }

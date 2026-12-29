@@ -21,7 +21,8 @@
 //!   the plugin and Claude checked again, nobody else typed since the last key, the screen shows that key's result,
 //!   then the next key. Anything else stops the plan with nothing more pressed, logged as refused. While a plan runs
 //!   the tab takes no other answer, message or input from a plugin.
-//! - **Send.** The tab is a Claude tab that neither works nor asks, with Claude's prompt box on screen and empty. The
+//! - **Send.** The tab is a Claude tab, here or on a linked machine (rule 2041), that asks nothing, with Claude's prompt
+//!   box on screen and empty (a grey suggestion is empty, rule 2040). The
 //!   log line is written first, then the text goes as a paste; its Enter follows after [`ENTER_AFTER_MS`] only if
 //!   Claude still runs there and neither works nor asks, and the box now holds that text
 //!   ([`plugin_answer::box_holds`]). The Enter is logged pressed or not.
@@ -33,7 +34,7 @@ use flare_agent::form_widget::{
     FormCursor, FormInput, FormPage, FormPlan, FormScreen, StepCheck, check_step, plan_multi,
     plan_review, plan_text, read_form,
 };
-use flare_agent::kinds::DetectedAgent;
+use flare_agent::kinds::{AgentKind, DetectedAgent};
 use flare_agent::live_prompt::{
     PermissionAnswer, PromptKind, choice_key, live_prompt, permission_key,
 };
@@ -431,10 +432,11 @@ impl AppCtl {
         let checked = self
             .tab_send_checked(&plugin, &tab, generation)
             .and_then(|()| {
-                if working && plugin_answer::could_be_a_key(&text) {
+                // A remote tab's state is its host's last word, which can be behind its screen.
+                if (working || self.hub.is_remote(&tab)) && plugin_answer::could_be_a_key(&text) {
                     return Err(refuse(
                         code::BUSY,
-                        "the agent is working, and a message this short could answer a prompt that comes up: use words, \
+                        "the agent works or runs on another machine, and a message this short could answer a prompt that comes up: use words, \
                          or send it when the agent waits",
                     ));
                 }
@@ -463,8 +465,14 @@ impl AppCtl {
             return r;
         }
         let post = Arc::clone(&self.deps.post);
+        // A remote tab's box shows the words only after a trip to its machine and back.
+        let wait = if self.hub.is_remote(&tab) {
+            REMOTE_ENTER_AFTER_MS
+        } else {
+            ENTER_AFTER_MS
+        };
         let job = move || {
-            std::thread::sleep(Duration::from_millis(ENTER_AFTER_MS)); // sync-ok: a worker of its own waits
+            std::thread::sleep(Duration::from_millis(wait)); // sync-ok: a worker of its own waits
             post(UiMsg::Mods(ModsMsgBox(ModsMsg::Enter {
                 plugin,
                 tab,
@@ -492,9 +500,22 @@ impl AppCtl {
         self.mods.as_ref().and_then(|m| m.actions_logs.clone())
     }
 
-    /// The tab and the plugin, as both methods need them: a strip shell tab of this machine, the plugin still on with
-    /// `input`, `tabs` and `sessions`, and an actions log to write to.
+    /// [`AppCtl::plugin_scope`] for an answer, which only a tab of this machine takes: a remote tab's prompt has no
+    /// hooks' report here to check a digest against.
     fn answer_scope(&self, plugin: &str, tab: &str, generation: u64) -> Result<(), CtlError> {
+        self.plugin_scope(plugin, tab, generation)?;
+        if self.hub.is_remote(tab) {
+            return Err(refuse(
+                code::UNAVAILABLE,
+                "that tab runs on another machine: its question is answered in its tab, though it takes messages",
+            ));
+        }
+        Ok(())
+    }
+
+    /// The tab and the plugin, as both methods need them: a strip shell tab, the plugin still on with `input`, `tabs`
+    /// and `sessions`, and an actions log to write to.
+    fn plugin_scope(&self, plugin: &str, tab: &str, generation: u64) -> Result<(), CtlError> {
         if !self.is_shell_tab(tab) {
             return Err(refuse(code::NO_TAB, "that tab is closed"));
         }
@@ -508,12 +529,6 @@ impl AppCtl {
                 "answering and sending need the input, tabs and sessions permissions together",
             ));
         }
-        if self.hub.is_remote(tab) {
-            return Err(refuse(
-                code::UNAVAILABLE,
-                "that tab runs on another machine: answer it there",
-            ));
-        }
         if self.actions_logs().is_none() {
             return Err(refuse(
                 code::UNAVAILABLE,
@@ -524,7 +539,7 @@ impl AppCtl {
     }
 
     /// `bad_params` unless Claude runs in the tab now.
-    fn claude_here(&self, tab: &str) -> Result<(), CtlError> {
+    pub(super) fn claude_here(&self, tab: &str) -> Result<(), CtlError> {
         if self.hub.agent_here(tab) && self.hub.agent_kind(tab) == Some(DetectedAgent::Claude) {
             Ok(())
         } else {
@@ -730,12 +745,13 @@ impl AppCtl {
     }
 
     fn tab_send_checked(&self, plugin: &str, tab: &str, generation: u64) -> Result<(), CtlError> {
-        self.answer_scope(plugin, tab, generation)?;
+        self.plugin_scope(plugin, tab, generation)?;
+        self.machine_answers(tab)?;
         self.claude_here(tab)?;
         self.claude_does_not_ask(tab)?;
         self.form_not_running(tab)?;
         self.flare_not_typing(tab)?;
-        if self.claude_asks_on_screen(tab) {
+        if self.send_would_answer(tab) {
             return Err(refuse(
                 code::BUSY,
                 "Claude shows something that waits for an answer, so nothing was typed",
@@ -745,7 +761,14 @@ impl AppCtl {
             .handle_of(tab)
             .ok_or_else(|| refuse(code::UNAVAILABLE, "that tab's shell is not running"))?;
         let rows = h.question_rows();
-        let empty = prompt_text(&rows).is_some_and(|t| t.is_empty() || t == QUEUED_HINT);
+        // Claude's suggestion stands in the box in grey: the plain rows have it as words, the prompt reader knows it is
+        // not typed (rule 2040).
+        let empty = prompt_text(&rows).is_some_and(|t| t.is_empty() || t == QUEUED_HINT)
+            || super::review_glue::prompt_refusal(
+                AgentKind::Claude,
+                &h.with_emu_quiet(|em| em.prompt_screen()),
+            )
+            .is_none();
         if looks_like_question(&rows) || !empty {
             return Err(refuse(
                 code::BUSY,
@@ -794,6 +817,45 @@ impl AppCtl {
         }
     }
 
+    /// `unavailable` for a remote tab whose machine does not answer now (rule 2041): what is typed at it would land
+    /// whenever it comes back, on whatever it shows then.
+    fn machine_answers(&self, tab: &str) -> Result<(), CtlError> {
+        if self
+            .model
+            .remote_live(tab)
+            .is_some_and(flare_term::remote_pty::RemoteLive::silent)
+        {
+            return Err(refuse(
+                code::UNAVAILABLE,
+                "the other machine does not answer now, so nothing was typed",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Claude shows something the Enter of a message would answer. A remote tab is read off this window's copy of its
+    /// screen too (rule 2041): its host's word can be behind.
+    fn send_would_answer(&self, tab: &str) -> bool {
+        self.claude_asks_on_screen(tab) || (self.hub.is_remote(tab) && self.claude_screen_asks(tab))
+    }
+
+    /// The workflows that run in this Claude tab now, as `tabs.list` gives them to a plugin that may read sessions
+    /// (rule 2042): name, agents done and in all, and the time so far. Read off the screen, a remote tab's too.
+    pub(super) fn running_workflows(&self, tab: &str) -> Option<Value> {
+        if self.claude_here(tab).is_err() {
+            return None;
+        }
+        let rows = self.handle_of(tab)?.question_rows();
+        let all = flare_agent::background::workflows(&rows);
+        (!all.is_empty()).then(|| {
+            all.iter()
+                .map(|w| {
+                    json!({"name": clean_text(&w.name, 200), "done": w.done, "total": w.total, "time": w.time})
+                })
+                .collect()
+        })
+    }
+
     /// `busy` when the tab's agent asks a question. One that works is fine: Claude queues what is sent meanwhile and reads
     /// it when it can (rule 1802).
     fn claude_does_not_ask(&self, tab: &str) -> Result<(), CtlError> {
@@ -816,11 +878,12 @@ impl AppCtl {
         generation: u64,
         text: &str,
     ) {
-        let pressed = self.answer_scope(plugin, tab, generation).is_ok()
+        let pressed = self.plugin_scope(plugin, tab, generation).is_ok()
             && self.claude_here(tab).is_ok()
             && self.claude_does_not_ask(tab).is_ok()
             && self.form_not_running(tab).is_ok()
-            && !self.claude_asks_on_screen(tab)
+            && !self.send_would_answer(tab)
+            && self.machine_answers(tab).is_ok()
             && self.handle_of(tab).is_some_and(|h| {
                 let rows = h.question_rows();
                 !looks_like_question(&rows)
@@ -910,6 +973,9 @@ impl AppCtl {
 
 /// What Claude's empty prompt box shows while messages wait in its queue
 /// (`flare-term/tests/fixtures/claude_box`, `queued-placeholder`).
+/// How long the Enter of a message to a remote tab waits for the words to show in its box (rule 2041).
+const REMOTE_ENTER_AFTER_MS: u64 = 1200;
+
 const QUEUED_HINT: &str = "Press up to edit queued messages";
 
 /// The longest row of a prompt's `screen` in `tabs.list` (characters).

@@ -113,6 +113,12 @@ pub struct ModeSnapshot {
     pub focus_reporting: bool,
 }
 
+/// What a program in the terminal draws for "close".
+const CLOSE_MARKS: [char; 11] = [
+    'x', 'X', '\u{d7}', '\u{2a2f}', '\u{2715}', '\u{2716}', '\u{2717}', '\u{2718}', '\u{274c}',
+    '\u{2a09}', '\u{f00d}',
+];
+
 /// Forwards alacritty's events to the emulator's own queue.
 pub struct Listener(Sender<Event>);
 
@@ -969,6 +975,30 @@ impl Emulator {
         (top..top + rows)
             .map(|y| buf.line(y).is_some_and(LineLike::is_wrapped))
             .collect()
+    }
+
+    /// A program that uses the mouse shows a close mark in these cells of the view: a lone cross with only blanks or
+    /// a border to its right (rule 2036). Nothing is known of whose it is, so words and drawings do not count.
+    pub fn close_mark_in(
+        &self,
+        rows: std::ops::RangeInclusive<usize>,
+        cols: std::ops::RangeInclusive<usize>,
+    ) -> bool {
+        if self.mode().mouse == MouseTracking::None {
+            return false;
+        }
+        let grid = self.term.grid();
+        let (width, height) = (self.cols(), self.view_rows());
+        let top = self.display_offset() as i32;
+        let edge = |c: char| c == ' ' || ('\u{2500}'..='\u{259f}').contains(&c);
+        rows.filter(|&r| r < height).any(|r| {
+            let at = |c: usize| grid[Point::new(Line(r as i32 - top), Column(c))].c;
+            cols.clone().filter(|&c| c < width).any(|c| {
+                CLOSE_MARKS.contains(&at(c))
+                    && (c == 0 || edge(at(c - 1)) || at(c - 1) == '[')
+                    && (c + 1..width).all(|n| edge(at(n)) || (n == c + 1 && at(n) == ']'))
+            })
+        })
     }
 
     pub fn is_scrolled_back(&self) -> bool {
@@ -2570,6 +2600,40 @@ mod tests {
         assert!(g.cell(0, 0).flags.contains(CellFlags::WIDE));
         assert!(g.cell(1, 0).flags.contains(CellFlags::WIDE_SPACER));
         assert_eq!(g.cell(2, 0).cluster(), "e\u{301}");
+    }
+
+    /// Rule 2036: only a lone cross at the end of a row, in a program that uses the mouse.
+    #[test]
+    fn a_close_mark_is_a_lone_cross_at_the_rows_end_of_a_mouse_program() {
+        let shown = |row: &str, mouse: bool| {
+            let mut e = Emulator::new(20, 4);
+            if mouse {
+                e.feed(b"\x1b[?1002h\x1b[?1006h");
+            }
+            e.feed(row.as_bytes());
+            e.close_mark_in(0..=1, 15..=18)
+        };
+        // Column 16 or 17 of 20.
+        for row in [
+            "Plan             \u{2715}",
+            "Plan             \u{d7}",
+            "\u{2502}Plan           x  \u{2502}",
+            "Plan            [x]",
+        ] {
+            assert!(shown(row, true), "{row}");
+            assert!(!shown(row, false), "no mouse: {row}");
+        }
+        for row in [
+            "Plan \u{2715}",
+            "the words of a box",
+            "a size of 3   3 x 4",
+            "\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}",
+            "",
+        ] {
+            assert!(!shown(row, true), "{row}");
+        }
+        // Outside the grid is no cell.
+        assert!(!Emulator::new(2, 1).close_mark_in(0..=9, 0..=9));
     }
 
     #[test]

@@ -683,11 +683,26 @@ fn summary(raw: &Map<String, Value>) -> String {
                 })
                 .collect();
             let c = calls.join(", ");
-            if c.is_empty() {
-                format!("{}ms, no IPC call around it", g("ms"))
-            } else {
-                format!("{}ms, calls: {c}", g("ms"))
+            let mut out = format!("{}ms", g("ms"));
+            if truthy(raw.get("in")) {
+                out.push_str(&format!(" in {}", g("in")));
             }
+            if raw.get("cpu").is_some() {
+                out.push_str(&format!(", {}ms of processor time", g("cpu")));
+            }
+            if truthy(raw.get("late")) {
+                out.push_str(&format!(", the whole PC was {}ms late", g("late")));
+            }
+            if c.is_empty() {
+                out.push_str(", no IPC call around it");
+            } else {
+                out.push_str(&format!(", calls: {c}"));
+            }
+            if truthy(raw.get("stack")) {
+                out.push('\n');
+                out.push_str(&indent(&g("stack"), 6));
+            }
+            out
         }
         "ipc-slow" => format!(
             "{} {}ms{} args {}",
@@ -1294,6 +1309,20 @@ mod tests {
         let two = render(&opts(&["--n", "2"]), "d", &lines, now, &Utc);
         assert!(two.contains("\"b\"") && two.contains("\"c\""), "{two}");
         assert!(!two.contains("\"a\""), "{two}");
+    }
+
+    #[test]
+    fn a_lag_line_says_where_the_time_went() {
+        let lines = vec![line(
+            "2026-12-27T09:00:01.000Z",
+            r#"{"src":"main","k":"main-lag","ms":300,"inflight":[],"cpu":15,"late":120,"in":"d3d12.dll","stack":"d3d12.dll+0x3\nflare.exe+0x4"}"#,
+        )];
+        let out = render(&opts(&["--kinds", "main-lag"]), "d", &lines, 0, &Utc);
+        assert!(
+            out.contains("300ms in d3d12.dll, 15ms of processor time, the whole PC was 120ms late"),
+            "{out}"
+        );
+        assert!(out.contains("flare.exe+0x4"), "{out}");
     }
 
     #[test]

@@ -32,8 +32,8 @@ applied yet: turning the updater on is the owner's decision.
 
 3. **Replace the PRIVACY.md sentence.** In `PRIVACY.md`, replace the paragraph that begins "Flare makes
    **no request on its own** in this version." (and its "switched off" sentence) with the following. The
-   bullet "**Installing an update:** not available yet." becomes "**Installing an update:** clicking Install
-   downloads that release's installer from GitHub." (it stays in the "only when you ask" list).
+   bullet "**Installing an update:** not available yet." (its first two sentences) becomes "**Installing an update:** clicking Download
+   downloads that release's package from GitHub." (it stays in the "only when you ask" list).
 
    > Flare makes **one request on its own**:
    >
