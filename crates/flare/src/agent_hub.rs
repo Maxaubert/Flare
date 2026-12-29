@@ -266,7 +266,7 @@ struct FreshRead {
 
 /// How long after a key an agent's end is still that key's: the poll's slowest look (20 s) and a slow exit.
 const END_KEY_MS: u64 = 30_000;
-/// A tool's report that comes this soon after a key may be from before it.
+/// An agent's report that comes this soon after a key may be from before it.
 const LATE_REPORT_MS: u64 = 2_000;
 
 /// What the hub counted in one tab for the automatic messages: each count only goes up, so a change since an earlier
@@ -1071,12 +1071,13 @@ impl AgentHub {
                                     .push((id.clone(), DecorGone::SessionChanged));
                             }
                         }
-                        // The agent went on after the key, so the key did not end it. A tool's report may still be on
-                        // its way when the key ends the agent: only a new turn counts at once.
-                        if signal.state == HookState::Working
-                            && let Some(k) = self.end_keys.get_mut(id)
+                        // The agent went on after the key, so the key did not end it. A report may still be on its way
+                        // when the key ends the agent: only a new turn counts at once.
+                        let new_turn =
+                            signal.state == HookState::Working && signal.session.is_some();
+                        if let Some(k) = self.end_keys.get_mut(id)
                             && k.1.is_some_and(|at| {
-                                signal.session.is_some() || now.saturating_sub(at) >= LATE_REPORT_MS
+                                new_turn || now.saturating_sub(at) >= LATE_REPORT_MS
                             })
                         {
                             k.1 = None;

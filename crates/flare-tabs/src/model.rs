@@ -503,13 +503,14 @@ impl TabModel {
 
     /// Tab `id`'s agent left with no sign that the person ended it: `tabs.json` keeps it and its session until
     /// [`TabModel::forget_left`], an agent in the tab, or another tab in that session. False when another tab is in the
-    /// session already: one conversation is one tab's, so nothing is kept.
+    /// session already, or keeps it (rule 1609): one conversation is one tab's, so nothing is kept.
     pub fn agent_left(&mut self, id: &str, agent: AgentKind, session: Option<&str>) -> bool {
         let session = session.and_then(crate::restore::saved_session);
         let named = session
             .as_deref()
             .filter(|s| *s != crate::restore::SESSION_NEW);
-        if named.is_some_and(|s| self.sessions.iter().any(|(t, v)| t != id && v == s)) {
+        let mut others = self.sessions.iter().chain(&self.kept);
+        if named.is_some_and(|s| others.any(|(t, v)| t != id && v == s)) {
             return false;
         }
         self.left.insert(id.to_string(), (agent, session));
@@ -530,15 +531,16 @@ impl TabModel {
     /// by itself is still saved ([`TabModel::agent_left`]).
     pub fn saved_agent_session(&self, id: &str) -> (Option<AgentKind>, Option<String>) {
         let agent = self.agent_kind(id);
+        if agent.is_none()
+            && let Some((k, session)) = self.left(id)
+        {
+            return (Some(*k), session.clone());
+        }
         match (agent, self.kept_session(id)) {
             (None | Some(AgentKind::Claude), Some(kept)) => {
                 (Some(AgentKind::Claude), Some(kept.to_string()))
             }
             (Some(AgentKind::Claude), None) => (agent, self.session(id).map(str::to_string)),
-            (None, None) => match self.left(id) {
-                Some((k, session)) => (Some(*k), session.clone()),
-                None => (None, None),
-            },
             _ => (agent, None),
         }
     }
@@ -1100,6 +1102,24 @@ mod tests {
         assert!(m.agent_left(&a, AgentKind::Agy, None));
         assert!(m.close(&a));
         assert_eq!(m.left(&a), None);
+    }
+
+    /// A session whose resume failed in one tab stays that tab's alone, and Codex that left a tab with such a session is
+    /// what the tab had.
+    #[test]
+    fn an_agent_that_left_and_a_kept_session_never_mix() {
+        const SID: &str = "3f2a9c1e-77aa-4c0d-9b1e-0a1b2c3d4e5f";
+        let mut m = TabModel::empty(0);
+        let a = m.open_tab(r"C:\a");
+        let b = m.open_tab(r"C:\b");
+        m.keep_session(&b, Some(SID));
+        assert!(!m.agent_left(&a, AgentKind::Claude, Some(SID)));
+        assert_eq!(m.saved_agent_session(&a), (None, None));
+        assert!(m.agent_left(&b, AgentKind::Codex, None));
+        assert_eq!(m.saved_agent_session(&b), (Some(AgentKind::Codex), None));
+        m.forget_left(&b);
+        let kept = (Some(AgentKind::Claude), Some(SID.to_string()));
+        assert_eq!(m.saved_agent_session(&b), kept);
     }
 
     #[test]

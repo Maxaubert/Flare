@@ -48,20 +48,24 @@ impl AppCtl {
             self.note_agent_came(id, want);
             return;
         };
-        // A resume that failed keeps its session its own way (rule 1609).
-        if self.model.kept_session(id).is_some() {
+        // A Claude whose resume failed keeps its session its own way (rule 1609).
+        if had == AgentKind::Claude && self.model.kept_session(id).is_some() {
             return;
         }
         let session = self.model.session(id).map(str::to_string);
+        // Once the session's end has begun it is what ends the agents: the strip that was saved then stands.
+        let ending = self.session_hold || (self.session_ending)();
         let why = if want.is_some() {
             "other-agent"
-        } else if self.hub.ended_by_key(id) {
+        } else if !ending && self.hub.ended_by_key(id) {
             "person"
         } else if !self.model.agent_left(id, had, session.as_deref()) {
             "other-tab"
         } else {
+            // Its shell may have ended with the session before the agent was seen gone.
+            let dead = self.session_hold && self.handle_of(id).is_some_and(|h| !h.takes_typing());
             let left = Left {
-                until: Some(self.now() + LEFT_MS),
+                until: (!dead).then(|| self.now() + LEFT_MS),
                 typed: self.hub.typed_count(id),
             };
             self.left.tabs.insert(id.to_string(), left);

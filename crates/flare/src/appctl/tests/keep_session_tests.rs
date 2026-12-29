@@ -294,3 +294,170 @@ fn a_claude_started_again_by_hand_is_saved() {
         assert_eq!(on_disk(&f, "C:\\a"), Some(want), "after the quit");
     }
 }
+
+/// The poll finds `kind` in the tab.
+fn seen(f: &Fx, id: &str, kind: DetectedAgent) {
+    f.ctl.borrow().hub.queue_poll_answer(id, true, Some(kind));
+    f.ctl.borrow_mut().host_wake();
+}
+
+/// A key typed just before is no sign once the session's end has begun: the strip the hold saved had the agent, and the
+/// quit that follows does not take it out (no hook says that Codex worked, nor that a line like `/model` was one).
+#[test]
+fn a_key_before_the_hold_takes_no_agent_out() {
+    for codex in [true, false] {
+        let f = hooks_fx();
+        f.open_tabs(&["C:\\z"]);
+        let (a, want) = if codex {
+            f.open_tabs(&["C:\\a"]);
+            let a = id_of(&f, "C:\\a");
+            types(&f, "C:\\a", "codex\r");
+            seen(&f, &a, DetectedAgent::Codex);
+            later(&f, LONG_AGO);
+            (a, (Some(AgentKind::Codex), None))
+        } else {
+            (used_claude(&f, "C:\\a"), claude(SID))
+        };
+        types(&f, "C:\\a", "/model\r");
+        f.made_with("C:\\z")[0].exit(flare_win::session_end::DBG_TERMINATE_PROCESS);
+        f.pump_until("the hold", |f| f.ctl.borrow().session_hold);
+        f.agent_exits(&a);
+        settle(&f);
+        f.ctl.borrow_mut().finish();
+        assert_eq!(on_disk(&f, "C:\\a"), Some(want), "codex: {codex}");
+    }
+}
+
+/// The session's end took the shell too, then the shutdown was cancelled: nothing else can run in that tab, so its
+/// Claude stays saved, whichever of the two Flare hears of first.
+#[test]
+fn a_shell_that_ended_with_its_claude_keeps_it_in_either_order() {
+    for shell_first in [false, true] {
+        let f = hooks_fx();
+        f.open_tabs(&["C:\\z"]);
+        let a = used_claude(&f, "C:\\a");
+        let shell = || {
+            f.made_with("C:\\a")[0].exit(flare_win::session_end::DBG_TERMINATE_PROCESS);
+            f.pump_until("the hold", |f| f.ctl.borrow().session_hold);
+            settle(&f);
+        };
+        if shell_first {
+            shell();
+            f.agent_exits(&a);
+        } else {
+            f.agent_exits(&a);
+            shell();
+        }
+        assert!(!f.agent_here(&a));
+        later(&f, FORGOTTEN);
+        assert!(!f.ctl.borrow().session_hold, "the hold is over");
+        settle(&f);
+        assert_eq!(
+            on_disk(&f, "C:\\a"),
+            Some(claude(SID)),
+            "shell first: {shell_first}"
+        );
+    }
+}
+
+/// An answer that ended well after the key says that the key did not end Claude: a permission given with Enter for a
+/// tool that took no time.
+#[test]
+fn an_answer_that_ends_after_the_key_takes_the_sign_back() {
+    let f = hooks_fx();
+    let a = used_claude(&f, "C:\\a");
+    types(&f, "C:\\a", "\r");
+    later(&f, 5_000);
+    let id = id_of(&f, "C:\\a");
+    turn_end(&f, &id);
+    killed(&f, &a, "C:\\a");
+    settle(&f);
+    assert_eq!(on_disk(&f, "C:\\a"), Some(claude(SID)));
+}
+
+fn turn_end(f: &Fx, id: &str) {
+    let ev = crate::tab_host::HostEvent::Osc777 {
+        id: id.to_string(),
+        data: "flare-agent;state=done".into(),
+    };
+    f.ctl.borrow_mut().hub.on_host_events(&[ev]);
+}
+
+/// Codex in a tab whose earlier Claude could not be resumed: Codex comes back, not that old session.
+#[test]
+fn codex_comes_back_also_over_a_kept_session() {
+    let f = hooks_fx();
+    f.open_tabs(&["C:\\a"]);
+    let a = id_of(&f, "C:\\a");
+    f.ctl.borrow_mut().model.keep_session(&a, Some(SID));
+    types(&f, "C:\\a", "codex\r");
+    seen(&f, &a, DetectedAgent::Codex);
+    later(&f, LONG_AGO);
+    f.agent_exits(&a);
+    settle(&f);
+    assert_eq!(on_disk(&f, "C:\\a"), Some((Some(AgentKind::Codex), None)));
+}
+
+/// However long Windows takes between Claude's end and the end of the shells.
+#[test]
+fn a_slow_end_loses_nothing() {
+    for gap in [1_000, 5_000, 15_000, 90_000] {
+        let f = hooks_fx();
+        f.open_tabs(&["C:\\z"]);
+        let a = used_claude(&f, "C:\\a");
+        killed(&f, &a, "C:\\a");
+        later(&f, gap);
+        settle(&f);
+        f.ctl.borrow_mut().session_ending = || true;
+        later(&f, FORGOTTEN);
+        f.made_with("C:\\z")[0].exit(flare_win::session_end::DBG_TERMINATE_PROCESS);
+        f.pump_until("the hold", |f| f.ctl.borrow().session_hold);
+        f.ctl.borrow_mut().finish();
+        assert_eq!(on_disk(&f, "C:\\a"), Some(claude(SID)), "{gap}");
+    }
+}
+
+/// A hidden session (one a linked computer opened) keeps its Claude too, and not one that was ended there.
+#[test]
+fn a_hidden_session_keeps_its_claude_too() {
+    for ended in [false, true] {
+        let f = hooks_fx();
+        let h = {
+            let mut c = f.ctl.borrow_mut();
+            let h = c.model.open_hidden("C:\\hid", "Mac Mini", None, None, 0);
+            c.deps.host.spawn_hidden(&h, "C:\\hid", None, None, None);
+            c.hub.on_spawned(&h, "C:\\hid", None);
+            h
+        };
+        f.wait_made("C:\\hid");
+        let say = |text: &str| {
+            f.ctl.borrow().handle_of(&h).unwrap().send_text(text);
+            let n = f.ctl.borrow().hub.typed_count(&h);
+            f.say("C:\\hid", " ");
+            f.pump_until("the typing", |f| f.ctl.borrow().hub.typed_count(&h) > n);
+        };
+        say("claude\r");
+        seen(&f, &h, DetectedAgent::Claude);
+        f.say(
+            "C:\\hid",
+            &format!("\x1b]777;flare-agent;state=working;session={SID}\x07"),
+        );
+        f.pump_until("the turn", |f| {
+            f.ctl.borrow().hub.claude_session(&h) == Some(SID)
+        });
+        later(&f, LONG_AGO);
+        if ended {
+            say("/exit\r");
+        }
+        f.agent_exits(&h);
+        settle(&f);
+        let raw = std::fs::read_to_string(f.dir.path().join("tabs.json")).unwrap(); // sync-ok: test code only
+        let hidden = flare_tabs::restore::parse_tabs(&raw).hidden;
+        let want = if ended { (None, None) } else { claude(SID) };
+        assert_eq!(
+            (hidden[0].agent, hidden[0].session.clone()),
+            want,
+            "{ended}"
+        );
+    }
+}
