@@ -110,7 +110,7 @@ pub enum Req {
         files: Vec<String>,
     },
     Stop,
-    /// The answer to the question with this id. [`Sent::takes`] says if it may go to the tool.
+    /// The answer to the question with this id. [`Head::takes`] says if it may go to the tool.
     Reply(String, Reply),
     Model(String),
     Mode(String),
@@ -136,6 +136,17 @@ pub enum Req {
         code: String,
         mods: Mods,
     },
+}
+
+impl Req {
+    /// It acts on the window, so it counts only from the chat in front. Every other one counts for the chat it names, also
+    /// when another chat came to the front meanwhile: what the person said there would be lost.
+    pub fn for_window(&self) -> bool {
+        matches!(
+            self,
+            Req::Key { .. } | Req::PickFiles | Req::Side(_) | Req::Changes
+        )
+    }
 }
 
 /// The switch to the terminal.
@@ -349,6 +360,41 @@ pub struct Head {
     pub plan: Vec<(String, Todo)>,
 }
 
+impl Head {
+    /// If `reply` may go to the tool: the question `id` is open, has been for [`HOLD_MS`], and was one that takes this
+    /// answer. `chat` and `self` are those of the chat that the page's message names, also when another one is in front.
+    pub fn takes(&self, chat: &Chat, id: &str, reply: &Reply) -> bool {
+        let Some(a) = chat.asks.iter().find(|a| a.id == id) else {
+            return false;
+        };
+        // With no clock there is no "too soon".
+        if chat.asked(id).is_some_and(|ms| ms < HOLD_MS) {
+            return false;
+        }
+        match (&a.kind, reply) {
+            (_, Reply::Deny) => true,
+            (AskKind::Permission { .. } | AskKind::Plan { .. }, Reply::Allow) => true,
+            (AskKind::Permission { for_chat, .. }, Reply::AllowForChat) => !for_chat.is_empty(),
+            (AskKind::Permission { .. } | AskKind::Plan { .. }, Reply::DenyWith(_)) => {
+                words_with_a_no(self)
+            }
+            (AskKind::Plan { .. }, Reply::AllowAs(m)) => self.plan_modes.contains(m),
+            (AskKind::Questions(q), Reply::Answers(a)) => a.len() == q.len(),
+            _ => false,
+        }
+    }
+
+    /// The person may pick only what the chat offers.
+    pub fn offers_model(&self, id: &str) -> bool {
+        self.models.iter().any(|m| m.id == id)
+    }
+
+    pub fn offers_mode(&self, id: &str) -> Option<Mode> {
+        let all = &self.modes;
+        all.iter().find(|m| m.name() == id).cloned()
+    }
+}
+
 /// A mode in the words of the page.
 pub fn mode_name(m: &Mode) -> &str {
     match m {
@@ -472,7 +518,6 @@ pub struct Sent {
     chat: String,
     /// The page has nothing of the chat yet.
     fresh: bool,
-    head: Head,
     /// The head as it was sent, without the time.
     rest: Value,
     /// The first item it has, and those from there, each with "the tool has not taken it".
@@ -569,7 +614,7 @@ fn put(had: &mut Item, more: &[More]) {
 }
 
 impl Sent {
-    /// The chat the page shows: a message from it that names another one is dropped.
+    /// The chat the page shows. A message from it can name the one before: see [`Req::for_window`].
     pub fn chat(&self) -> &str {
         &self.chat
     }
@@ -619,7 +664,7 @@ impl Sent {
                 .map(now)
                 .map(|(i, w)| (i.clone(), w))
                 .collect();
-            (self.rest, self.head) = (rest, head.clone());
+            self.rest = rest;
             return vec![self.message(chat, true, self.set(self.from..len))];
         }
         let shorter = self.from + self.items.len() > len;
@@ -656,7 +701,7 @@ impl Sent {
         }
         let mut out = Vec::new();
         if !set.is_empty() || shorter || rest != self.rest {
-            (self.rest, self.head) = (rest, head.clone());
+            self.rest = rest;
             let set = set.into_iter().flat_map(|n| self.set(n..n + 1)).collect();
             out.push(self.message(chat, false, set));
         }
@@ -674,39 +719,6 @@ impl Sent {
         self.items.splice(0..0, old);
         self.from = from;
         Some(self.message(chat, false, self.set(from..to)))
-    }
-
-    /// If `reply` may go to the tool: the question `id` is open, has been for [`HOLD_MS`], and was one that takes this
-    /// answer as the page last showed it.
-    pub fn takes(&self, chat: &Chat, id: &str, reply: &Reply) -> bool {
-        let Some(a) = chat.asks.iter().find(|a| a.id == id) else {
-            return false;
-        };
-        // With no clock there is no "too soon".
-        if chat.asked(id).is_some_and(|ms| ms < HOLD_MS) {
-            return false;
-        }
-        match (&a.kind, reply) {
-            (_, Reply::Deny) => true,
-            (AskKind::Permission { .. } | AskKind::Plan { .. }, Reply::Allow) => true,
-            (AskKind::Permission { for_chat, .. }, Reply::AllowForChat) => !for_chat.is_empty(),
-            (AskKind::Permission { .. } | AskKind::Plan { .. }, Reply::DenyWith(_)) => {
-                words_with_a_no(&self.head)
-            }
-            (AskKind::Plan { .. }, Reply::AllowAs(m)) => self.head.plan_modes.contains(m),
-            (AskKind::Questions(q), Reply::Answers(a)) => a.len() == q.len(),
-            _ => false,
-        }
-    }
-
-    /// The page may pick only what it was offered.
-    pub fn offers_model(&self, id: &str) -> bool {
-        self.head.models.iter().any(|m| m.id == id)
-    }
-
-    pub fn offers_mode(&self, id: &str) -> Option<Mode> {
-        let all = &self.head.modes;
-        all.iter().find(|m| m.name() == id).cloned()
     }
 }
 

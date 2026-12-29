@@ -414,9 +414,12 @@ fn the_head_says_what_there_is() {
         assert_eq!(m[k], v, "{k}");
     }
     assert_eq!(m["modes"][1]["name"], "Full access");
-    assert!(s.offers_model("m") && !s.offers_model("n"));
+    assert!(head.offers_model("m") && !head.offers_model("n"));
     assert_eq!(
-        (s.offers_mode(Mode::Bypass.name()), s.offers_mode("plan")),
+        (
+            head.offers_mode(Mode::Bypass.name()),
+            head.offers_mode("plan")
+        ),
         (Some(Mode::Bypass), None)
     );
     c.usage = Usage::default();
@@ -590,7 +593,9 @@ fn an_answer_must_fit_the_question_that_is_open() {
 
     let pick = Reply::picks(&[vec!["A".into()]]);
     c.tick(1000 + HOLD_MS - 1);
-    assert!(!s.takes(&c, "p", &Reply::Allow), "too soon");
+    assert!(!head.takes(&c, "p", &Reply::Allow), "too soon");
+    // The page shows another chat by now: an answer from this one still counts.
+    s.show("8");
     c.tick(1000 + HOLD_MS);
     for (id, reply, ok) in [
         ("p", Reply::Allow, true),
@@ -607,23 +612,46 @@ fn an_answer_must_fit_the_question_that_is_open() {
         ("l", Reply::AllowAs(Mode::Bypass), false),
         ("gone", Reply::Allow, false),
     ] {
-        assert_eq!(s.takes(&c, id, &reply), ok, "{id} {reply:?}");
+        assert_eq!(head.takes(&c, id, &reply), ok, "{id} {reply:?}");
     }
     c.answered("p");
-    assert!(!s.takes(&c, "p", &Reply::Allow));
+    assert!(!head.takes(&c, "p", &Reply::Allow));
 
     // Codex cannot take words with a no.
     s.show("7");
-    let m = s.news(
-        &c,
-        &Head {
-            agent: Agent::Codex,
-            ..head
-        },
-    )[0]
-    .clone();
+    let codex = Head {
+        agent: Agent::Codex,
+        ..head
+    };
+    let m = s.news(&c, &codex)[0].clone();
     assert_eq!(m["asks"][0]["words"], false);
-    assert!(!s.takes(&c, "once", &Reply::DenyWith("x".into())));
+    assert!(!codex.takes(&c, "once", &Reply::DenyWith("x".into())));
+}
+
+#[test]
+fn only_what_acts_on_the_window_needs_the_chat_in_front() {
+    let is = |m: Value| parse(&m.to_string()).unwrap().1.for_window();
+    for m in [
+        json!({"t": "say", "chat": "7", "text": "Hi"}),
+        json!({"t": "draft", "chat": "7", "text": "H"}),
+        json!({"t": "stop", "chat": "7"}),
+        json!({"t": "reply", "chat": "7", "id": "p", "how": "deny", "words": "No"}),
+        json!({"t": "answers", "chat": "7", "id": "q", "answers": [["A"]]}),
+        json!({"t": "model", "chat": "7", "id": "m"}),
+        json!({"t": "mode", "chat": "7", "id": "plan"}),
+        json!({"t": "drop_file", "chat": "7", "id": "f"}),
+        json!({"t": "paste", "chat": "7"}),
+    ] {
+        assert!(!is(m.clone()), "{m}");
+    }
+    for m in [
+        json!({"t": "key", "chat": "7", "code": "KeyT", "mods": ["ctrl"]}),
+        json!({"t": "pick_files", "chat": "7"}),
+        json!({"t": "side", "chat": "7", "to": "terminal"}),
+        json!({"t": "changes", "chat": "7"}),
+    ] {
+        assert!(is(m.clone()), "{m}");
+    }
 }
 
 /// What the page has after the messages `all`: as chat.js puts them together.
