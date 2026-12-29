@@ -111,8 +111,8 @@
   // chat is.
   const kept = new Map();
   const fresh = (id) => ({
-    id, head: EMPTY, items: new Map(), files: [], ui: kept.get(id) || { open: new Set(), shut: new Set(), top: null, quiz: new Map(), words: null, back: [], long: '' },
-    base: null, stick: true, asked: false, target: null, stash: '', slash: null, wants: false, drafted: '', filled: false, goal: null,
+    id, head: EMPTY, items: new Map(), files: [], ui: kept.get(id) || { open: new Set(), shut: new Set(), top: null, quiz: new Map(), words: null, back: [], old: [], text: '' },
+    base: null, stick: true, asked: false, target: null, stash: '', slash: null, wants: false, drafted: '', filled: false, late: [], goal: null,
   });
   let S = fresh('');
   let holdTill = 0, lastKey = -1e9, menu = null;
@@ -358,6 +358,8 @@
     S.target = a;
     const words = S.ui.words;
     setField(!a ? S.stash : a.kind === 'questions' ? quiz(a).text[quiz(a).at] || '' : words && words[0] === a.id ? words[1] : '');
+    // They are in the field now, once.
+    if (a && words && words[0] === a.id) S.ui.words = null;
     if (!a) S.stash = '';
     draftSoon();
   }
@@ -628,15 +630,15 @@
       draft();
       if (S.id) {
         S.ui.top = S.stick ? null : S.goal || spot();
-        S.ui.words = S.target && S.target.kind !== 'questions' && field.value ? [S.target.id, field.value] : null;
-        S.ui.long = message().length > MESSAGE ? message() : '';
+        S.ui.words = S.target && S.target.kind !== 'questions' && field.value ? [S.target.id, field.value] : S.ui.words;
+        S.ui.text = message();
         kept.delete(S.id); kept.set(S.id, S.ui); if (kept.size > 50) kept.delete(kept.keys().next().value);
       }
       const same = m.chat === S.id, old = S, early = S.id ? '' : field.value;
       closeMenu(false);
       clearTimeout(settling);
       S = fresh(m.chat);
-      if (same) { S.files = old.files; S.drafted = old.drafted; S.filled = old.filled; if (old.target) field.value = old.stash; } else setField(early);
+      if (same) { S.files = old.files; S.drafted = old.drafted; S.filled = old.filled; if (old.target) { field.value = old.stash; lastKey = -1e9; } } else setField(early);
       list.textContent = '';
       dirty.clear();
       plans.clear();
@@ -694,6 +696,7 @@
     }
     if (was.mode !== head.mode && !m.all && document.activeElement === field) { const on = head.modes.find((x) => x.id === head.mode); if (on) say(on.name); }
     settle();
+    strays();
     drawHead();
     drawAnswers();
     if (menu && !menu.answers) { menu.rows = menu.now(); drawMenu(); }
@@ -755,11 +758,13 @@
       if (!S.filled) {
         S.filled = true;
         S.drafted = m.text || '';
-        const { long, words } = S.ui, had = S.drafted && long.startsWith(S.drafted) ? long : S.drafted;
-        let text = had + message();
-        // Words for a card that went while another chat was here.
-        if (words && !S.head.asks.some((a) => a.id === words[0])) { text = join(text, words[1]); S.ui.words = null; }
-        put(text);
+        // The app's draft may be older than what the page said just before it left this chat, or the start of one that was
+        // too long to send: the page's own text is the newer one then.
+        const { text, old } = S.ui, stale = old.some(([t, at]) => t === S.drafted && now() - at < 1000);
+        const had = stale || (S.drafted && text.length > MESSAGE && text.startsWith(S.drafted)) ? text : S.drafted;
+        put(had + message());
+        strays();
+        S.late.splice(0).forEach(untake);
         draftSoon();
       }
       drawDock();
@@ -837,10 +842,22 @@
   function untake(id) {
     const { back } = S.ui;
     if (!back.some(([i]) => i === id)) return;
+    // Its text is still on its way, with the draft.
+    if (!S.filled && !message()) { S.late.push(id); return; }
     const as = message() === backText();
     S.ui.back = back.filter(([i]) => i !== id);
     if (as) { put(backText()); draftSoon(); } else S.ui.back = [];
   }
+  // Words for a card that went while the page drew this chat anew, or another one: a part of the message, as in `settle`.
+  function strays() {
+    const { words } = S.ui;
+    if (!S.filled || !words || S.head.asks.some((a) => a.id === words[0])) return;
+    S.ui.words = null;
+    put(join(message(), words[1]));
+    draftSoon();
+  }
+  // What the app may still have as the draft, and since when it is not so any more.
+  function outdated() { S.ui.old = [...S.ui.old.filter(([, at]) => now() - at < 1000), [S.drafted, now()]]; }
   let drafting = 0, drafted = -1e9;
   function draft() {
     clearTimeout(drafting);
@@ -849,6 +866,7 @@
     // Half a letter at the cut would make the whole message unreadable.
     if (text === S.drafted || !post('draft', { text: text.slice(0, MESSAGE).replace(/[\ud800-\udbff]$/, '') })) return;
     drafted = now();
+    outdated();
     S.drafted = text;
   }
   function draftSoon() { if (!drafting && message() !== S.drafted) drafting = setTimeout(draft, Math.max(0, 300 - (now() - drafted))); }
@@ -879,6 +897,7 @@
     drafting = 0;
     setField('');
     S.files = [];
+    outdated();
     S.drafted = '';
     S.ui.back = [];
     S.stick = true;

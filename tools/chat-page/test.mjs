@@ -853,6 +853,17 @@ test('words for a card that goes away stay', 'done', async (p) => {
   await go(p, 'tab-1', 'done');
   await tell(p, { t: 'draft', text: 'Mine', files: [] });
   assert.equal(await value(p), 'Mine\n\nThird');
+  // The card is still there after another chat, and goes then: its words come once.
+  await sleep(1700);
+  await head(p, { asks: [ask], state: 'needs' });
+  await p.type('Fourth');
+  await go(p, 'tab-2', 'done');
+  await tell(p, { t: 'draft', text: '', files: [] });
+  await go(p, 'tab-1', 'done', { asks: [ask], state: 'needs' });
+  await tell(p, { t: 'draft', text: 'Mine', files: [] });
+  assert.equal(await value(p), 'Fourth');
+  await head(p, { asks: [], state: 'working' });
+  assert.equal(await value(p), 'Mine\n\nFourth');
 });
 
 test('what was not taken at a stop is marked, and stands in an empty field again', 'unsent', async (p) => {
@@ -953,6 +964,74 @@ test('a screen reader hears which row the keys are on', 'done', async (p) => {
   await p.key('ArrowDown');
   assert.deepEqual((await on()).slice(2), ['Auto-accept edits', 'false']);
   assert.equal(await p.run('new Set([...document.querySelectorAll("[id]")].map((e) => e.id)).size === document.querySelectorAll("[id]").length'), true);
+});
+
+test('the same chat sent anew takes nothing away from a question or a card', 'done', async (p) => {
+  const [ask] = await p.run('CHATS.plays.question().asks'), [card] = await p.run('CHATS.plays.asks().asks');
+  ask.questions = [{ ...ask.questions[0], options: [], free: true, secret: true }];
+  await p.type('Mine');
+  await sleep(1700);
+  await head(p, { asks: [ask], state: 'needs' });
+  await clear(p);
+  await p.type('hunt');
+  // The answer goes on in its own field: it may be secret, and a message is sent as a draft.
+  await go(p, 'tab-1', 'done', { asks: [ask], state: 'needs' });
+  await p.type('er2');
+  assert.deepEqual([await value(p), await p.run(`${FIELD}.classList.contains('secret')`)], ['hunter2', true]);
+  await sleep(500);
+  assert.equal(JSON.stringify(await sent(p)).includes('er2'), false);
+  await head(p, { asks: [], state: 'working' });
+  assert.equal(await value(p), 'Mine');
+  // Words for a card that is gone in what comes now.
+  await sleep(1700);
+  await head(p, { asks: [card], state: 'needs' });
+  await tell(p, { t: 'draft', text: 'Mine', files: [] });
+  await p.type('Not so');
+  await go(p, 'tab-1', 'done');
+  await tell(p, { t: 'draft', text: 'Mine', files: [] });
+  assert.match(await value(p), /^Mine.*\n\nNot so$/s);
+  assert.equal((await value(p)).split('Not so').length, 2, 'once');
+});
+
+test('a message that was taken while another chat was here does not come back', 'unsent', async (p) => {
+  const all = [{ id: 'm2', text: 'Also test the archive.', files: [] }, { id: 'm3', text: 'And this', files: [] }];
+  await tell(p, { t: 'draft', text: '', files: [] });
+  await tell(p, { t: 'unsent', all });
+  await sleep(500);
+  const text = (await sent(p, 'draft')).at(-1).text, set = await p.run('CHATS.plays.unsent().set');
+  set[2][1].unsent = false;
+  await go(p, 'tab-2', 'done');
+  await tell(p, { t: 'draft', text: '', files: [] });
+  await go(p, 'tab-1', 'unsent', { set });
+  await tell(p, { t: 'draft', text, files: [] });
+  assert.equal(await value(p), 'And this');
+});
+
+test('a draft that is older than what the page just said does not win', 'done', async (p) => {
+  await tell(p, { t: 'draft', text: '', files: [] });
+  await p.type('Half');
+  await sleep(500);
+  await p.type(' done');
+  // Away and back before the app heard the last of it.
+  await go(p, 'tab-2', 'done');
+  await tell(p, { t: 'draft', text: '', files: [] });
+  await go(p, 'tab-1', 'done');
+  await tell(p, { t: 'draft', text: 'Half', files: [] });
+  assert.equal(await value(p), 'Half done');
+  await sleep(1200);
+  await p.key('Enter');
+  await go(p, 'tab-2', 'done');
+  await tell(p, { t: 'draft', text: '', files: [] });
+  await go(p, 'tab-1', 'done');
+  await tell(p, { t: 'draft', text: 'Half done', files: [] });
+  assert.deepEqual([await value(p), (await sent(p, 'say')).length], ['', 1], 'it was sent');
+  // Later the app knows better: it put a message back that was not taken.
+  await go(p, 'tab-2', 'done');
+  await tell(p, { t: 'draft', text: '', files: [] });
+  await sleep(1200);
+  await go(p, 'tab-1', 'done');
+  await tell(p, { t: 'draft', text: 'Half done', files: [] });
+  assert.equal(await value(p), 'Half done');
 });
 
 const only = process.argv[2] || '', b = await edge();

@@ -248,6 +248,8 @@ impl Run {
             });
         if let Err(e) = threads {
             tree.kill();
+            // No `Event::Gone` comes for it: the caller takes this error as the word that the session is free.
+            gone.within(END_MAX);
             return Err(e);
         }
         let run = Run {

@@ -290,6 +290,17 @@ fn a_stop_reaches_a_turn_that_has_no_id_yet() {
         assert_eq!(one(&mut c).1["clientUserMessageId"], "c");
     }
 
+    // The turn was done: it answered the message it began with, also when Codex never named that one.
+    let mut c = up();
+    c.say("a", "Hi");
+    ok(&mut c, &json!({"turn": {"id": "t1"}}));
+    c.say("b", "Two");
+    c.stop();
+    let got = end(&mut c, "completed", &Value::Null);
+    let ends = [End::Done, End::Stopped].map(Event::TurnEnd);
+    assert_eq!(got[..2], [Event::Took("a".into()), not("b")]);
+    assert_eq!(got[2..], ends);
+
     // Before the session is up.
     let mut c = codex(None);
     c.hello();

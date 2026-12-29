@@ -38,7 +38,8 @@ job; here `flare_proc` holds it. Its app puts the secrets in Codex's settings it
 
 - A stop drops the messages that the tool had not taken. The engine names each (`Event::NotTaken`), marks it in the chat
   (`Item::Mine`, `unsent`) and gives it back once (`Chat::take_unsent`). A process that ends gives its own back too. A
-  message said after the stop is the next turn's and stays.
+  message said after the stop is the next turn's and stays. A turn of Codex that was done before the stop came answered the
+  message it began with: that one is not given back.
 - A tool may take one after all: `Took` comes late, and the mark goes. A copy for another tool leaves unsent messages out.
 - **A stop has 10 s.** A tool that has not ended its turn by then is ended, and `Closed` says why. The next message
   resumes the session. That is also so while the tool still starts: with no session saved yet the resume fails with

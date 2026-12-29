@@ -55,7 +55,7 @@ The window has one view for every chat (`Slot::chat`, `crates/flare/src/web_ctl/
 | `chat` | `all`, `from`, `len`, `set`, and the head fields below | The chat's state. `all`: forget what you had. `from`: the first item the page has (200 at once, 200 more for each `older`). `set`: `[index, item]` for each item that is new or changed. An index counts from the chat's start, also with `older`. An answer can come in above a message that waits: both are in `set` then, each with its new index, and the message keeps its `id`. `len`: how many there are |
 | `append` | `item`, `part`, `text` | More text at the end of a text part, so a long answer is not sent again. A `part` one past the last is a new text |
 | `steps` | `item`, `part`, `set`: `[index, step]` | Steps of an answer that is being written, new or changed. A `part` one past the last is a new group. So a turn with hundreds of steps does not send them all again for each one. Both come after the `chat` of the same news, in the order of the parts |
-| `draft` | `text`, `files` | The draft of this chat, sent when the page changes to it. The page takes the text once for each change: what was typed before it came stands right behind it, and the page sends the whole as `draft`. When the same chat is sent anew (`all`), the page's own text stays |
+| `draft` | `text`, `files` | The draft of this chat, sent when the page changes to it. The page takes the text once for each change: what was typed before it came stands right behind it, and the page sends the whole as `draft`. When the same chat is sent anew (`all`), the page's own text stays, and an answer that is being typed goes on in its own field. A draft that is older than what the page said in the second before it left the chat does not win: the switch away and back was faster than the app |
 | `insert` | `text` | Put text in the field at the caret (dictation, notes). Never sends. While a question takes no words, the text goes to the end of the message that was put away |
 | `edit` | `key`, `shift`, `word` | A key that the window got in the page's place, for the field: `Backspace`, `Delete`, `ArrowLeft`, `ArrowRight`, `Home`, `End`, `ArrowUp`, `ArrowDown`, `PageUp`, `PageDown` or `SelectAll`. `shift: true`: it selects. `word: true`: by words, and with `Home` and `End` the start or end of the whole text |
 | `files` | `files` | The attached files now: `{id, name, kind: "image" or "file", bytes, thumb}`; `thumb` is a small `data:image/png` |
@@ -75,7 +75,7 @@ no control for it.** There are no dead buttons.
 
 - `{k: "me", id, text, files: [name], waits, unsent}`: the person's message. `waits`: the agent has not taken it yet.
   `unsent`: it never took it. It may still do so: then `unsent` is false again, and the page takes the text out of the field
-  when it still stands there as it was.
+  when it still stands there as it was, also when another chat was in front meanwhile.
 - `{k: "ai", parts, end, error, took}`: an answer. `parts` keeps the order in which things happened:
   - `{p: "text", text}`: Markdown.
   - `{p: "steps", steps: [{id, kind, title, input, cut, ok, diffs}]}`: steps with no text between them. `kind`: `read`,
