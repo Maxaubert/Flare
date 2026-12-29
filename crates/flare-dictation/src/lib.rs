@@ -25,6 +25,8 @@ pub mod job;
 pub mod job;
 pub mod keyfeed;
 pub mod keyhook;
+#[cfg(windows)]
+mod keywatch;
 pub mod link;
 pub mod media;
 pub mod mic;

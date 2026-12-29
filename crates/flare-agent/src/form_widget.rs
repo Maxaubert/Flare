@@ -69,6 +69,8 @@ pub enum FormKey {
     Right,
     Space,
     Enter,
+    /// Shift+Tab: approves a plan with the words typed (`plan`). No form answer presses it.
+    BackTab,
 }
 
 impl FormKey {
@@ -79,6 +81,7 @@ impl FormKey {
             FormKey::Right => "Right",
             FormKey::Space => "Space",
             FormKey::Enter => "Enter",
+            FormKey::BackTab => "Shift+Tab",
         }
     }
 
@@ -93,6 +96,7 @@ impl FormKey {
             (FormKey::Right, true) => b"\x1bOC",
             (FormKey::Space, _) => b" ",
             (FormKey::Enter, _) => b"\r",
+            (FormKey::BackTab, _) => b"\x1b[Z",
         }
     }
 }

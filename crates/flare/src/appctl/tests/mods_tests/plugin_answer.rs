@@ -379,6 +379,162 @@ fn a_message_to_a_working_claude_is_queued() {
     assert!(written(&f, "C:\\a").ends_with(b"\x1b[201~"), "no Enter");
 }
 
+/// Claude's prompt box with a suggestion: its first letter under the drawn caret, the rest dim; then the footer.
+fn suggestion_box(suggestion: &str, footer: &[&str]) -> Vec<String> {
+    let mut rows = prompt_box("");
+    let (first, rest) = suggestion.split_at(1);
+    rows[3] = format!("❯ \x1b[7m{first}\x1b[27m\x1b[2m{rest}\x1b[0m");
+    rows.extend(footer.iter().map(|r| (*r).to_string()));
+    rows
+}
+
+/// Rules 2040 and 2042: Claude's grey suggestion is no draft, so the message is typed and entered; the running workflow
+/// is in the list.
+#[test]
+fn a_grey_suggestion_takes_a_message() {
+    let (f, a, _b) = two_tabs();
+    let slot = with_fake(&f);
+    let _w = world(&f, |r| {
+        bare_plugin(r, "bridge", &["input", "tabs", "sessions"])
+    });
+    f.ctl
+        .borrow_mut()
+        .set_plugin_helpers(f.dir.path().join("plugins-logs"), "p".into());
+    turn(&f, "bridge", true);
+    bg_up(&f, &slot, "bridge");
+    f.say("C:\\a", TITLE_IDLE);
+    f.pump_until("the agent", |f| f.agent_here(&a));
+    f.say("C:\\a", DONE);
+    f.say(
+        "C:\\a",
+        &paint(&suggestion_box(
+            "try the other one",
+            &["  ○ source-sweep  ▬▬▬▭  7/8 · 11m03s · ↓ 687.3k tokens"],
+        )),
+    );
+    f.pump();
+    let h = f.ctl.borrow().handle_of(&a).unwrap();
+    feed(&h, "\x1b[?2004h");
+    let v = spaced_call(&f, &slot, "bridge", 1, "tabs.list", json!({}));
+    let tabs = v["result"]["tabs"].as_array().unwrap();
+    let of = |id: &str| tabs.iter().find(|t| t["id"] == id).unwrap();
+    assert_eq!(
+        of(&a)["workflows"],
+        json!([{"name": "source-sweep", "done": 7, "total": 8, "time": "11m03s"}])
+    );
+    assert!(of(&_b).get("workflows").is_none());
+    let v = spaced_call(
+        &f,
+        &slot,
+        "bridge",
+        2,
+        "tabs.send",
+        json!({"tab": a, "text": "Run the tests"}),
+    );
+    assert_eq!(v["result"]["typed"], true, "{v}");
+    f.say("C:\\a", &paint(&prompt_box("Run the tests")));
+    f.pump_until("the Enter", |f| {
+        written(f, "C:\\a").ends_with(b"\x1b[201~\r")
+    });
+}
+
+/// Rule 2041: a Claude on a linked machine takes a message under the same checks, its screen can be read, and a machine
+/// that does not answer gets nothing.
+#[test]
+fn a_message_goes_to_a_remote_claude() {
+    let f = fx_with(Opts {
+        saved: vec![("/srv/p", None)],
+        saved_remote: vec![0],
+        ..Opts::default()
+    });
+    f.start_restore_and_wait();
+    let slot = with_fake(&f);
+    let _w = world(&f, |r| {
+        bare_plugin(r, "bridge", &["input", "tabs", "sessions"])
+    });
+    f.ctl
+        .borrow_mut()
+        .set_plugin_helpers(f.dir.path().join("plugins-logs"), "p".into());
+    turn(&f, "bridge", true);
+    bg_up(&f, &slot, "bridge");
+    let a = f.ids()[0].clone();
+    f.pump_until("the remote session", |f| {
+        f.ctl
+            .borrow()
+            .handle_of(&a)
+            .is_some_and(|h| h.shell_id().is_some())
+    });
+    let live = f.ctl.borrow().model().remote_live(&a).unwrap().clone();
+    let says = |state: &str| {
+        live.set_status(flare_term::remote_pty::HostStatus {
+            state: state.into(),
+            agent: Some("claude".into()),
+            ..Default::default()
+        });
+        f.ctl.borrow_mut().host_wake();
+        f.pump();
+    };
+    // No Claude there yet: a shell's screen is nobody's to read.
+    let h = f.ctl.borrow().handle_of(&a).unwrap();
+    feed(&h, "$ secret\r\n");
+    let v = bg_call(&f, &slot, "bridge", 20, "session.read", json!({"tab": a}));
+    assert!(v["result"].get("screen").is_none(), "{v}");
+    says("idle");
+    let send = |n: u64, text: &str| {
+        spaced_call(
+            &f,
+            &slot,
+            "bridge",
+            n,
+            "tabs.send",
+            json!({"tab": a, "text": text}),
+        )
+    };
+    // A draft there, and a machine that does not answer: nothing typed.
+    feed(&h, &paint(&prompt_box("half a thought")));
+    assert_eq!(code_of_reply(&send(1, "hello")), "busy");
+    feed(&h, &paint(&prompt_box("")));
+    live.set_silent(true);
+    assert_eq!(code_of_reply(&send(2, "hello")), "unavailable");
+    live.set_silent(false);
+    assert!(log_lines(&f).is_empty(), "nothing was typed");
+    // The empty box: typed, and entered once the box shows the words.
+    let v = send(3, "Run the tests");
+    assert_eq!(v["result"], json!({"typed": true, "enter": true}), "{v}");
+    feed(&h, &paint(&prompt_box("Run the tests")));
+    f.pump_until("the Enter", |f| {
+        log_lines(f)
+            .iter()
+            .any(|l| l["action"] == "send-enter" && l["done"] == true)
+    });
+    // What the tab shows is what a read gives.
+    let v = bg_call(&f, &slot, "bridge", 4, "session.read", json!({"tab": a}));
+    let rows = v["result"]["screen"].as_array().expect("the screen");
+    assert!(rows.iter().any(|r| r == "❯ Run the tests"), "{v}");
+    assert!(!rows.iter().any(|r| r == "$ secret"), "{v}");
+    // The machine goes silent before the Enter: it is not pressed.
+    feed(&h, &paint(&prompt_box("")));
+    let v = send(6, "Push it");
+    assert_eq!(v["result"]["typed"], true, "{v}");
+    feed(&h, &paint(&prompt_box("Push it")));
+    live.set_silent(true);
+    f.pump_until("the skipped Enter logged", |f| {
+        refused_lines(f, "bridge")
+            .iter()
+            .any(|l| l["action"] == "send-enter")
+    });
+    live.set_silent(false);
+    // The host's word is behind: a prompt on the screen, or a text that could be its key, still stops it.
+    feed(&h, &paint(&prompt_box("")));
+    assert_eq!(code_of_reply(&send(7, "1")), "busy");
+    feed(&h, &paint(&prompt("echo hi")));
+    assert_eq!(code_of_reply(&send(8, "hello")), "busy");
+    feed(&h, &paint(&prompt_box("")));
+    // It asks: no message.
+    says("question");
+    assert_eq!(code_of_reply(&send(5, "hello")), "busy");
+}
+
 /// Rules 1448 and 1449: a message goes only into Claude's empty prompt box of a tab that waits, as one plain line, and
 /// its Enter only once the box holds it; a plugin switched off sends nothing.
 #[test]
