@@ -1915,15 +1915,24 @@ impl Widget {
 #[cfg(windows)]
 fn follow_gpu(comp: &DictationWidget) {
     use slint::winit_030::{EventResult, winit::event::WindowEvent};
-    if comp.window().set_rendering_notifier(|_, _| {}).is_err() {
+    let notifier = |state, _: &slint::GraphicsAPI| {
+        if matches!(state, slint::RenderingState::BeforeRendering) {
+            crate::gpu_pace::before_frame();
+        }
+    };
+    if comp.window().set_rendering_notifier(notifier).is_err() {
         return;
     }
     // Its card is see-through at the edges, so no still picture may stay behind it.
     crate::gpu_recovery::follow(comp.window(), false);
     // untimed: a look at two flags for a frame, nothing for any other event
     comp.window().on_winit_window_event(|window, event| {
-        if matches!(event, WindowEvent::RedrawRequested) && crate::gpu_recovery::hold_frame(window)
-        {
+        let held = match event {
+            WindowEvent::RedrawRequested => crate::gpu_recovery::hold_frame(window),
+            WindowEvent::Resized(_) => crate::gpu_recovery::hold_resize(window),
+            _ => false,
+        };
+        if held {
             EventResult::PreventDefault
         } else {
             EventResult::Propagate

@@ -43,6 +43,12 @@ pub trait Screen {
     fn host_holds(&self, _tab: &str) -> bool {
         false
     }
+
+    /// Whether that machine's last word is that the tab works. Its work ends with its next word, not with a title or a
+    /// Stop read here: only that machine sees the background work on the screen (rule 2043).
+    fn host_works(&self, _tab: &str) -> bool {
+        false
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -538,6 +544,11 @@ impl Indicator {
             && !self.timers.armed(tab, Slot::AnswerRead(0))
     }
 
+    /// Work shown here is its host's to end (rule 2043).
+    fn host_still_works(&self, tab: &str, screen: &dyn Screen) -> bool {
+        self.working.contains(tab) && screen.host_works(tab)
+    }
+
     /// Looking takes a mark down, unless it is HELD (raised while the window was away).
     fn seeing(&self, tab: &str) -> bool {
         self.looked_at(tab) && !self.held.contains(tab)
@@ -726,6 +737,13 @@ impl Indicator {
         }
         // The host still asks: a spinner is no answer (rule 1814).
         if r.state != AgentTitleState::Idle && self.host_asks(tab, screen) {
+            return;
+        }
+        if matches!(r.state, AgentTitleState::Idle | AgentTitleState::Starting)
+            && self.host_still_works(tab, screen)
+        {
+            let why = format!("title {}, the host still works", r.state.as_str());
+            self.why(tab, &why);
             return;
         }
         self.why(tab, &format!("title {}", r.state.as_str()));
@@ -988,6 +1006,14 @@ impl Indicator {
             }
             return;
         }
+        if !failed
+            && !o.working
+            && !o.raise.contains(&AttentionMark::Question)
+            && self.host_still_works(tab, screen)
+        {
+            self.why(tab, "the turn ended here, the host still works");
+            return;
+        }
         self.hooked.insert(
             tab.to_string(),
             HookSession {
@@ -1125,6 +1151,8 @@ impl Indicator {
             Action::Hook(HookEventKind::BgCheck) => {
                 self.apply_hook(now, tab, HookEvent::BgCheck, screen);
             }
+            // Quiet output says nothing about work the host still reports.
+            Action::FallbackClear if self.host_still_works(tab, screen) => {}
             Action::FallbackClear => {
                 self.why(tab, "output went quiet");
                 self.working.remove(tab);
@@ -1268,6 +1296,7 @@ mod tests {
         rows: HashMap<String, Vec<String>>,
         reads: Cell<usize>,
         held: HashSet<String>,
+        works: HashSet<String>,
     }
 
     impl FakeScreen {
@@ -1284,6 +1313,10 @@ mod tests {
 
         fn host_holds(&self, tab: &str) -> bool {
             self.held.contains(tab)
+        }
+
+        fn host_works(&self, tab: &str) -> bool {
+            self.works.contains(tab)
         }
     }
 
@@ -2159,6 +2192,45 @@ mod tests {
         h.scr.set("t1", finished());
         h.hook(30, "t1", HookState::Working);
         assert!(!has(h.ind.question_ids(), "t1"));
+    }
+
+    /// Rule 2043: while a remote tab's host says it works, no title and no Stop read here ends that work or raises a
+    /// Finished mark. The host's next word does, once; a failure and a question show at once.
+    #[test]
+    fn work_the_host_still_reports_ends_only_with_the_hosts_word() {
+        let works = |h: &H| has(h.ind.working_ids(), "r") && !has(h.ind.done_ids(), "r");
+        let mut h = H::fronted();
+        h.scr.held.insert("r".into());
+        h.scr.works.insert("r".into());
+        // A tab restored by a restart: the host's word first, then the title the replayed screen carries.
+        h.ind.remote_mark(0, "r", RemoteMark::Working, None);
+        h.title(30, "r", "claude");
+        h.title(40, "r", "✳ Claude Code");
+        h.tick(20_000);
+        assert!(works(&h), "a title");
+        // A Stop here, the workflow it left on the host's screen only.
+        h.hook(20_010, "r", HookState::Working);
+        h.hook(20_020, "r", HookState::Done);
+        h.title(20_030, "r", "✳ Claude Code");
+        h.tick(20_020 + STOP_SETTLE_MS);
+        h.tick(60_000);
+        assert!(works(&h), "a Stop");
+        h.scr.works.clear();
+        h.ind.remote_mark(60_010, "r", RemoteMark::Finished, None);
+        assert!(!has(h.ind.working_ids(), "r") && has(h.ind.done_ids(), "r"));
+        // A question and a failure do not wait.
+        h.scr.works.insert("r".into());
+        h.ind.remote_mark(60_020, "r", RemoteMark::Working, None);
+        h.hook(60_030, "r", HookState::Question);
+        assert!(has(h.ind.question_ids(), "r"));
+        h.ind.remote_mark(60_040, "r", RemoteMark::Working, None);
+        h.hook(60_050, "r", HookState::Failed);
+        assert!(has(h.ind.failed_ids(), "r") && !has(h.ind.working_ids(), "r"));
+        // With no word of the host, the title ends it as before.
+        h.scr.works.clear();
+        h.title(60_060, "s", "◐ Claude Code");
+        h.title(60_070, "s", "✳ Claude Code");
+        assert!(!has(h.ind.working_ids(), "s"));
     }
 
     /// Rule 1814: a remote tab's box is not on this screen, so while its host answers its status the question stands

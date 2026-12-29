@@ -1,86 +1,106 @@
-//! M9 Task 30: the update chip and window copy, one function per string.
-//!
-//! Ported from Prism Terminal v0.55.6 `UpdateChip.tsx` and `UpdateDialog.tsx`. Pure: the controller
-//! builds its view from these and nothing else says a word in the update UI.
+//! The words of the update button and its window, one function per string. The words are those of the picked mockup
+//! (issue #502, "Like Wind"). Pure: the controller builds its view from these and nothing else says a word in the
+//! update UI.
 
-use crate::types::Phase;
+use crate::types::{Fail, Phase};
 
-/// The heading over the release notes (the notes list's accessible label).
-pub const NOTES_LABEL: &str = "What is new";
-
-/// The chip's text.
-pub fn chip_label(v: &str) -> String {
-    format!("Update {v}")
-}
-
-/// The chip's accessible name.
-pub fn chip_aria(v: &str) -> String {
-    format!("Update to {v}")
+/// The button over New tab (the title bar while the sidebar is away).
+pub fn button_label(v: &str, phase: Phase, pct: u8) -> String {
+    match phase {
+        Phase::Idle => format!("Update to {v}"),
+        Phase::Downloading => format!("Downloading {pct}%"),
+        Phase::Checking => "Checking".to_string(),
+        Phase::Ready => "Restart to update".to_string(),
+        Phase::Restarting => "Restarting".to_string(),
+        Phase::Failed(Fail::Preview) => format!("Update to {v}"),
+        Phase::Failed(_) => "Update failed".to_string(),
+    }
 }
 
 /// The window's title.
-pub fn window_title(v: &str, running: bool) -> String {
-    if running {
-        format!("Updating to {v}")
-    } else {
-        format!("Update to {v}")
-    }
-}
-
-/// The quiet line under the title.
-pub fn window_sub(current: &str) -> String {
-    format!("You have {current}")
-}
-
-/// The status line: what is happening, or how the last install ended.
-pub fn status_line(phase: Phase, mock: bool, aborting: bool, notice: Option<&str>) -> String {
-    if aborting {
-        return "Cancelling\u{2026}".to_string();
-    }
+pub fn title(v: &str, phase: Phase, aborting: bool) -> String {
     match phase {
-        Phase::Downloading => "Downloading the update".to_string(),
-        Phase::Installing if mock => "Installing (preview: nothing is installed)".to_string(),
-        Phase::Installing => "Installing. The app will close and reopen.".to_string(),
-        Phase::Idle => notice.unwrap_or("").to_string(),
+        _ if aborting => "Stopping the download".to_string(),
+        Phase::Idle => format!("Flare {v}"),
+        Phase::Downloading => format!("Downloading Flare {v}"),
+        Phase::Checking => "Checking the download".to_string(),
+        Phase::Ready => format!("Flare {v} is ready"),
+        Phase::Restarting => format!("Installing Flare {v}"),
+        Phase::Failed(Fail::Preview) => "This was a preview".to_string(),
+        Phase::Failed(Fail::Install) => "The update did not start".to_string(),
+        Phase::Failed(_) => "The download failed".to_string(),
     }
 }
 
-/// The left button: Close once an ending is said, else Cancel.
-pub fn cancel_label(running: bool, notice: Option<&str>) -> &'static str {
-    if !running && notice.is_some() {
-        "Close"
+/// The line under the title. While the update is only on offer the header has the release's own line instead.
+pub fn sub(current: &str, phase: Phase) -> String {
+    match phase {
+        Phase::Idle => String::new(),
+        Phase::Downloading => "Your tabs keep running.".to_string(),
+        Phase::Checking => "Making sure that it is the file we published.".to_string(),
+        Phase::Ready => "Flare closes, installs it and opens again with your tabs.".to_string(),
+        Phase::Restarting => "Flare closes now and opens again with your tabs.".to_string(),
+        Phase::Failed(f) => fail_line(f, current),
+    }
+}
+
+/// What went wrong, and that the version you have is still there.
+pub fn fail_line(f: Fail, current: &str) -> String {
+    let what = match f {
+        Fail::Offline => "GitHub did not answer.",
+        Fail::Damaged => "The file was not the one we published, so it was removed.",
+        Fail::Busy => "The last download is still stopping. Try again in a moment.",
+        Fail::Download => "The file could not be saved.",
+        Fail::Install => "The installer could not start.",
+        Fail::Preview => return "Nothing was downloaded or installed.".to_string(),
+    };
+    format!("{what} You still have {current}.")
+}
+
+/// A size as a person reads it: whole megabytes, one decimal under ten.
+pub fn mb(bytes: u64) -> String {
+    let v = bytes as f64 / 1_000_000.0;
+    if v < 9.95 {
+        format!("{v:.1} MB")
     } else {
-        "Cancel"
+        format!("{v:.0} MB")
     }
 }
 
-/// Only a download that has not been cancelled yet can be stopped.
-pub fn can_abort(phase: Phase, aborting: bool) -> bool {
-    phase == Phase::Downloading && !aborting
-}
-
-/// The left button works when nothing runs, or when the running download can be stopped.
-pub fn cancel_enabled(running: bool, can_abort: bool) -> bool {
-    !running || can_abort
-}
-
-/// Why the left button is disabled, while it is (empty when it has nothing to say).
-pub fn cancel_tip(running: bool, phase: Phase, aborting: bool) -> &'static str {
-    if running && !can_abort(phase, aborting) && !aborting {
-        if phase == Phase::Installing {
-            "The installer has started"
-        } else {
-            "This download cannot be cancelled"
-        }
+/// "From 0.2.0, 38 MB" under the list.
+pub fn from_line(current: &str, size: u64) -> String {
+    if size == 0 {
+        format!("From {current}")
     } else {
-        ""
+        format!("From {current}, {}", mb(size))
     }
 }
 
-/// The percentage beside the status line.
-pub fn pct_text(p: u8) -> String {
-    format!("{p}%")
+/// How far the download is: "16.0 of 38 MB", or the percentage when the size is unknown.
+pub fn amount(pct: u8, size: u64) -> String {
+    if size == 0 {
+        return format!("{pct}%");
+    }
+    let got = size as f64 * f64::from(pct) / 100.0 / 1_000_000.0;
+    format!("{got:.1} of {}", mb(size))
 }
+
+/// After an update.
+pub fn now_line(v: &str) -> String {
+    format!("Flare is now {v}")
+}
+/// The restart did not bring the new version.
+pub fn not_installed_line(v: &str) -> String {
+    format!("Flare {v} was not installed")
+}
+pub const WHATS_NEW: &str = "What's new";
+pub const LATER: &str = "Later";
+pub const DOWNLOAD: &str = "Download";
+pub const CANCEL: &str = "Cancel";
+pub const RESTART: &str = "Restart to update";
+pub const CLOSE: &str = "Close";
+pub const TRY_AGAIN: &str = "Try again";
+pub const OK: &str = "OK";
 
 // ---- Build ready (2026-10-29, one click since 2026-11-10): a build the agent staged --------------
 
@@ -117,6 +137,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sizes_read_as_megabytes_and_an_unknown_size_is_left_out() {
+        assert_eq!(mb(38_200_000), "38 MB");
+        assert_eq!(mb(4_260_000), "4.3 MB");
+        assert_eq!(from_line("0.2.0", 38_200_000), "From 0.2.0, 38 MB");
+        assert_eq!(from_line("0.2.0", 0), "From 0.2.0");
+        assert_eq!(amount(42, 38_000_000), "16.0 of 38 MB");
+        assert_eq!(amount(42, 0), "42%");
+    }
+
+    /// Every failure says that the version you have is still there.
+    #[test]
+    fn a_failure_names_the_version_that_is_still_there() {
+        for f in [
+            Fail::Offline,
+            Fail::Damaged,
+            Fail::Busy,
+            Fail::Download,
+            Fail::Install,
+        ] {
+            assert!(fail_line(f, "0.2.0").ends_with("You still have 0.2.0."));
+        }
+    }
+
+    #[test]
     fn the_staged_build_words() {
         assert_eq!(staged_installed("abc1234"), "Installed abc1234");
         assert_eq!(
@@ -139,111 +183,41 @@ mod tests {
         }
     }
 
+    /// The words of the picked mockup (issue #502), stage by stage.
     #[test]
-    fn chip_label_names_the_version() {
-        assert_eq!(chip_label("0.56.0"), "Update 0.56.0");
-    }
-
-    #[test]
-    fn chip_aria_says_update_to() {
-        assert_eq!(chip_aria("0.56.0"), "Update to 0.56.0");
-    }
-
-    #[test]
-    fn window_title_follows_running() {
-        assert_eq!(window_title("1.0.0", true), "Updating to 1.0.0");
-        assert_eq!(window_title("1.0.0", false), "Update to 1.0.0");
-    }
-
-    #[test]
-    fn window_sub_names_the_running_version() {
-        assert_eq!(window_sub("0.55.6"), "You have 0.55.6");
-    }
-
-    #[test]
-    fn status_line_cancelling_beats_every_phase() {
-        assert_eq!(
-            status_line(Phase::Downloading, false, true, None),
-            "Cancelling\u{2026}"
-        );
-    }
-
-    #[test]
-    fn status_line_downloading() {
-        assert_eq!(
-            status_line(Phase::Downloading, false, false, None),
-            "Downloading the update"
-        );
-    }
-
-    #[test]
-    fn status_line_installing_a_preview() {
-        assert_eq!(
-            status_line(Phase::Installing, true, false, None),
-            "Installing (preview: nothing is installed)"
-        );
-    }
-
-    #[test]
-    fn status_line_installing_for_real() {
-        assert_eq!(
-            status_line(Phase::Installing, false, false, None),
-            "Installing. The app will close and reopen."
-        );
-    }
-
-    #[test]
-    fn status_line_idle_is_the_notice_or_nothing() {
-        assert_eq!(
-            status_line(Phase::Idle, false, false, Some("It broke")),
-            "It broke"
-        );
-        assert_eq!(status_line(Phase::Idle, false, false, None), "");
-    }
-
-    #[test]
-    fn cancel_label_is_close_only_once_an_ending_is_said() {
-        assert_eq!(cancel_label(false, Some("x")), "Close");
-        assert_eq!(cancel_label(false, None), "Cancel");
-        assert_eq!(cancel_label(true, Some("x")), "Cancel");
-    }
-
-    #[test]
-    fn cancel_enabled_when_idle_or_abortable() {
-        assert!(cancel_enabled(false, false));
-        assert!(cancel_enabled(true, true));
-        assert!(!cancel_enabled(true, false));
-        assert!(can_abort(Phase::Downloading, false));
-        assert!(!can_abort(Phase::Downloading, true));
-        assert!(!can_abort(Phase::Installing, false));
-    }
-
-    #[test]
-    fn cancel_tip_when_the_installer_has_started() {
-        assert_eq!(
-            cancel_tip(true, Phase::Installing, false),
-            "The installer has started"
-        );
-    }
-
-    #[test]
-    fn cancel_tip_when_the_download_cannot_be_cancelled() {
-        assert_eq!(
-            cancel_tip(true, Phase::Idle, false),
-            "This download cannot be cancelled"
-        );
-        assert_eq!(cancel_tip(true, Phase::Downloading, false), "");
-    }
-
-    #[test]
-    fn cancel_tip_is_empty_when_there_is_nothing_to_say() {
-        assert_eq!(cancel_tip(false, Phase::Idle, false), "");
-        assert_eq!(cancel_tip(true, Phase::Installing, true), "");
-    }
-
-    #[test]
-    fn pct_text_and_the_notes_label() {
-        assert_eq!(pct_text(42), "42%");
-        assert_eq!(NOTES_LABEL, "What is new");
+    fn every_stage_has_its_button_title_and_line() {
+        let v = "0.3.0";
+        for (phase, button, head, line) in [
+            (Phase::Idle, "Update to 0.3.0", "Flare 0.3.0", ""),
+            (
+                Phase::Downloading,
+                "Downloading 42%",
+                "Downloading Flare 0.3.0",
+                "Your tabs keep running.",
+            ),
+            (
+                Phase::Checking,
+                "Checking",
+                "Checking the download",
+                "Making sure that it is the file we published.",
+            ),
+            (
+                Phase::Ready,
+                "Restart to update",
+                "Flare 0.3.0 is ready",
+                "Flare closes, installs it and opens again with your tabs.",
+            ),
+            (
+                Phase::Failed(Fail::Offline),
+                "Update failed",
+                "The download failed",
+                "GitHub did not answer. You still have 0.2.0.",
+            ),
+        ] {
+            assert_eq!(button_label(v, phase, 42), button);
+            assert_eq!(title(v, phase, false), head);
+            assert_eq!(sub("0.2.0", phase), line);
+        }
+        assert_eq!(title(v, Phase::Downloading, true), "Stopping the download");
     }
 }

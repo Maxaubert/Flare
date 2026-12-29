@@ -342,7 +342,7 @@ mod tests {
             .insert(("192.0.2.120".into(), 22), "SSH-2.0-OpenSSH_9.8\r\n".into());
         looks.unames.insert("mac".into(), "Darwin\n".into());
         let home = SshHost {
-            alias: "home-pc".into(),
+            alias: "hall-pc".into(),
             host_name: "192.0.2.139".into(),
             port: Some(2222),
             os: None,
@@ -374,7 +374,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = cache_file(dir.path());
         assert!(read_cache(&path).is_empty(), "no file, no systems");
-        let home: HostKey = ("home-pc".into(), "192.0.2.139".into());
+        let home: HostKey = ("hall-pc".into(), "192.0.2.139".into());
         let pi: HostKey = ("pi".into(), "pi".into());
         remember(&path, &[(home.clone(), MachineOs::Pc)], 100).unwrap();
         remember(&path, &[(pi.clone(), MachineOs::Linux)], 200).unwrap();
@@ -388,7 +388,7 @@ mod tests {
         assert_eq!(got.get(&home), Some(&(MachineOs::Pc, 300)));
         assert_eq!(got.len(), 2);
         // The same name reaching another computer is another entry.
-        assert!(!got.contains_key(&("home-pc".to_string(), "10.0.0.9".to_string())));
+        assert!(!got.contains_key(&("hall-pc".to_string(), "10.0.0.9".to_string())));
         assert!(parse_cache("not json").is_empty());
         let odd = r#"{"hosts":[{"alias":"a","host_name":"a","os":"amiga"},{"alias":"b","os":"pc"},
             {"alias":"c","host_name":"c","os":"mac"}]}"#;

@@ -85,8 +85,9 @@ pub struct ChromeTokens {
 /// view's tones from 80 and 95 percent, held on the sidebar (`agent_colours::quick_tones`, rule 1406). `--f-surface` is
 /// the raised surface (a card at rest), `--f-surface-hover` a card under the pointer, `--f-surface-band` the icon band
 /// of a sidebar card and `--f-surface-tile` a settings icon tile: the picked Surface and steps toward the text from it,
-/// or, with nothing picked, the theme's own (the text at 3.6 percent on the ground, what a settings card shows).
-pub const FLARE_EXTRA_TOKENS: [&str; 12] = [
+/// or, with nothing picked, the theme's own (the text at 3.6 percent on the ground, what a settings card shows). The
+/// four `--f-update-*` are the grounds of the update's button and window (`update_grounds`, rule 2030).
+pub const FLARE_EXTRA_TOKENS: [&str; 16] = [
     "--f-secondary-text",
     "--f-secondary-icon",
     "--f-accent-ink",
@@ -99,7 +100,35 @@ pub const FLARE_EXTRA_TOKENS: [&str; 12] = [
     "--f-surface-hover",
     "--f-surface-band",
     "--f-surface-tile",
+    "--f-update-run",
+    "--f-update-fill",
+    "--f-update-bad",
+    "--f-update-hero",
 ];
+
+/// The grounds the words of an update stand on, as (run, fill, bad, hero): the button while it downloads, the part of it
+/// that is filled, the button after a failure, and the top of the window's header. Each is the flat sidebar with a share
+/// of the accent (or of the danger red), and the share goes down until the words read at 4.5:1 (rule 2030).
+fn update_grounds(flat: &str, accent: &str, danger: &str, text: &str, soft: &str) -> [String; 4] {
+    let share = |tint: &str, want: f64, inks: &[&str]| {
+        (0..=20)
+            .map(|i| want * (1.0 - f64::from(i) / 20.0))
+            .find(|s| {
+                let ground = mix_hex(flat, tint, *s);
+                inks.iter()
+                    .all(|ink| contrast_ratio(ink, &ground) >= TEXT_FLOOR)
+            })
+            .unwrap_or(0.0)
+    };
+    let fill = share(accent, 0.36, &[text]);
+    // Both parts of a button that fills go down together, so the edge between them stays.
+    [
+        mix_hex(flat, accent, fill * 0.45),
+        mix_hex(flat, accent, fill),
+        mix_hex(flat, danger, share(danger, 0.26, &[text])),
+        mix_hex(flat, accent, share(accent, 0.2, &[text, soft])),
+    ]
+}
 
 /// The theme's own surface, flat: the text at 3.6 percent on the ground (a settings card's fill, PT's
 /// `color-mix(text 3.6%, transparent)` seen on the solid ground). What the Surface row shows while nothing is picked.
@@ -507,7 +536,12 @@ pub fn chrome_tokens_with_surface(
     extra.insert("--f-track", track_held);
     let (warn, danger) = crate::agent_colours::quick_tones(theme, &side_solid);
     extra.insert("--f-warn", warn);
+    let [run, fill, bad, hero] = update_grounds(&flat, &solid, &danger, &fg, &text_soft);
     extra.insert("--f-danger", danger);
+    extra.insert("--f-update-run", run);
+    extra.insert("--f-update-fill", fill);
+    extra.insert("--f-update-bad", bad);
+    extra.insert("--f-update-hero", hero);
     let mut vars: BTreeMap<&'static str, String> = BTreeMap::new();
     let mut put = |name: &'static str, value: String| {
         vars.insert(name, value);

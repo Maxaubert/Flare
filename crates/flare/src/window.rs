@@ -1782,6 +1782,7 @@ fn run_window_with(
                     engine: Arc::clone(&engine),
                     current_version: current,
                     e2e_dir: args.e2e.then(|| inst.profile.dir.clone()),
+                    profile: Some(inst.profile.dir.clone()),
                     spawn: crate::update_ctl::std_spawn(),
                 },
             );
@@ -3429,6 +3430,13 @@ fn install_window_filter(app: &AppWindow, st: FilterState) -> Rc<KeyPath> {
         // The GPU device is gone (rule 1824): no frame before there is a new one.
         #[cfg(windows)]
         if matches!(event, WindowEvent::RedrawRequested) && crate::gpu_recovery::hold_frame(window)
+        {
+            return EventResult::PreventDefault;
+        }
+        // The card does not answer (rule 2034): a new size would wait for it without end.
+        #[cfg(windows)]
+        if matches!(event, WindowEvent::Resized(s) if s.width > 0 && s.height > 0)
+            && crate::gpu_recovery::hold_resize(window)
         {
             return EventResult::PreventDefault;
         }

@@ -173,7 +173,10 @@ writes. Source: src/main/update.ts; design spec; audit 275-4 (2026-12-25).
 Amended 2026-12-25 (audit 475-8): A check that does not answer within 60 s counts as offline (`velopack_feed::within`;
 Velopack's HTTP sources have no timeout), and a cancel also ends an install that waits for a check in flight. Held by
 `a_cancel_ends_an_install_that_waits_for_a_stalled_check` and `a_wait_for_a_stalled_check_is_bounded`.
+Amended 2026-12-26 (issue #502, rule 2029): the question is asked and pre-answered at the restart, not at the download.
 104. **Release notes are plain text, never HTML, markdown or a link; the chip is accent-filled with the selection token and its width never changes; the window stays up for the install.** Native: a Slint Text fed a plain `String`; contrast test on fill and label; fixed chip width; popup close-on-outside and Escape disabled while not idle. Source: core/renderer/components/UpdateDialog.tsx, UpdateChip.tsx.
+Amended 2026-12-26 (issue #502): the button keeps its width while a percentage counts, but its words change with the
+stage and it fills while it downloads; a download can be put away, and only the restart keeps the window up.
 105. **The installer ends the running app before touching files.** Native: the Velopack hook ends the process before replacement; tab state is already saved (within 0.5 s). Source: build/installer.nsh customInit.
 106. **Explorer verbs are per user, via argument vectors, on folders and the folder background, never on files, never from a dev or test build.** A dev build once pointed the installed app's verb at a throwaway binary. Native: registry writes gated by `packaged && !test_flag` on every write including the Settings toggle, plus a writes counter the test asserts is zero. Source: src/main/shellVerb.ts; verbSwitch.ts.
 107. **The one stored fact for the verb is the NO; the label is read by its REG_SZ type; the uninstaller removes every key.** Native: an off-marker file in the profile; parse `reg query` output for the REG_SZ column, not "(Default)"; one Rust constant of keys checked by a test that reads the installer script. Source: verbSwitch.ts; shellVerb.ts readLabel; shellVerbParity.test.
@@ -5133,7 +5136,7 @@ line is "Flare's key file is not private" (`SshProblem::KeyNotPrivate`), not "No
 `a_key_file_others_may_read_is_its_own_line` (`ssh_problem.rs`). Source: Max, 2026-11-17; ssh's own words on his PC.
 
 1278. **An SSH host in the Machine drop-down shows the logo of the system it runs, found by itself.** Max, 2026-11-17,
-on the same screenshot as rule 1285 (only the nearby Mac had a logo; "mac" and "home-pc" had none): "id like it to
+on the same screenshot as rule 1285 (only the nearby Mac had a logo; "mac" and "hall-pc" had none): "id like it to
 show either the windows, linux or mac icon automatically depending on the device". Approved mockup: every row of the
 drop-down lines up after the logo's space; a host whose system is not known yet shows no logo. While the Add a machine
 dialog is open, each SSH host (not one that is a computer listed nearby) is looked up once a visit of the page, at
@@ -5157,7 +5160,7 @@ joins the Apple and Windows logos. Held by `a_greeting_names_windows_or_a_linux_
 `glyph_paths_match_the_slint_file` (`menus_ui.rs`). Source: Max, 2026-11-17.
 
 1279. **A remote tab takes the folder the host's status names, and reads it by the host's path rules.** Max, 2026-11-17,
-from the Mac viewer: a tab opened on home-pc from the + menu showed `~` as its title and its folder line. The tab opens
+from the Mac viewer: a tab opened on hall-pc from the + menu showed `~` as its title and its folder line. The tab opens
 in the word `~` (`HOST_HOME`), and the first prompt's folder report (OSC 9;9) is stripped from the snapshot a new tab
 starts from (rule 289, which stays). The host's `remote.status` already named each tab's `folder`; the viewer now reads
 it (`HostStatus::folder`, `remote_status::status_of`) and `sync_remote_status` makes it the tab's folder and names the
@@ -5174,7 +5177,7 @@ host's rules on any viewer, with no `~` for this machine's home (`tabs_ui::tab_f
 `research/flare/2026-11-17-remote-ui-issues-from-mac.md`.
 
 1280. **The Windows logo keeps its cross open at the sizes Flare draws it.** Max, 2026-11-17, from the Mac viewer to
-home-pc: the PC logo read as a solid square (a lime block in the + menu). The simple-icons path filled the whole
+hall-pc: the PC logo read as a solid square (a lime block in the + menu). The simple-icons path filled the whole
 24-unit box with a 1.25-unit gap, which blurred shut at 11 to 15 px. Approved mockup, option B: `Glyphs.logo-pc` (and
 its copy `GLYPH_LOGO_PC` in `menus_ui.rs`, kept equal by `glyph_paths_match_the_slint_file`) is four 7.5-unit panes
 inset 3 to 21 with a 3-unit cross between them. In the + menu a machine's logo row (`MenuRowData::logo_icon`, the
@@ -5205,7 +5208,7 @@ serves only the Add a machine dialog's drop-down. Held by
 Source: Max, 2026-11-17; `research/flare/2026-11-17-remote-ui-issues-from-mac.md`.
 
 1282. **A machine's row opens a Flare-drawn folder browser; `remote.ls` is the viewer's own.** Max, 2026-11-17, from the
-Mac viewer: "home-pc" in the + menu only ever opened a shell in the host's home, and looked like a folder. He picked
+Mac viewer: "hall-pc" in the + menu only ever opened a shell in the host's home, and looked like a folder. He picked
 mockup B (`docs/superpowers/specs/remote-sessions-mockups/folder-browser.html`), which reverses the 2026-11-12 "no
 folder browser" pick and brings back R-new-26. A machine's row (the + menu's and Ctrl+Shift+R's) says "choose folder"
 and opens the browser at the host's home: the Dialog look, Back and Home with tips, crumbs with the machine's name
@@ -5304,7 +5307,7 @@ Amended 2026-12-26: replaced by rule 2012. One click goes in.
 "only the mac has an icon in the machine picker, the evo x2 doesnt have one, it should have a windows icon and that
 stuff should be automatic if possible otherwise dont show any icon there, but only after its connected". The picker
 is Settings > Machines > Add a machine's Machine drop-down. The Mac there is the nearby computer, with the logo its
-announcement carries (its `mac` SSH host is left out by rule 1285). home-pc (`HostName 198.51.100.52`, a Windows PC
+announcement carries (its `mac` SSH host is left out by rule 1285). hall-pc (`HostName 198.51.100.52`, a Windows PC
 over a VPN) is an SSH host whose logo comes only from rule 1278's look (its SSH greeting, then `uname -s`); it was not
 reachable when the dialog looked, so nothing was found, and the dialog looked only once a visit. Now: (1) an SSH host
 takes the system a link said for the same computer: a linked machine's `kind` (its own `remote.hello` at Add, or the
@@ -10575,6 +10578,8 @@ window, the shells and the web views stay. On the CPU adapter, or on another car
 better one after 5 s, then ever more seldom, down to once a minute (ten looks on a real GPU, without end on the CPU
 adapter). An error on a healthy device still panics, except while a window is fitted: a refused surface counts as a loss
 and is tried again. What must not be forgotten:
+    - wgpu unloads Direct3D 12 with its last instance. A raw device that is let go after that ends Flare with an access
+      violation, so the library is pinned at the first raw device (`keep_direct3d`).
     - Direct3D 12 has one device per adapter in a process, and Windows gives no new one (`0x887A0005`) while ANYTHING
       holds the removed one. A held device sends Flare to another card, then to the CPU adapter, then nowhere. A PC that
       lists one card more than once hides the fault, so the tests compare the adapter's LUID and not its name.
@@ -12271,6 +12276,98 @@ plain click in a terminal is never one. Held by the tests of `click_watch.rs` an
 never showed, `ended-early`: it ended before anything was typed) and `ms` since the tab's shell started. Held by
 `a_failed_resume_has_a_fixed_reason` (`accounts_glue.rs`).
 
+2034. **A graphics card that does not answer gets no more frames.** Issue #495 (2026-12-26): the card hung, every frame
+took one second and Flare grew by 1 GB a minute until the PC was restarted. wgpu waits one second for the swap chain, and
+its Direct3D 12 code then drops the answer "timed out" and goes on as if it had a buffer (`acquire_texture` in wgpu-hal
+30.0.1 and 30.0.2), so whole frames went to a queue that stood still, and wgpu keeps what a frame uses until the card is
+done with it. Native (`gpu_pace.rs`, Windows, GPU renderer): `hold_frame` counts the frames the card has not finished
+(`on_submitted_work_done`). With two of them out and the oldest over 250 ms old, no frame reaches Slint until the card
+answers; the window asks again every 50 ms and the UI thread stays free. A wait for the buffer that ran into wgpu's second
+is followed by a pause of 0.5 s, doubled up to 2 s. The crumbs `gpu-stall` and `gpu-stall-end` are in the diagnostics log.
+A new size of a window waits as well (`hold_resize`): wgpu sizes a surface only when the card is done with everything and
+has no time limit there. Windows tells the size again (`flare_win::size_again`) before the next frame.
+`ready` does not ask this: a window that is to be shown for the first time is only held back when there is no device. At
+every wgpu update read `acquire_texture` again. macOS gets a real "timed out" from wgpu, so it piles up nothing. Held by
+`frames_go_on_while_the_card_keeps_up`, `a_card_that_falls_behind_gets_nothing_until_it_answers`,
+`a_screen_that_takes_no_frame_is_asked_with_a_growing_pause` and `a_real_queue_that_stands_still_gets_no_more_frames`
+(`gpu_pace.rs`).
+
+2029. **An update's download ends in "ready", and nothing restarts before the press.** Issue #502 (2026-12-26). One press
+used to download, install and quit. Now Download only downloads: it asks nothing and stops no agent, and the tabs keep
+running. The restart is a press of its own and asks first when an agent works. No stage that comes by itself takes the
+keyboard's Enter, so a key meant for something else never restarts Flare, cancels a download or starts a cancelled one
+again. A check for a newer
+version never takes the place of a package that is ready. Held by `the_download_ends_in_ready_and_the_app_goes_on`,
+`enter_never_presses_a_button_of_a_stage_that_came_by_itself`, `a_finished_download_waits_for_the_restart` and
+`the_update_restart_asks_first_when_an_agent_works`; for real by `update_apply` in `tools/e2e`.
+
+2030. **The words on the update button read at 4.5 to 1 on both of its parts, in every state, on every look.** The button
+fills behind its label while it downloads, so the label stands on two grounds at once. Held by
+`the_words_read_in_every_state_on_every_theme`.
+
+2031. **A release's words come from `CHANGELOG.md`, and a version without a section fails the tests.** GitHub's generated
+notes are pull request titles, which mean nothing to a user. `tools/release/notes.ps1` takes the section whose heading is
+exactly the version and asks GitHub only when there is none. Held by
+`the_release_notes_are_the_versions_section_of_the_changelog` and
+`the_changelog_has_words_for_this_version_and_fits_the_update_window`.
+
+2036. **The panel button never lies on a program's close mark.** A program that uses the mouse can draw its own X in the
+terminal's top right corner, where the round panel button (rule 1384) sits. While a lone cross stands in the cells under
+the button, with only blanks or a border to its right, the button and its menu are gone, and the X takes the press. It is
+looked at after every output (`launcher_corner_changed`, `Emulator::close_mark_in`). Words, a cross inside a line and a
+program without the mouse change nothing. Held by
+`a_close_mark_is_a_lone_cross_at_the_rows_end_of_a_mouse_program` (`emulator.rs`),
+`the_button_shows_only_where_a_panel_could_open_and_none_is_open` (`launcher.rs`) and
+`the_button_gives_way_to_a_programs_close_mark` (`launcher_tests.rs`). Source: issue #498, 2026-12-26.
+
+## Claude's plan in the side panel, 2026-12-27 (issue #498)
+
+2038. **The Plan panel presses a key only for the question that is on the screen, and never types over the person.** The
+hook's report of `ExitPlanMode` brings the plan; the panel opens only once the live rows show "Would you like to
+proceed?" with only that question's own footer below it. A plan whose steps cannot be named by number for certain (one
+list, numbered 1, 2, 3 by Claude) or shown whole stays in the terminal. An answer is one key at a time, each after the rows show what the
+one before it did: every step is Claude's first "Yes"; fewer steps are "Tell Claude what to change", the words that name
+the steps, and Shift+Tab once these words are on the row. On that row a digit would be typed as a word, so the cursor
+leaves it first. Typing in the tab, or 4 seconds without the next screen, stops it with a note. The panel goes with the
+question and what it showed before is back; a web page, an app or a device keeps its panel; a plan is never stored.
+Held by `appctl/tests/plan_tests.rs` and the tests in `flare-agent/src/plan.rs`.
+
+2043. **Work on a remote tab ends with the host's word.** After a restart the host said "working", and 30 ms later the
+title of the restored screen read as "starting": the tab went to Finished while its workflow ran on. A Stop did the same
+for a second, since the workflow's row is on the host's screen only. While the host's last word is "working", a title, a
+Stop or quiet output here no longer ends the work; the host's next word does. A question and a failure still show at
+once. Held by `work_the_host_still_reports_ends_only_with_the_hosts_word` (`indicator.rs`) and
+`a_restored_title_does_not_end_the_work_the_host_reports` (`agent_hub.rs`). Source: Max, 2026-12-27.
+
+2044. **A workflow that runs for more than an hour is still work.** Claude writes `7/8 · 11m03s` and, after the first
+hour, `101/105 · 23h08m`. The reader wanted seconds, so such a workflow counted as over once the title went idle. Held by
+`a_workflow_is_seen_however_long_it_runs` (`background.rs`). Source: Max's screenshot, 2026-12-27.
+
+2040. **Claude's grey suggestion is not a draft.** `tabs.send` read the prompt box's plain rows, so the suggestion Claude
+shows there after a turn (Tab takes it) read as words the person had typed, and every message to that waiting session was
+`busy`. The box now also counts as empty when the measured prompt reader (`review_glue::prompt_refusal`, which knows grey
+and dim text and the caret) says so; a real draft is still `busy`. Held by `a_grey_suggestion_takes_a_message`
+(`mods_tests/plugin_answer.rs`). Source: Max, 2026-12-27.
+
+2041. **A plugin's message goes to a remote tab too, and its screen can be read.** `tabs.send` takes a tab on a linked
+machine under the same checks, read off this window's own copy of its screen (a Remote Control panel and the account
+dialog included), with the host's word for its state. That word can be behind, so a text that could be a key is always
+`busy` there. The Enter waits 1200 ms, since the words show only after a trip there and back. A machine that does not
+answer is `unavailable`, checked again before the Enter. `session.read` gives such a tab's live screen rows as `screen`,
+only while Claude runs there (never a shell's rows or the history), since its transcript is on the other machine.
+`tabs.answer` stays for tabs of this machine only: no hook reports the prompt here. Held by
+`a_message_goes_to_a_remote_claude` (`mods_tests/plugin_answer.rs`) and `sessions_and_reads_are_shaped_and_capped`
+(`relay.rs`). Source: Max, 2026-12-27.
+
+2042. **`tabs.list` says which workflows run and how far they are.** For a caller that may read questions, a Claude tab has
+`workflows` (`name`, `done`, `total`, `time`), read from the progress rows under the prompt box only; the bridge passes
+it on in `list_sessions`. Held by `a_running_workflow_says_its_name_and_progress` (`background.rs`) and
+`a_grey_suggestion_takes_a_message`. Source: Max, 2026-12-27.
+
+2035. **A selected line of the Changes view keeps a green plus and a red minus.** Their own colours cannot be read on the
+selection, so each is moved toward white or black, the least it takes to have a contrast of 3 there (`sign_inks` in
+`chrome_apply.rs`). Held by `the_signs_of_a_selected_line_read_in_every_theme_and_keep_their_colour`.
+
 2037. **Find a tab ends with a row that looks in the old sessions, and typing alone never does.** From two characters on
 the last row of the sidebar's list is "Search old sessions for ...", under the tabs that match or under 'No open tab has
 "..."'. The arrows reach it, and Enter or a click starts it with the words already typed. Only then do they go to the
@@ -12317,3 +12414,95 @@ click or a right-click just after "Open here" went to a window that was already 
 card, list and the area behind follow `open`, not what is still drawn. Held by
 `a_window_that_fades_out_lets_every_press_through` (`ui_tests/folder_window.rs`) and the Mac end to end test, which
 right-clicks the new tab at once.
+
+## Dictation: a hook that is ready hears the key, 2026-12-28
+
+2048. **A keyboard hook that says ready must also hear the key (Windows, issue 492).** The hook thread's 250 ms timer
+compares the binding's own keys as Windows has them with what the hook was told. A key Windows saw go down and the
+hook did not is a miss: the hook is put in again, at most 3 times until a binding key is heard, on the hook thread
+only. GetLastInputInfo is only a gate, never the proof: the mouse moves it too. Keys already down at the first look,
+keys of the lock screen, and keys of a window with more rights (also at the first look after it) never put it in
+again. Native: `flare-dictation` `keywatch.rs`, `keyhook.rs` (`tend`). Held by
+`a_hook_that_never_heard_a_key_windows_saw_is_put_in_again`, `the_mouse_alone_never_puts_the_hook_in_again`,
+`a_key_the_hook_heard_is_never_a_miss`, `keys_of_the_lock_screen_are_not_judged`,
+`a_window_with_more_rights_is_said_once_and_never_put_in_again`,
+`a_key_pressed_in_a_window_with_more_rights_is_no_miss_once_another_is_in_front` and
+`a_hook_that_hears_nothing_is_put_in_again_a_few_times_and_then_said_to_be_deaf`. Source: issue #492.
+
+2049. **A deaf hook gives the key back to the window.** After the last try the copy is no longer the service, the
+window reads the key, late hook keys start nothing, and the "Dictate from any app" row says so. The hook says ready
+again only once the key it heard is up. A new key or mode, or off and on, starts a fresh hook. Held by
+`a_deaf_hook_gives_the_key_to_the_window_until_it_is_ready_again`, `a_new_key_or_off_and_on_tries_a_deaf_hook_afresh`
+and `a_deaf_hook_leaves_the_key_to_the_window`. Source: issue #492.
+
+2050. **A recording the window's key began is ended by the window's key.** A hook that gets ready meanwhile (it was
+deaf, or another copy held the lock) gets the key only when that recording is over, and its keys start nothing until
+then. Native: `dictation_ctl.rs` (`on_hook`, `TimerKey::HookReady`). Held by
+`a_hook_that_gets_ready_during_the_windows_recording_waits_for_its_end`. Source: issue #492.
+
+2051. **A copy with no keyboard takes no hook and no lock.** In session 0 or on a desktop other than Default it logs
+`no desktop` and waits, so the copy on the screen gets the key. Held by `no_hook_goes_in_where_no_keyboard_is`.
+Source: issue #492.
+
+2052. **The hook's miss line holds fixed words and numbers, never which key** (`dictate-anywhere` with `hook` missed
+or deaf, `kind`, `front`, `seen`, `quiet_ms`, `late_ms`, `removed`, `again`). Source: issue #492.
+
+## What an asking or waiting tab says, 2026-12-28
+
+2056. **The tooltip of a tab that asks names the question, local and remote alike.** (Issue #393.) While the question
+mark shows, the tooltip has a line under the folder: "Question: " and the question tool's words or the permission
+prompt's "Do you want to ...?" line, as one clean line of at most 160 characters, or "Question" while the words are
+not known. With the question mark turned off there is no line; with no folder known the question is the first line. It
+is drawn again whenever what is asked changes: also when the next prompt has no line to show (the old one never stays)
+and when a plugin read the screen before the watch did. A host sends a permission prompt's line as `permission_text`
+in `remote.status`, apart from `question_text` (rule 1441) and only while the state is `question`, at most 500
+characters, cut again by the viewer. It is for the tooltip only: a plugin still reads a remote permission prompt as
+`unknown` (rule 1440), and it is never logged. An older host sends none and its tab says "Question". Codex's and agy's
+form words stay out of it (rules 1823 and 1980). Held by `an_asking_tabs_tooltip_names_the_question_local_or_remote`
+(`tabs_ui.rs`), `a_permission_prompts_line_reaches_the_tooltip_local_or_remote` (`agent_hub.rs`),
+`a_status_answer_carries_the_permission_line_apart_from_the_question` (`remote_status.rs`),
+`a_permission_prompt_raises_question_then_the_approved_work_is_working` (`agent_flows.rs`),
+`remote_status_says_question_while_a_permission_box_is_up` and
+`a_remote_permission_prompt_is_one_question_and_one_notification` (`remote_flows.rs`). Not held by a test: a real link
+between two machines.
+
+2057. **A session row says what really holds it.** (Issue #440; amends rules 1721, 1722 and 1813.) "After this turn"
+shows only while the agent works or asks. A compact, queued or not, that waits for the prompt box says "When the box
+is empty". "End session" is greyed with "Box is not empty" when text is in the box (a `!` alone too), and with "No
+prompt box" when a picker or a menu is in its place, since rule 1381 types nothing there and an End is never kept for
+after a draft. Not greyed: Claude's account dialog, a shell back at its prompt, and a tab where Flare itself types (a
+Remote Control job or a line of its own, `TabFacts::rc_job` and `own_line`), since an End waits for those. In the
+Flare mark's menu, Compact all counts a tab whose box is in the way as later, and End all shows "2 of 3", greyed with
+the reason when no tab can be ended. The runner's own checks stay as they were. Held by
+`a_box_in_the_way_is_named_and_no_turn_is`, `the_compact_row_shows_the_tabs_own_context` (`claude_sessions.rs`),
+`a_shell_prompt_of_claude_says_why_it_is_not_ended`, `a_draft_is_never_sent`, `no_prompt_box_gets_no_exit`,
+`a_shell_prompt_a_draft_or_a_picker_of_codex_or_agy_gets_nothing` (`claude_sessions_tests.rs`) and
+`a_limited_claude_is_continued_after_the_reset` (`auto_msg_tests.rs`).
+
+## Typing before the shell is there, 2026-12-28
+
+2053. **What the person types while a tab's shell starts waits for that shell.** The tab takes keys before its session
+exists, and `SessionManager::write` does nothing without one. Keys, committed text and text pastes made here go
+through `write_typed`: kept in order, one entry per write, at most 256 KB (`EARLY_TYPING_MAX`; once over it the rest
+is dropped too, so there is no hole), and handed over by `State::register` under the same lock that makes the session
+the tab's. The store belongs to one start: a failed start, a close, a release and the quit drop it, and a later
+session never gets it. cd lines, emulator replies, plugin input, session keys, mouse reports and a remote viewer's
+typing never wait. A paste kept for a remote tab is framed (rule 292). In a tab here nobody knows yet whether the
+shell brackets a paste, so a kept paste goes as one line and no part of it runs by itself
+(`a_paste_with_lines_never_runs_in_a_starting_shell`). Copied files, an image and a drop need the running shell (rule
+155). Native: `SessionManager::{keep_typing, write_typed, takes_typing}`, `TermHandle::start`, `TermUi::on_msg`. Held
+by `typing_before_the_shell_exists_is_handed_over_in_order`, `a_spare_gets_what_was_typed_before_the_tab_took_it`,
+`typing_for_a_start_that_ended_never_reaches_a_later_shell`, `typing_kept_for_a_starting_shell_is_bounded`,
+`only_the_persons_typing_waits_for_a_starting_shell`,
+`a_paste_before_the_remote_session_is_there_crosses_as_one_paste`, `text_pasted_while_the_shell_starts_reaches_it`
+and, with real shells, `typing_before_the_shell_is_there_reaches_a_real_shell_whole`.
+
+2054. **The first prompt after early typing is not an empty prompt.** What was typed before the session was there
+lands at the shell's first prompt, so `Shared::handle` queues `Typed` once more right after that prompt's `Cwd`.
+Without it `AgentHub::at_prompt` (rule 1381) would call the prompt fresh, and a line of Flare's own could be typed
+behind the person's words. Held by `the_first_prompt_after_early_typing_is_not_an_empty_one`.
+
+2055. **A tab that starts an agent keeps no early typing.** A resume, a fork, a new Claude with a first message and a
+remote tab that resumes on its host or is brought back drop what is typed before their session exists: the agent can
+open with a question, and a key from before it was on the screen must not answer it. Held by
+`typing_never_waits_for_a_tab_that_starts_an_agent`.

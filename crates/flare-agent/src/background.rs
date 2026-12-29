@@ -22,10 +22,55 @@ static STILL_RUNNING: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)·\s*[0-9]+\s+(?:background\s+)?(?:shells?|tasks?|commands?)\s+still running\b")
         .expect("STILL_RUNNING")
 });
-/// A running workflow's progress row: "7/8 · 11m03s".
+/// A running workflow's progress row: "7/8 · 11m03s", and "101/105 · 23h08m" after the first hour (rule 2044).
 static FOOTER_WORKFLOW: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\b[0-9]+/[0-9]+\s+·\s+(?:[0-9]+h)?(?:[0-9]+m)?[0-9]+s\b").expect("FOOTER_WORKFLOW")
+    Regex::new(r"\b[0-9]+/[0-9]+\s+·\s+(?:[0-9]+[dhm]\s?)*[0-9]+[dhms]\b").expect("FOOTER_WORKFLOW")
 });
+
+/// The same row in parts: a workflow's name, its bar, and how far it is.
+static WORKFLOW_ROW: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"^\s*\S\s+(?P<name>.*?)\s*[▬▭━─█░]*\s*\b(?P<done>[0-9]+)/(?P<total>[0-9]+)\s+·\s+(?P<time>(?:[0-9]+h)?\s*(?:[0-9]+m)?\s*[0-9]+s)\b",
+    )
+    .expect("WORKFLOW_ROW")
+});
+
+/// A workflow that runs now, as Claude's footer shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Workflow {
+    pub name: String,
+    /// Agents that finished, of those started or planned so far.
+    pub done: u32,
+    pub total: u32,
+    /// How long it has run, in Claude's words ("11m03s").
+    pub time: String,
+}
+
+/// The name without the progress bar Claude draws after it ("bridge-test ▰▰▱▱"; blocks and geometric shapes).
+fn without_bar(name: &str) -> &str {
+    name.trim()
+        .trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '\u{2580}'..='\u{25ff}'))
+}
+
+/// The workflows running under this Claude screen, from the footer's progress rows (under the prompt box only, so a
+/// quoted row in the conversation is none).
+pub fn workflows(rows: &[String]) -> Vec<Workflow> {
+    let Some(last) = rows.iter().rposition(|r| is_rule(r)) else {
+        return Vec::new();
+    };
+    rows[last + 1..]
+        .iter()
+        .filter_map(|r| {
+            let c = WORKFLOW_ROW.captures(r)?;
+            Some(Workflow {
+                name: without_bar(&c["name"]).to_string(),
+                done: c["done"].parse().ok()?,
+                total: c["total"].parse().ok()?,
+                time: c["time"].to_string(),
+            })
+        })
+        .collect()
+}
 
 /// True when a shell or workflow is still running under this Claude screen.
 pub fn looks_like_background_work(rows: &[String]) -> bool {
@@ -65,6 +110,37 @@ mod tests {
             .iter()
             .map(|v| v.as_str().expect("row is a string").to_string())
             .collect()
+    }
+
+    /// Rule 2044: Claude leaves the seconds out after the first hour.
+    #[test]
+    fn a_workflow_is_seen_however_long_it_runs() {
+        let rule = "\u{2500}".repeat(40);
+        let with = |time: &str| {
+            looks_like_background_work(&[
+                "  \u{273b} Waiting for 1 dynamic workflow to finish".to_string(),
+                rule.clone(),
+                "\u{276f}".to_string(),
+                rule.clone(),
+                "  \u{23f5}\u{23f5} auto mode on \u{b7} 3 background tasks".to_string(),
+                format!("  \u{25cb} improve-mockups \u{25b0}\u{25b1}  101/105 \u{b7} {time}"),
+            ])
+        };
+        for time in [
+            "9s",
+            "11m03s",
+            "11m 03s",
+            "1h02m",
+            "2h",
+            "1d 3h",
+            "1h02m03s",
+            "23h08m \u{b7} \u{2193} 19.6m tokens \u{b7} \u{26a0} Large workflow",
+        ] {
+            assert!(with(time), "{time}");
+        }
+        for no in ["", "main", "19.6m tokens", "5 days"] {
+            assert!(!with(no), "{no}");
+        }
     }
 
     #[test]
@@ -108,6 +184,37 @@ mod tests {
     #[test]
     fn the_same_session_once_the_shell_has_ended() {
         assert!(!looks_like_background_work(&screen("shellDone")));
+    }
+
+    /// Rule 2042: a running workflow's name and how far it is; none once it ended, and none from the conversation.
+    #[test]
+    fn a_running_workflow_says_its_name_and_progress() {
+        let running = screen("workflowRunning");
+        assert_eq!(
+            workflows(&running),
+            [Workflow {
+                name: "source-sweep".into(),
+                done: 7,
+                total: 8,
+                time: "11m03s".into()
+            }]
+        );
+        // Claude Code 2.1.358 draws its bar with other marks: they are no part of the name (seen live, 2026-12-27).
+        for bar in ["▱▱▱▱", "▰▰▱▱", "▰▰▰▰", "▬▬──", "██░░"]
+        {
+            let mut rows = running.clone();
+            *rows.last_mut().expect("the row") = format!("  ◯ bridge-test {bar}  2/4 · 15s");
+            let got = workflows(&rows);
+            assert_eq!(got.len(), 1, "{bar}");
+            assert_eq!(got[0].name, "bridge-test", "{bar}");
+            assert_eq!((got[0].done, got[0].total), (2, 4), "{bar}");
+        }
+        assert!(workflows(&screen("workflowDone")).is_empty());
+        assert!(workflows(&screen("shellRunning")).is_empty());
+        let row = running.last().expect("the row").clone();
+        let mut quoted = vec![row];
+        quoted.extend(screen("workflowDone"));
+        assert!(workflows(&quoted).is_empty());
     }
 
     #[test]

@@ -10,7 +10,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use flare_render::color::{Palette, Rgba};
-use flare_theme::colour_contrast::legible_on_strict;
+use flare_theme::ansi::normalize_color;
+use flare_theme::colour_contrast::{composite, legible_on_strict};
 use flare_theme::look::AppliedLook;
 use flare_theme::resolve::TermTheme;
 use slint::{Color, Global};
@@ -72,7 +73,7 @@ token_table! {
 }
 
 /// Flare's own inks (`FLARE_EXTRA_TOKENS`, in order) and the Slint property each one drives.
-const EXTRA_TABLE: [(&str, &str); 12] = [
+const EXTRA_TABLE: [(&str, &str); 16] = [
     ("--f-secondary-text", "secondary-text"),
     ("--f-secondary-icon", "secondary-icon"),
     ("--f-accent-ink", "accent-ink"),
@@ -85,6 +86,10 @@ const EXTRA_TABLE: [(&str, &str); 12] = [
     ("--f-surface-hover", "surface-hover"),
     ("--f-surface-band", "surface-band"),
     ("--f-surface-tile", "surface-tile"),
+    ("--f-update-run", "update-run"),
+    ("--f-update-fill", "update-fill"),
+    ("--f-update-bad", "update-bad"),
+    ("--f-update-hero", "update-hero"),
 ];
 
 static WARNED: AtomicBool = AtomicBool::new(false);
@@ -143,6 +148,10 @@ pub fn apply_chrome(app: &AppWindow, look: &AppliedLook) {
             "pressed-text" => theme.set_pressed_text(c),
             "warn" => theme.set_warn(c),
             "danger" => theme.set_danger(c),
+            "update-run" => theme.set_update_run(c),
+            "update-fill" => theme.set_update_fill(c),
+            "update-bad" => theme.set_update_bad(c),
+            "update-hero" => theme.set_update_hero(c),
             "surface" => theme.set_surface(c),
             "surface-hover" => theme.set_surface_hover(c),
             "surface-band" => theme.set_surface_band(c),
@@ -160,6 +169,9 @@ pub fn apply_chrome(app: &AppWindow, look: &AppliedLook) {
     let diff = ConvoInk::get(app);
     diff.set_added(ink(pal.ansi[2]));
     diff.set_removed(ink(pal.ansi[1]));
+    let [added, removed] = sign_inks(look);
+    diff.set_added_lit(added);
+    diff.set_removed_lit(removed);
     let [keyword, string, number, comment, name] = code_inks(look);
     let code = CodeInk::get(app);
     code.set_keyword(keyword);
@@ -178,6 +190,28 @@ pub fn apply_chrome(app: &AppWindow, look: &AppliedLook) {
 
 /// The contrast every ink of code has on the panel's ground, whatever the theme gives.
 const CODE_INK_FLOOR: f64 = 4.5;
+
+/// The contrast a sign of the Changes view has on a selected line: a bold sign, no text to read.
+const SIGN_FLOOR: f64 = 3.0;
+
+/// What lies under the sign of a selected line: the row's tint and the selection over the panel's ground
+/// (`convo.slint` and `SettingsInk.selection`).
+fn selected_row(look: &AppliedLook, tint: Rgba) -> String {
+    let token = |tok: &str| look.chrome.vars.get(tok).map(String::as_str).unwrap_or("");
+    let over = |c: &str, alpha: u8, ground: &str| composite(&format!("{c}{alpha:02x}"), ground);
+    let tint = format!("#{:02x}{:02x}{:02x}", tint.r, tint.g, tint.b);
+    let accent = normalize_color(token("--p-accent"), token("--p-bg-solid"));
+    over(&accent, 0x73, &over(&tint, 0x29, token("--p-bg-solid")))
+}
+
+/// The green plus and the red minus on a selected line, the least moved that reads there.
+fn sign_inks(look: &AppliedLook) -> [Color; 2] {
+    let ansi = palette_of(&look.term).ansi;
+    [ansi[2], ansi[1]].map(|c: Rgba| {
+        let own = format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b);
+        colour(&legible_on_strict(&own, &selected_row(look, c), SIGN_FLOOR))
+    })
+}
 
 /// The inks of code in the text preview, in the order keyword, string, number, comment, name: the theme's terminal
 /// magenta, green, yellow and blue, and its dim text for a comment. Each is moved toward white or black, the least it
@@ -347,6 +381,10 @@ mod tests {
             ("--f-warn", theme.get_warn()),
             ("--f-danger", theme.get_danger()),
             ("--f-track", theme.get_track_off()),
+            ("--f-update-run", theme.get_update_run()),
+            ("--f-update-fill", theme.get_update_fill()),
+            ("--f-update-bad", theme.get_update_bad()),
+            ("--f-update-hero", theme.get_update_hero()),
         ];
         for (tok, got) in extras {
             assert_eq!(argb(got), argb(colour(&look.chrome.extra[tok])), "{tok}");
@@ -366,6 +404,29 @@ mod tests {
                 assert!(got >= CODE_INK_FLOOR, "{}: ink {i} reads {got:.2}", p.id);
             }
         }
+    }
+
+    #[test]
+    fn the_signs_of_a_selected_line_read_in_every_theme_and_keep_their_colour() {
+        use flare_theme::ansi::contrast_ratio;
+        let hex = |c: Color| format!("#{:02x}{:02x}{:02x}", c.red(), c.green(), c.blue());
+        let mut told_apart = 0;
+        let all = flare_theme::preset::presets();
+        for p in all {
+            let look = look_of(p.id);
+            let ansi = palette_of(&look.term).ansi;
+            let inks = sign_inks(&look);
+            for (c, tint) in inks.into_iter().zip([ansi[2], ansi[1]]) {
+                let got = contrast_ratio(&hex(c), &selected_row(&look, tint));
+                assert!(got >= SIGN_FLOOR, "{}: a sign reads {got:.2}", p.id);
+            }
+            told_apart += usize::from(inks[0].green() > inks[1].green());
+        }
+        assert!(
+            told_apart * 10 >= all.len() * 9,
+            "{told_apart} of {}",
+            all.len()
+        );
     }
 
     #[test]
