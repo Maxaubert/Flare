@@ -215,6 +215,7 @@ impl AppCtl {
             session_now: self.hub.claude_session(id).map(str::to_string),
             typed: self.hub.typed_count(id),
             prompt_hooks: self.hub.prompt_hooks(id),
+            context: self.usage.context_of(id),
             ..TabFacts::default()
         }
     }

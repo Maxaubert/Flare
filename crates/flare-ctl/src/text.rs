@@ -68,6 +68,36 @@ pub fn clean_text(s: &str, max: usize) -> String {
     out
 }
 
+/// "claude-sonnet-4-5-20250929" is "Sonnet 4.5": one family word, then numbers, then maybe a date and maybe `[1m]`, which
+/// Claude Code names "(1M context)".
+pub fn name_of_model(id: &str) -> Option<String> {
+    let (id, long) = match id.strip_suffix("[1m]") {
+        Some(id) => (id, " (1M context)"),
+        None => (id, ""),
+    };
+    let mut parts = id.strip_prefix("claude-")?.split('-');
+    let family = parts.next()?;
+    let mut numbers: Vec<&str> = parts.collect();
+    let digits = |n: &str| n.bytes().all(|b| b.is_ascii_digit());
+    if numbers.last().is_some_and(|n| n.len() == 8 && digits(n)) {
+        numbers.pop();
+    }
+    if numbers.is_empty()
+        || !numbers
+            .iter()
+            .all(|n| matches!(n.len(), 1 | 2) && digits(n))
+        || !family.bytes().all(|b| b.is_ascii_lowercase())
+    {
+        return None;
+    }
+    let (first, rest) = family.split_at_checked(1)?;
+    Some(format!(
+        "{}{rest} {}{long}",
+        first.to_ascii_uppercase(),
+        numbers.join(".")
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,5 +1,6 @@
 // A stand-in for `claude` in a chat, for a try by hand (docs/surfaces/chat.md, "By hand"). It calls no service.
-// What it does is in the message: run (a permission), which (a question), plan, long (a slow answer), die. Else it echoes.
+// What it does is in the message: run (a permission), which (a question), plan, long (a slow answer), limit (the
+// usage limit), used (42% of its context), account (its settings folder), die. Else it echoes.
 import { createInterface } from "node:readline";
 import { randomUUID } from "node:crypto";
 
@@ -53,6 +54,16 @@ function hear(m) {
       ask("AskUserQuestion", { questions: [{ question: "Which colour?", header: "Colour", multiSelect: false, options }] });
     } else if (text === "plan") ask("ExitPlanMode", { plan: "1. Look\n2. Build" });
     else if (text === "long") answer("one more word ".repeat(200), 100);
+    else if (text === "limit") {
+      const words = "You reached your limit";
+      out({ type: "assistant", error: "rate_limit", message: { id: randomUUID(), model: "<synthetic>", content: [{ type: "text", text: words }] } });
+      out({ type: "result", subtype: "success", is_error: true, result: words, api_error_status: 429 });
+    } else if (text === "used") {
+      event({ type: "message_start", message: { id: randomUUID(), model: "stand-in", usage: { input_tokens: 40 } } });
+      event({ type: "message_delta", usage: { output_tokens: 2 } });
+      const modelUsage = { "stand-in": { contextWindow: 100 } };
+      out({ type: "result", subtype: "success", result: "I used 42%", usage: { input_tokens: 40 }, modelUsage });
+    } else if (text === "account") answer(`My account folder: ${process.env.CLAUDE_CONFIG_DIR || "the default one"}`);
     else if (text === "die") {
       console.error("The stand-in ended as asked");
       process.exit(3);

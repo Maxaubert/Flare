@@ -100,6 +100,19 @@ pub enum RemoteMark {
     Idle,
 }
 
+/// What a chat says its agent is doing. The chat knows it for certain: no screen, title or hook is read for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChatMark {
+    Working,
+    Question,
+    Done,
+    /// The person stopped it, or it ended with nothing to tell.
+    Stopped,
+    Failed {
+        kind: Option<String>,
+    },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LogItem {
     Hook {
@@ -467,6 +480,54 @@ impl Indicator {
                 // The end said what it raises: the work that stopped is not read again as "stopped while away".
                 self.prev_working.remove(tab);
             }
+        }
+        self.reconcile(now);
+    }
+
+    /// A chat said what its agent does. As [`Indicator::remote_mark`], but the chat's end is its own word: a stop raises
+    /// nothing, and why it failed is kept also for the chat in front, as a hook's word is (what follows a limit counts on
+    /// it, looked at or not).
+    pub fn chat_mark(&mut self, now: u64, tab: &str, mark: ChatMark) {
+        let word = match &mark {
+            ChatMark::Working => "working",
+            ChatMark::Question => "question",
+            ChatMark::Done => "done",
+            ChatMark::Stopped => "stopped",
+            ChatMark::Failed { .. } => "failed",
+        };
+        self.why(tab, &format!("chat {word}"));
+        let tab = tab.to_string();
+        self.working.remove(&tab);
+        self.question.remove(&tab);
+        self.failed_kinds.remove(&tab);
+        // The end says itself what it raises: it is not read again as "stopped while away".
+        self.prev_working.remove(&tab);
+        let raise = self.agent_ids.contains(&tab) && !self.looked_at(&tab);
+        match mark {
+            ChatMark::Working => {
+                self.working.insert(tab);
+            }
+            ChatMark::Question => {
+                self.done.remove(&tab);
+                self.failed.remove(&tab);
+                self.question.insert(tab);
+            }
+            ChatMark::Done if raise => {
+                self.failed.remove(&tab);
+                self.hold_if_front_away(&tab);
+                self.done.insert(tab);
+            }
+            ChatMark::Failed { kind } => {
+                if let Some(k) = kind {
+                    self.failed_kinds.insert(tab.clone(), k);
+                }
+                if raise {
+                    self.done.remove(&tab);
+                    self.hold_if_front_away(&tab);
+                    self.failed.insert(tab);
+                }
+            }
+            ChatMark::Done | ChatMark::Stopped => {}
         }
         self.reconcile(now);
     }
@@ -1441,6 +1502,53 @@ mod tests {
         h.ind.remote_mark(120, "front", RemoteMark::Working, None);
         h.ind.remote_mark(130, "front", RemoteMark::Finished, None);
         assert!(!has(h.ind.done_ids(), "front"));
+    }
+
+    /// A chat's own word is its mark: out of sight a done and a failed turn raise theirs once, a stop raises none.
+    #[test]
+    fn a_chats_word_is_its_mark_and_a_stop_raises_none() {
+        let mut h = H::fronted();
+        for t in ["c", "front"] {
+            h.ind.set_remote_agent(0, t, Some(DetectedAgent::Claude));
+        }
+        let marks = |h: &H, t: &str| {
+            [
+                has(h.ind.working_ids(), t),
+                has(h.ind.question_ids(), t),
+                has(h.ind.done_ids(), t),
+                has(h.ind.failed_ids(), t),
+            ]
+        };
+        let limit = || ChatMark::Failed {
+            kind: Some("rate_limit".into()),
+        };
+        for (at, mark, want) in [
+            (10, ChatMark::Working, [true, false, false, false]),
+            (20, ChatMark::Question, [false, true, false, false]),
+            (30, ChatMark::Working, [true, false, false, false]),
+            (40, ChatMark::Stopped, [false; 4]),
+            (50, ChatMark::Working, [true, false, false, false]),
+            (60, ChatMark::Done, [false, false, true, false]),
+            (70, ChatMark::Working, [true, false, false, false]),
+            (80, limit(), [false, false, false, true]),
+            // An end that no work was seen of is still told (a start that failed at once).
+            (90, ChatMark::Done, [false, false, true, false]),
+        ] {
+            h.ind.chat_mark(at, "c", mark.clone());
+            assert_eq!(marks(&h, "c"), want, "{mark:?}");
+        }
+        // In front nothing is raised, but why it stopped is known.
+        h.ind.chat_mark(100, "front", ChatMark::Working);
+        h.ind.chat_mark(110, "front", limit());
+        assert_eq!(marks(&h, "front"), [false; 4]);
+        assert_eq!(h.ind.failed_kind("front"), Some("rate_limit"));
+        h.ind.chat_mark(120, "front", ChatMark::Working);
+        assert_eq!(h.ind.failed_kind("front"), None);
+        // In front of a window that is not: the mark is held until the person comes to another tab.
+        h.ind.set_looking(130, Some("front"), false);
+        h.ind.chat_mark(140, "front", ChatMark::Done);
+        h.ind.set_looking(150, Some("front"), true);
+        assert!(has(h.ind.done_ids(), "front"));
     }
 
     /// Rule 298: a host that looks at the tab raises no done mark of its own and says `idle` straight after `working`.

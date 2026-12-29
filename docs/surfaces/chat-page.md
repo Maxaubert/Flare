@@ -88,7 +88,8 @@ no control for it.** There are no dead buttons.
 - `{k: "asked", all: [[question, answer]]}`: questions that were answered, where they were asked. An empty answer: it was
   skipped. For a secret question the answer is the word "Answered", never the answer itself. What the agent says next is an
   `ai` item of its own, and the time of the turn stands at the last one.
-- `{k: "note", text}`: a line of Flare's own. Also what was refused: a form that no chat can show, a model, a mode.
+- `{k: "note", text}`: a line of Flare's own. Also what was refused: a form that no chat can show, a model, a mode. Also
+  when a used-up limit resets.
 
 A kind that the page does not know is drawn as nothing.
 

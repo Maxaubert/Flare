@@ -846,3 +846,78 @@ fn work_that_goes_on_after_a_turn_is_said_and_so_is_its_end() {
         assert_eq!(behind(&mut c, done("")), no, "{tool}");
     }
 }
+
+/// The fields are those of the published types for its messages, not of a recording: no limit was reached for this.
+#[test]
+fn a_failed_turn_says_why_when_the_tool_does() {
+    let says = |error: Value, status: Value| {
+        let mut c = Claude::default();
+        let words = json!([{"type": "text", "text": "You reached your limit"}]);
+        let lines = [
+            json!({"type": "assistant", "error": error, "message": {"id": "x", "model": "<synthetic>", "content": words}}),
+            json!({"type": "result", "subtype": "success", "is_error": true, "result": "You reached your limit",
+                "api_error_status": status}),
+        ];
+        let mut got = feed(&mut c, &lines);
+        assert_eq!(got.remove(0), Event::Text("You reached your limit".into()));
+        // The next turn starts with none.
+        let broke =
+            json!({"type": "result", "subtype": "error_during_execution", "is_error": true});
+        assert_eq!(feed(&mut c, &[broke]).len(), 1);
+        got
+    };
+    let why = |w: &str| Event::Why(w.into());
+    let end = || Event::TurnEnd(End::Failed("You reached your limit".into()));
+    assert_eq!(
+        says(json!("rate_limit"), json!(429)),
+        [why("rate_limit"), end()]
+    );
+    assert_eq!(
+        says(json!("authentication_failed"), json!(401)),
+        [why("authentication_failed"), end()]
+    );
+    assert_eq!(says(Value::Null, json!(429)), [why("rate_limit"), end()]);
+    // The words alone say nothing.
+    assert_eq!(says(Value::Null, Value::Null), [end()]);
+}
+
+/// The error of a try that went well after all is no reason.
+#[test]
+fn a_turn_that_ended_well_has_no_reason() {
+    let mut c = Claude::default();
+    let failed =
+        json!({"type": "assistant", "error": "rate_limit", "message": {"id": "x", "content": []}});
+    let well = json!({"type": "assistant", "message": {"id": "y", "content": []}});
+    let broke = json!({"type": "result", "subtype": "error_during_execution", "is_error": true});
+    assert_eq!(
+        feed(&mut c, &[failed.clone(), done("")]),
+        [Event::TurnEnd(End::Done)]
+    );
+    assert_eq!(feed(&mut c, &[failed, well, broke]).len(), 1);
+}
+
+#[test]
+fn how_full_the_context_is_goes_with_a_compact_and_with_the_session() {
+    let answer = [
+        json!({"type": "stream_event", "event": {"type": "message_start", "message": {"id": "a", "model": "m", "usage": {"input_tokens": 90}}}}),
+        json!({"type": "stream_event", "event": {"type": "message_delta", "usage": {"output_tokens": 10}}}),
+    ];
+    let init =
+        |s: &str| json!({"type": "system", "subtype": "init", "session_id": s, "model": "m"});
+    let compact = json!({"type": "system", "subtype": "compact_boundary", "session_id": "s"});
+    for next in [compact, init("t")] {
+        let mut c = Claude::default();
+        feed(&mut c, &[init("s")]);
+        let full = feed(&mut c, &answer);
+        let used = |e: &Event| match e {
+            Event::Usage(u) => Some(u.context),
+            _ => None,
+        };
+        assert_eq!(full.iter().find_map(used), Some(Some(100)));
+        let after = feed(&mut c, std::slice::from_ref(&next));
+        assert_eq!(after.iter().find_map(used), Some(None), "{next}");
+        // Said once.
+        let again = feed(&mut c, std::slice::from_ref(&next));
+        assert_eq!(again.iter().find_map(used), None);
+    }
+}

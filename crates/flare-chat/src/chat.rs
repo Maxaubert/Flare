@@ -282,7 +282,8 @@ impl Chat {
     pub fn state(&self) -> State {
         if !self.asks.is_empty() {
             State::NeedsYou
-        } else if self.running || !self.sent.is_empty() {
+        } else if self.running || !self.sent.is_empty() || self.open() {
+            // An answer that is being written is work too when no message began it: a task of its own woke it.
             State::Working
         } else {
             State::Idle
@@ -432,7 +433,7 @@ impl Chat {
                 self.no_asks();
             }
             // For who holds the session (`crate::writer`), and for who ends a quiet process.
-            Event::Gone | Event::Behind(_) => {}
+            Event::Gone | Event::Behind(_) | Event::Why(_) => {}
         }
     }
 
@@ -889,6 +890,15 @@ mod tests {
             (c.state(), &c.items[1]),
             (State::Idle, &answer("Hello", Some(End::Done)))
         );
+    }
+
+    #[test]
+    fn a_turn_that_no_message_began_is_work_while_it_writes() {
+        let mut c = Chat::default();
+        play(&mut c, &[Event::Text("The build is done".into())]);
+        assert_eq!(c.state(), State::Working);
+        play(&mut c, &[Event::TurnEnd(End::Done)]);
+        assert_eq!((c.state(), c.items.len()), (State::Idle, 1));
     }
 
     #[test]

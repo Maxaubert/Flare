@@ -18,12 +18,12 @@ use crate::pr_news::{Answer, Heard, OWN_AFTER_S, PrFacts};
 use crate::usage_feed::{Limit, Report};
 use flare_settings::agent_prefs::{set_auto_switch_on, set_limit_continue_on, set_pr_tell_on};
 
-const T0: i64 = 1_796_000_000;
-const RESET: i64 = T0 + 3_600;
-const WORDS: &str = "Continue where you left off.";
+pub(super) const T0: i64 = 1_796_000_000;
+pub(super) const RESET: i64 = T0 + 3_600;
+pub(super) const WORDS: &str = "Continue where you left off.";
 
 /// The window's wall clock is the test's from here on.
-fn wall(f: &Fx) -> Rc<Cell<i64>> {
+pub(super) fn wall(f: &Fx) -> Rc<Cell<i64>> {
     let at = Rc::new(Cell::new(T0));
     let c = Rc::clone(&at);
     f.ctl
@@ -33,12 +33,12 @@ fn wall(f: &Fx) -> Rc<Cell<i64>> {
     at
 }
 
-fn switch(f: &Fx, on: bool) {
+pub(super) fn switch(f: &Fx, on: bool) {
     set_limit_continue_on(&f.prefs, on);
     f.pump();
 }
 
-fn go_to(f: &Fx, wall: &Rc<Cell<i64>>, at: i64) {
+pub(super) fn go_to(f: &Fx, wall: &Rc<Cell<i64>>, at: i64) {
     wall.set(at);
     later(f, 100);
 }
@@ -59,7 +59,7 @@ fn limited(f: &Fx, cwd: &str) {
 }
 
 /// The usage call answers at `at`: the 5-hour limit, and a weekly one with room.
-fn usage(f: &Fx, at: i64, used: f32, resets_at: i64) {
+pub(super) fn usage(f: &Fx, at: i64, used: f32, resets_at: i64) {
     let account = f.ctl.borrow().quick.api.account();
     f.ctl
         .borrow_mut()

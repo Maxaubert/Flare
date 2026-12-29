@@ -5856,6 +5856,14 @@ impl AppCtl {
                 }
                 // The tab's own context, for its menu's "Compact" row (rule 1531) and, when chosen, its row's second
                 // line (rule 1819): the quick view is not drawn for it (rule 1418).
+                // A chat's agent says its context and its model to the chat itself: two sources would take turns.
+                let (context, about) = if self.is_chat(&tab) {
+                    let model = crate::usage_feed::WordNews::Keep;
+                    let keep = crate::usage_feed::ContextNews::Keep;
+                    (keep, crate::usage_feed::AboutNews { model, ..about })
+                } else {
+                    (context, about)
+                };
                 self.set_context(&tab, context);
                 // So are its model and effort (rule 1820).
                 self.set_about(&tab, about);
@@ -7751,6 +7759,7 @@ mod tests {
     }
 
     mod chat_run_tests;
+    mod chat_state_tests;
     mod chat_view_tests;
     #[cfg(target_os = "macos")]
     mod ctl_socket_tests;

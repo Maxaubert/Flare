@@ -438,7 +438,7 @@ pub fn tab_rows(
         let (after, asks) = if t.busy {
             (AFTER_TURN, ASKS_FIRST)
         } else {
-            ("", "")
+            (context.as_str(), "")
         };
         children.push(row(COMPACT_TAB, after, false, Pick::CompactTab));
         children.push(row(END_TAB, asks, false, Pick::EndTab));

@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use flare_agent::indicator::ChatMark;
 use flare_agent::kinds::AgentKind;
 use flare_chat::chat::{State, Unsent};
 use flare_chat::claude::{ClaudeTalk, Start};
@@ -29,6 +30,7 @@ use flare_shells::env::PluginEnv;
 use flare_shells::resume::ACCOUNT_SWITCH;
 use flare_term::session::AgentEnv;
 
+use crate::agent_hub::{ChatAsk, ChatWords};
 use crate::agent_send::{CHAT_CANNOT, ChatPort, ChatSend};
 use crate::appctl::{Post, UiMsg};
 
@@ -57,6 +59,10 @@ pub const ONLY_CLAUDE: &str = "Only Claude can chat here yet.";
 /// The folder question.
 pub const FOLDER_ASK: &str = "Start Claude in this folder?";
 pub const FOLDER_WHY: &str = "Its files can run commands, also before Claude asks you anything.";
+/// What a chat asks when it has a plan.
+pub const PLAN_ASK: &str = "Start with this plan?";
+/// Claude's word for a turn that its usage limit ended.
+pub const LIMIT: &str = "rate_limit";
 /// Why the chat takes no message of Flare's own now.
 pub const CHAT_BUSY: &str = "This chat is busy";
 
@@ -348,6 +354,13 @@ pub struct Talk {
     /// Compact, and then end, once the turn is over.
     then_compact: bool,
     then_end: bool,
+    /// How the last turn ended, until [`Desk::says`] tells it, and why it failed.
+    ended: Option<ChatMark>,
+    why: Option<String>,
+    /// What was told last, with the question's id.
+    told: Option<(ChatMark, Option<String>)>,
+    /// Its limit is used up, and the chat has not said when it resets.
+    limited: bool,
     /// When something happened last, and when it was told to end.
     last: u64,
     ending: Option<u64>,
@@ -395,6 +408,10 @@ impl Talk {
             behind: false,
             then_compact: false,
             then_end: false,
+            ended: None,
+            why: None,
+            told: None,
+            limited: false,
             last: 0,
             ending: None,
             listing: None,
@@ -498,6 +515,84 @@ impl Desk {
         self.talks.get_mut(tab)
     }
 
+    /// What the agent of `tab` does now, for the tab's mark, and what it asks. None: nothing new.
+    pub fn says(&mut self, tab: &str) -> Option<(ChatMark, Option<ChatAsk>)> {
+        let t = self.talks.get_mut(tab)?;
+        let mut ask = None;
+        let mark = match t.chat.state() {
+            State::NeedsYou => {
+                ask = t.chat.asks.first().map(ask_of);
+                ChatMark::Question
+            }
+            State::Working => {
+                (t.ended, t.limited) = (None, false);
+                ChatMark::Working
+            }
+            State::Idle => match (t.ended.take(), &t.told) {
+                (Some(end), _) => {
+                    t.limited = end
+                        == ChatMark::Failed {
+                            kind: Some(LIMIT.into()),
+                        };
+                    t.told = None;
+                    end
+                }
+                // It ended with no word about how.
+                (None, Some((ChatMark::Working | ChatMark::Question, _))) => ChatMark::Stopped,
+                (None, _) => return None,
+            },
+        };
+        let told = Some((mark.clone(), ask.as_ref().map(|a| a.id.clone())));
+        if t.told == told {
+            return None;
+        }
+        t.told = told;
+        Some((mark, ask))
+    }
+
+    /// How much of its context `tab` uses, in percent, as the agent said it. None: not known now.
+    pub fn context(&self, tab: &str) -> Option<f32> {
+        let u = self.talks.get(tab)?.chat.usage;
+        let (used, max) = (u.context?, u.window.filter(|w| *w > 0)?);
+        Some((used as f64 * 100.0 / max as f64).clamp(0.0, 100.0) as f32)
+    }
+
+    /// The id of the model that answers in `tab`, once it is known.
+    pub fn model(&self, tab: &str) -> Option<&str> {
+        let c = &self.talks.get(tab)?.chat;
+        c.model_pick().or(Some(&c.model)).filter(|m| !m.is_empty())
+    }
+
+    /// The chats that stopped at a limit and did not say yet when it resets.
+    pub fn limited(&self) -> Vec<String> {
+        let all = self.talks.iter().filter(|(_, t)| t.limited);
+        all.map(|(id, _)| id.clone()).collect()
+    }
+
+    /// A line of Flare's own about that.
+    pub fn limit_note(&mut self, tab: &str, words: &str) {
+        if let Some(t) = self.talks.get_mut(tab) {
+            t.limited = false;
+            t.chat.note(words);
+            self.touch(tab);
+        }
+    }
+
+    /// The account of `tab` is to change: a process that rests ends. True: none runs, so the next one can have the new
+    /// account. One that works, asks, or left work behind goes on until it rests.
+    pub fn rests(&mut self, tab: &str, now: u64) -> bool {
+        let Some(t) = self.talks.get(tab) else {
+            return true;
+        };
+        if t.step == Step::On && !t.busy() && !t.behind {
+            self.finish(tab, now);
+            self.touch(tab);
+        }
+        self.talks
+            .get(tab)
+            .is_some_and(|t| matches!(t.step, Step::Off | Step::Shell(_)))
+    }
+
     /// What the page needs to hear of `tab`, which it shows.
     pub fn news(&mut self, tab: &str, now: u64) -> Vec<serde_json::Value> {
         let Some(t) = self.talks.get_mut(tab) else {
@@ -586,6 +681,7 @@ impl Desk {
             t.chat.apply(Event::NotTaken(id));
         }
         t.chat.apply(Event::TurnEnd(End::Stopped));
+        t.ended = Some(ChatMark::Stopped);
         match t.step {
             Step::Start => {
                 self.runs.kill(t.n);
@@ -915,6 +1011,11 @@ impl Desk {
         };
         t.waits.clear();
         (t.then_compact, t.then_end) = (false, false);
+        // The person's own no is no failure.
+        t.ended = Some(match why {
+            FOLDER_NO => ChatMark::Stopped,
+            _ => ChatMark::Failed { kind: None },
+        });
         t.off();
         t.chat.apply(Event::Closed {
             error: Some(why.to_string()),
@@ -969,7 +1070,16 @@ impl Desk {
                 t.head.offers = Offers::Ready;
                 t.chat.apply(Event::Commands(all));
             }
+            Event::Why(why) => t.why = Some(why),
             Event::TurnEnd(end) => {
+                let kind = t.why.take();
+                match &end {
+                    End::Failed(_) => t.ended = Some(ChatMark::Failed { kind }),
+                    End::Stopped => t.ended = Some(ChatMark::Stopped),
+                    // A turn of its own that did nothing (after a resume) ends no work.
+                    End::Done if t.chat.state() != State::Idle => t.ended = Some(ChatMark::Done),
+                    End::Done => {}
+                }
                 t.chat.apply(Event::TurnEnd(end));
                 self.give_back(tab);
                 self.after_turn(tab, now);
@@ -1047,6 +1157,13 @@ impl Desk {
         if t.step != Step::End {
             t.waits.clear();
         }
+        if t.chat.state() != State::Idle {
+            t.ended = Some(match t.step {
+                Step::End => ChatMark::Stopped,
+                _ => ChatMark::Failed { kind: None },
+            });
+        }
+        t.why = None;
         t.step = Step::End;
         t.head.starting = false;
         t.behind = false;
@@ -1242,6 +1359,29 @@ impl Talk {
             (Step::End, Some(at)) => Some((at + END_MS).saturating_sub(now)),
             _ => None,
         }
+    }
+}
+
+/// What the tab says of a question: its words, or what a yes is for. Never the command or the text itself.
+fn ask_of(a: &Ask) -> ChatAsk {
+    let words = match &a.kind {
+        AskKind::Questions(all) => {
+            let first = all.first();
+            let words = first.map(|q| {
+                if q.text.is_empty() {
+                    &q.header
+                } else {
+                    &q.text
+                }
+            });
+            ChatWords::Choice(words.map(|w| w.trim().to_string()).unwrap_or_default())
+        }
+        AskKind::Permission { title, .. } => ChatWords::Permission(title.clone()),
+        AskKind::Plan { .. } => ChatWords::Permission(PLAN_ASK.to_string()),
+    };
+    ChatAsk {
+        id: a.id.clone(),
+        words,
     }
 }
 

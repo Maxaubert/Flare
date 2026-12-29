@@ -52,6 +52,18 @@ fn done() {
     out(&json!({"type": "result", "subtype": "success", "result": ""}));
 }
 
+/// The service refuses the turn for the usage limit: the error is a message of its own, as the published types say.
+fn limit() {
+    let words = "You reached your limit";
+    out(
+        &json!({"type": "assistant", "error": "rate_limit", "message": {"id": "limit", "model": "<synthetic>",
+        "content": [{"type": "text", "text": words}]}}),
+    );
+    out(
+        &json!({"type": "result", "subtype": "success", "is_error": true, "result": words, "api_error_status": 429}),
+    );
+}
+
 fn asks(id: &str, tool: &str, input: &Value) {
     out(
         &json!({"type": "control_request", "request_id": id, "request":
@@ -79,6 +91,7 @@ fn stand_in() {
         .position(|a| a == "--session-id" || a == "--resume");
     let mut session = args[at.expect("a session") + 1].clone();
     let mut asked = 0;
+    let mut limited = false;
     for l in std::io::stdin().lines().map_while(Result::ok) {
         let l: Value = serde_json::from_str(&l).expect("json");
         match l["type"].as_str() {
@@ -114,7 +127,7 @@ fn stand_in() {
                     session = uuid::Uuid::new_v4().to_string();
                 }
                 out(
-                    &json!({"type": "system", "subtype": "init", "session_id": session, "model": "m",
+                    &json!({"type": "system", "subtype": "init", "session_id": session, "model": "claude-opus-5-6",
                     "permissionMode": "default"}),
                 );
                 if said == "deaf" {
@@ -126,6 +139,11 @@ fn stand_in() {
                 );
                 asked += 1;
                 let id = format!("q{asked}");
+                limited |= said == "limit";
+                if limited {
+                    limit();
+                    continue;
+                }
                 match said.as_str() {
                     "run" => asks(&id, "Bash", &json!({"command": "ls"})),
                     "which" => asks(
@@ -136,6 +154,25 @@ fn stand_in() {
                     ),
                     "plan" => asks(&id, "ExitPlanMode", &json!({"plan": "First this."})),
                     "wait" => {}
+                    "account" => {
+                        let folder = std::env::var("CLAUDE_CONFIG_DIR").unwrap_or_default();
+                        let last = folder.rsplit(['/', '\\']).next().unwrap_or_default();
+                        text(&format!("account {last}"));
+                        done();
+                    }
+                    "used" => {
+                        out(
+                            &json!({"type": "stream_event", "event": {"type": "message_start", "message":
+                            {"id": "u", "model": "claude-opus-5-6", "usage": {"input_tokens": 40}}}}),
+                        );
+                        out(
+                            &json!({"type": "stream_event", "event": {"type": "message_delta", "usage": {"output_tokens": 2}}}),
+                        );
+                        out(
+                            &json!({"type": "result", "subtype": "success", "result": "Used", "usage": {"input_tokens": 40},
+                            "modelUsage": {"claude-opus-5-6": {"contextWindow": 100}}}),
+                        );
+                    }
                     "die" => {
                         eprintln!("It broke");
                         std::process::exit(3);
@@ -173,11 +210,11 @@ fn stand_in() {
 // ---- the room ---------------------------------------------------------------------------------------------------------
 
 /// A window with one chat tab in a real folder, whose page is up.
-struct Room {
-    w: World,
-    dir: tempfile::TempDir,
+pub(super) struct Room {
+    pub(super) w: World,
+    pub(super) dir: tempfile::TempDir,
     /// The chat's tab.
-    id: String,
+    pub(super) id: String,
     /// The person trusts every folder in the agent itself.
     trusts: Arc<AtomicBool>,
     /// The agent is on this computer.
@@ -186,7 +223,7 @@ struct Room {
     lists: Arc<AtomicUsize>,
 }
 
-fn window_with_chats() -> Room {
+pub(super) fn window_with_chats() -> Room {
     #[cfg(target_os = "macos")]
     flare_proc::guard::use_test_entry("appctl::tests::mods_tests::plugin_install::guard_entry")
         .expect("a guard");
@@ -232,7 +269,7 @@ fn window_with_chats() -> Room {
     }
 }
 
-fn room() -> Room {
+pub(super) fn room() -> Room {
     let mut r = window_with_chats();
     r.id = r.chat_in(r.dir.path());
     r.w.page_ready();
@@ -240,7 +277,7 @@ fn room() -> Room {
 }
 
 impl Room {
-    fn chat_in(&self, dir: &Path) -> String {
+    pub(super) fn chat_in(&self, dir: &Path) -> String {
         let dir = dir.to_str().unwrap();
         let id = self.w.f.ctl.borrow_mut().open_folder(dir);
         self.w.f.ctl.borrow_mut().set_chat_tab(&id, true);
@@ -248,31 +285,31 @@ impl Room {
         id
     }
 
-    fn desk(&self) -> Rc<RefCell<Desk>> {
+    pub(super) fn desk(&self) -> Rc<RefCell<Desk>> {
         self.w.f.ctl.borrow().chats.as_ref().unwrap().desk()
     }
 
-    fn page(&self, m: &Value) {
+    pub(super) fn page(&self, m: &Value) {
         self.w.fake().chat_says(&m.to_string());
         self.w.turn();
     }
 
-    fn say(&self, tab: &str, words: &str) {
+    pub(super) fn say(&self, tab: &str, words: &str) {
         self.page(&json!({"t": "say", "chat": tab, "text": words, "files": []}));
     }
 
-    fn reply(&self, tab: &str, id: &str, how: &str) {
+    pub(super) fn reply(&self, tab: &str, id: &str, how: &str) {
         self.page(&json!({"t": "reply", "chat": tab, "id": id, "how": how}));
     }
 
     /// Time passes for the window.
-    fn later(&self, ms: u64) {
+    pub(super) fn later(&self, ms: u64) {
         self.w.f.clock.set(self.w.f.clock.get() + ms);
         self.w.f.h.advance(ms);
         self.w.turn();
     }
 
-    fn until(&self, what: &str, mut is: impl FnMut(&Room) -> bool) {
+    pub(super) fn until(&self, what: &str, mut is: impl FnMut(&Room) -> bool) {
         let from = Instant::now();
         while from.elapsed() < LONG {
             self.w.turn();
@@ -286,13 +323,13 @@ impl Room {
         panic!("timed out waiting for {what}");
     }
 
-    fn chat<R>(&self, tab: &str, f: impl FnOnce(&Chat) -> R) -> R {
+    pub(super) fn chat<R>(&self, tab: &str, f: impl FnOnce(&Chat) -> R) -> R {
         let desk = self.desk();
         let desk = desk.borrow();
         f(&desk.talk(tab).expect("a chat").chat)
     }
 
-    fn step(&self, tab: &str) -> Step {
+    pub(super) fn step(&self, tab: &str) -> Step {
         self.desk()
             .borrow()
             .talk(tab)
@@ -300,7 +337,7 @@ impl Room {
     }
 
     /// The last answer: its words and its end.
-    fn answer(&self, tab: &str) -> (String, Option<End>) {
+    pub(super) fn answer(&self, tab: &str) -> (String, Option<End>) {
         self.chat(tab, |c| {
             let last = c.items.iter().rev().find_map(|i| match i {
                 Item::Answer { parts, end, .. } => Some((parts, end)),
@@ -316,36 +353,36 @@ impl Room {
         })
     }
 
-    fn answered(&self, tab: &str, words: &str) {
+    pub(super) fn answered(&self, tab: &str, words: &str) {
         self.until(words, |r| {
             r.answer(tab) == (words.to_string(), Some(End::Done))
                 && r.chat(tab, Chat::state) == State::Idle
         });
     }
 
-    fn failed(&self, tab: &str, why: &str) {
+    pub(super) fn failed(&self, tab: &str, why: &str) {
         self.until(why, |r| match r.answer(tab).1 {
             Some(End::Failed(e)) => e.contains(why),
             _ => false,
         });
     }
 
-    fn asked(&self, tab: &str) -> String {
+    pub(super) fn asked(&self, tab: &str) -> String {
         self.until("a question", |r| r.chat(tab, |c| !c.asks.is_empty()));
         self.chat(tab, |c| c.asks[0].id.clone())
     }
 
     /// The arguments of each start in the room's folder.
-    fn starts(&self) -> Vec<String> {
+    pub(super) fn starts(&self) -> Vec<String> {
         let all = std::fs::read_to_string(self.dir.path().join(STARTS)); // sync-ok: test code
         all.unwrap_or_default().lines().map(String::from).collect()
     }
 
-    fn running(&self) -> usize {
+    pub(super) fn running(&self) -> usize {
         self.desk().borrow().runs().count()
     }
 
-    fn said(&self, tab: &str, t: &str) -> Vec<Value> {
+    pub(super) fn said(&self, tab: &str, t: &str) -> Vec<Value> {
         let all = self.w.posts().into_iter();
         all.filter(|m| m["chat"] == tab && m["t"] == t).collect()
     }

@@ -19,7 +19,7 @@ needs. Names and shapes are the same on purpose: carry later changes over by han
 | `writer` | Who writes to a session now: the terminal, the chat, or nobody |
 
 `fb-agents` has no `attach`, `input` and `writer`. There, `Run::start` takes an `adopt` that puts the process in the app's
-job; here `flare_proc` holds it. Its app puts the secrets in Codex's settings itself, and its question ids have no talk in them. Since 2026-12-29 it also has no `Event::NotTaken`, `Model`, `Refused`, `Gone` and `Behind`, and its
+job; here `flare_proc` holds it. Its app puts the secrets in Codex's settings itself, and its question ids have no talk in them. Since 2026-12-29 it also has no `Event::NotTaken`, `Model`, `Refused`, `Gone`, `Why` and `Behind`, and its
 `offers` are in its app.
 
 ## What the app calls
@@ -100,6 +100,11 @@ job; here `flare_proc` holds it. Its app puts the secrets in Codex's settings it
   there: Claude ignores `terminalSequence` in `-p`.
 - `init` comes with the first message only, but a start hook names the session before that (`Event::Session`).
 
+- **Why a turn failed** comes as `Event::Why` right before its `TurnEnd`: Claude's own word (`rate_limit`,
+  `authentication_failed`) from the `error` of its message, else `rate_limit` for a result with `api_error_status` 429. It is
+  never read out of the text. A Codex turn gives none yet.
+- After a `compact_boundary` and in another session `Usage::context` is not known until the next answer.
+
 ## Codex: `codex app-server`, JSON-RPC lines
 
 - `initialize`, `account/read`, then `thread/start` or `thread/resume`, then a `turn/start` per message.
@@ -179,14 +184,41 @@ has open, as a chat or in its terminal, is refused with a line. When Claude does
 refused while a turn or a question is open. "Compact" and "end" wait for the turn. Files, and answers of plugins, are
 refused.
 
+**The marks.** A chat gives its own state to the agent hub (`Desk::says`, `AgentHub::on_chat_state`). The sidebar, the
+notifications, the tooltips, the panels' glow and "Keep the PC awake" read it there, as for every tab. Nothing of the shell,
+of a hook or of the look at the processes moves it.
+
+| The chat | The mark |
+|---|---|
+| A turn runs, or a message waits | working |
+| A question, a permission, a plan or the folder question is open | question, with the question's own words or the permission's title. Never the command |
+| A turn is done | finished, when nobody looks at the tab |
+| The person stopped it, or said no to the folder | none |
+| A turn failed, the agent died, or it could not start | failed, with the word of `Event::Why` |
+
+- What goes on behind a finished turn (`Behind`) is no work: a planned wake-up has no end, and would keep the PC awake for ever.
+  When it wakes the agent, that turn is work again while the answer is written.
+- The word `rate_limit` is known also for the chat in front: "Continue after a usage limit" and "Switch account at the limit" need it.
+
+**The context and the model** of the row and of the menu's "Compact" come from the chat. The plugin's `usage.report` for the same
+tab changes only the effort. The percent is known once Claude said the size of its window, at the end of a first turn.
+
+**A usage limit.** The chat has a note with the time of the reset, once the numbers of the quick view tell it. "Continue after a
+usage limit" sends its message to the chat, three times in a row at most.
+
+**Another Claude account.** A chat that reads the live login keeps its process and follows with its next message, as a
+terminal does (rule 1734). One whose shell has a folder of its own for the account (or an old relay's address, or an account
+that was removed) cannot. It ends once it rests: no turn, no question, nothing behind. Its shell starts again under the new
+account, plain and with no resume, and the next message goes on in the same session.
+
 **Not kept:** a draft lives as long as its tab. A resumed chat shows nothing from before (the plan's part 9).
 
 **By hand, with no real agent:** make an empty folder with a `claude.cmd` in it: `@node <repo>\tools\chat-page\agent.mjs %*`. In a
 shell, put that folder first in `PATH`, set `FLARE_CHAT_TEST=1` and start a build with the feature, with its own profile. With
-"Chat" on in the settings, each new tab is a chat then. The messages `run`, `which`, `plan`, `long` and `die` each do what
+"Chat" on in the settings, each new tab is a chat then. The messages `run`, `which`, `plan`, `long`, `limit`, `used`, `account` and `die` each do what
 their name says.
 
-Tests: `appctl/tests/chat_run_tests.rs`, with this test program itself as the agent.
+Tests: `appctl/tests/chat_run_tests.rs` and `chat_state_tests.rs`, with this test program itself as the agent.
 
 ## Traps
 
@@ -212,6 +244,8 @@ Only read in the published types (Agent SDK 0.3.326, Codex's own schema), and no
   just after a turn's end
 - what a real Codex says of a model that it refuses (the words in the tests are made up), and
   `skills/list` from Flare (Flare Browser uses it)
+- the `error` and `api_error_status` of a turn that a usage limit ended: no limit was reached for a recording
+- that a running chat uses a new live login on its next request: seen with a stand-in server only
 - whether a no to `elicitation` as a plain error is what Claude expects
 - Codex's token numbers, its secret questions, and whether its `cacheWriteInputTokens` is a part of `inputTokens`
 - more than one picture in a message, and the size limits

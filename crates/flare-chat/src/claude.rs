@@ -189,6 +189,8 @@ pub struct Claude {
     used: Tokens,
     context: Option<u64>,
     windows: HashMap<String, u64>,
+    /// Why the service refused this turn ([`Event::Why`]), empty when it did not.
+    why: String,
     /// What goes on behind the turns.
     behind: Behind,
 }
@@ -387,7 +389,19 @@ impl Claude {
         if agent && matches!(kind.as_str(), "assistant" | "user" | "stream_event") {
             return behind.into_iter().collect();
         }
+        let had = self.session.clone();
         let mut out = self.names(&m, &kind, &sub);
+        // Another session, or one made smaller: how full it is now comes with its next answer.
+        let moved = !had.is_empty() && had != self.session;
+        if (moved || sub == "compact_boundary" && kind == "system") && self.context.take().is_some()
+        {
+            self.used = Tokens::default();
+            out.push(Event::Usage(Usage {
+                turn: None,
+                context: None,
+                window: self.windows.get(bare(&self.model)).copied(),
+            }));
+        }
         out.extend(behind);
         self.turn |= matches!(kind.as_str(), "assistant" | "stream_event");
         out.extend(match kind.as_str() {
@@ -405,6 +419,8 @@ impl Claude {
                 // The answer of a slash command of its own: no model wrote it.
                 let own = m["message"]["model"] == "<synthetic>";
                 let took = own.then(|| self.took_early()).flatten();
+                // An error of the service comes as a message of its own, with a word for what it is.
+                self.why = text(&m["error"]);
                 let whole = self.whole(&m["message"]);
                 took.into_iter().chain(whole).collect()
             }
@@ -699,6 +715,10 @@ impl Claude {
             }
             out.push(Event::AskGone(id));
         }
+        let mut why = std::mem::take(&mut self.why);
+        if why.is_empty() && m["api_error_status"] == 429 {
+            why = "rate_limit".to_string();
+        }
         let last = text(&m["result"]);
         let end = if stopped && m["subtype"] != "success" {
             End::Stopped
@@ -733,6 +753,9 @@ impl Claude {
         // The turn was over before the stop came: the messages that waited were stopped.
         let late = end != End::Stopped && !drops.is_empty();
         out.extend(drops.into_iter().map(Event::NotTaken));
+        if matches!(end, End::Failed(_)) && !why.is_empty() {
+            out.push(Event::Why(why));
+        }
         out.push(Event::TurnEnd(end));
         out.extend(late.then_some(Event::TurnEnd(End::Stopped)));
         out

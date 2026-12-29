@@ -1104,6 +1104,7 @@ impl AppCtl {
             }
         });
         self.quick_redraw();
+        self.chat_limits();
         // The account switch reads the answer first, then a stopped tab (never the other way round).
         if self.auto_msg.limits.active() {
             self.claude_step();

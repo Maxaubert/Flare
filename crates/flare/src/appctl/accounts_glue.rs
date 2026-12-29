@@ -997,6 +997,7 @@ impl AppCtl {
             .map(|t| self.move_facts(&t.id))
             .collect();
         self.account_moves.switch(to, &tabs);
+        self.chat_accounts_switch();
         self.account_moves_step();
     }
 
@@ -1123,6 +1124,7 @@ impl AppCtl {
     /// accounts change.
     pub(super) fn account_moves_step(&mut self) {
         self.account_shells_step();
+        self.chat_accounts_step();
         self.account_orphans_step();
         self.account_folders_step();
         if !self.account_moves.active() {

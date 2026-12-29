@@ -47,6 +47,22 @@ const REMOTE_ATTACH_QUIET_MS: u64 = 3000;
 /// Sonara's connect, write and read each get this long (PT: 1500 ms).
 const SONARA_TIMEOUT: Duration = Duration::from_millis(1500);
 
+/// What a chat asks the person now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChatAsk {
+    /// Its own id: two questions with the same words are two.
+    pub id: String,
+    pub words: ChatWords,
+}
+
+/// Its words: a question's own, or the line of a permission. Never the command or the text it is about.
+#[cfg_attr(not(any(test, feature = "chat")), allow(dead_code))] // the chat's own code says them
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChatWords {
+    Choice(String),
+    Permission(String),
+}
+
 /// `TabHost::handle`.
 pub type HandleOf = dyn Fn(&str) -> Option<Arc<TermHandle>>;
 /// A tab's `FLARE_TAB_ID`.
@@ -345,6 +361,8 @@ pub struct AgentHub {
     /// The tabs shown as a chat: their marks are the chat's to move. Nothing the shell behind one says, and no look at
     /// its processes, touches them.
     chats: HashSet<String>,
+    /// What the chats that ask are asking, as they said it.
+    chat_asks: HashMap<String, ChatAsk>,
     /// Each tab's question state while it lasts (question bridge, phase 1): when it began, and a count of the
     /// questions shown in it, for the pending question's id. Gone when the question goes. Kept in step after every
     /// indicator event, not once a batch, so a question, work and a question in one batch are two questions.
@@ -405,6 +423,7 @@ impl AgentHub {
             remote_kind: HashMap::new(),
             hidden: HashSet::new(),
             chats: HashSet::new(),
+            chat_asks: HashMap::new(),
             question_recs: HashMap::new(),
             unread_no_record: std::cell::RefCell::new(HashSet::new()),
             question_count: 0,
@@ -693,6 +712,14 @@ impl AgentHub {
                 .get(tab)
                 .map_or(Shown::Unknown, |t| Shown::Choice(t));
         }
+        // So is a chat's: the screen is a shell's.
+        if self.chats.contains(tab) {
+            return match self.chat_asks.get(tab).map(|a| &a.words) {
+                Some(ChatWords::Choice(t)) if !t.is_empty() => Shown::Choice(t),
+                Some(ChatWords::Permission(l)) if !l.is_empty() => Shown::Permission(l),
+                _ => Shown::Unknown,
+            };
+        }
         let since = self.question_recs.get(tab).map_or(0, |r| r.since);
         let watch = self
             .watches
@@ -980,6 +1007,12 @@ impl AgentHub {
         if self.remote.contains(tab) {
             return self.remote_question.get(tab).cloned();
         }
+        if self.chats.contains(tab) {
+            return match self.shown(tab) {
+                crate::pending_question::Screen::Choice(t) => Some(t.to_string()),
+                _ => None,
+            };
+        }
         match self.watches.get(tab)?.current()? {
             ShownQuestion::Text(t) | ShownQuestion::Numbered { text: t, .. } => Some(t.clone()),
             ShownQuestion::Review => None,
@@ -1215,6 +1248,9 @@ impl AgentHub {
         let now = self.now();
         self.note_tab(tab);
         let was = self.chats.remove(tab);
+        if chat.is_none() {
+            self.chat_asks.remove(tab);
+        }
         let gone = |hub: &mut Self| {
             hub.ind_handle(
                 now,
@@ -1514,6 +1550,7 @@ impl AgentHub {
         self.remote_kind.remove(tab);
         self.hidden.remove(tab);
         self.chats.remove(tab);
+        self.chat_asks.remove(tab);
         self.question_recs.remove(tab);
         self.hook_questions.remove(tab);
         self.turn_counts.remove(tab);
@@ -1870,7 +1907,59 @@ impl AgentHub {
         let c = self.counts.entry(tab.to_string()).or_default();
         c.prompt_hooks += 1;
         c.typed += u64::from(person);
+        *self.turn_counts.entry(tab.to_string()).or_default() += 1;
         self.changed = true;
+    }
+
+    /// The chat `tab` says what its agent does now, and what it asks. Only a chat's word counts here: a tab that is a
+    /// terminal has the marks of its hooks and its screen.
+    #[cfg(any(test, feature = "chat"))]
+    pub fn on_chat_state(
+        &mut self,
+        tab: &str,
+        mark: flare_agent::indicator::ChatMark,
+        ask: Option<ChatAsk>,
+    ) {
+        use flare_agent::indicator::ChatMark;
+        if !self.chats.contains(tab) {
+            return;
+        }
+        let now = self.now();
+        let mark = match mark {
+            // The word goes to the log and to the tooltip.
+            ChatMark::Failed { kind } => ChatMark::Failed {
+                kind: kind.filter(|k| flare_agent::signal::is_plain_kind(k)),
+            },
+            m => m,
+        };
+        if !matches!(mark, ChatMark::Working | ChatMark::Question) {
+            *self.turn_counts.entry(tab.to_string()).or_default() += 1;
+        }
+        let had = match ask {
+            Some(a) => {
+                let id = a.id.clone();
+                let had = self.chat_asks.insert(tab.to_string(), a);
+                had.filter(|h| h.id != id)
+            }
+            None => self.chat_asks.remove(tab),
+        };
+        // The next question is another one, also with the same words.
+        if had.is_some() {
+            self.question_recs.remove(tab);
+        }
+        self.ind.chat_mark(now, tab, mark);
+        self.stamp_state(tab);
+        self.changed = true;
+        self.settle(now);
+    }
+
+    /// The shell behind the chat `tab` was started again in `cwd`: it has shown no prompt yet, and nothing of the chat
+    /// went with the old one.
+    #[cfg(any(test, feature = "chat"))]
+    pub fn on_chat_shell(&mut self, tab: &str, cwd: &str) {
+        self.folders.insert(tab.to_string(), cwd.to_string());
+        self.prompt_fresh.remove(tab);
+        self.typed_since_start.remove(tab);
     }
 
     /// How many times something was typed in the tab, Flare's own typing included.
@@ -1954,8 +2043,8 @@ impl AgentHub {
             .union(self.ind.question_ids())
             .collect();
         let count = |t: &str| {
-            self.ind
-                .is_hooked(t)
+            // A chat counts its turns itself.
+            (self.ind.is_hooked(t) || self.chats.contains(t))
                 .then(|| self.turn_counts.get(t).copied().unwrap_or(0))
         };
         let mut turns: flare_surfaces::agent_glow::Turns = self
@@ -4535,6 +4624,74 @@ mod tests {
             .queue_poll_answer("a", true, Some(DetectedAgent::Claude));
         r.hub.drain_poll();
         assert!(r.hub.agent_here("a"));
+    }
+
+    /// A chat's own word is its state everywhere: the mark, the words of its question for the tooltip, the notification and
+    /// a plugin, the end, and the panels' turns. No hook tells the question a second time.
+    #[test]
+    fn a_chat_gives_its_state_and_its_words_itself() {
+        use flare_agent::indicator::ChatMark;
+        let ask = |id: &str, words| {
+            Some(ChatAsk {
+                id: id.into(),
+                words,
+            })
+        };
+        let line = || ChatWords::Permission("Run a command".into());
+        let mut r = claude_rig();
+        r.hub.on_chat_state("a", ChatMark::Question, None);
+        assert!(!r.hub.question_up("a"), "it is a terminal");
+        r.hub.set_chat("a", Some((DetectedAgent::Claude, None)));
+        r.hub.on_chat_message("a", true);
+        r.hub.on_chat_state("a", ChatMark::Working, None);
+        assert!(r.hub.working("a") && r.hub.turn_ids()["a"].on);
+        r.hub
+            .on_chat_state("a", ChatMark::Question, ask("1", line()));
+        let first = r.hub.pending_question("a").expect("asking");
+        assert_eq!(first["kind"], "permission");
+        assert_eq!(first["text"], "Run a command");
+        assert_eq!(r.hub.asked_words("a").as_deref(), Some("Run a command"));
+        assert_eq!(r.hub.question_text("a"), None, "as for a terminal");
+        assert_eq!(r.hub.question_tabs(), ["a"]);
+        // The hooks of the same agent say it as well.
+        r.hub.on_hook_question("a", perm_report("ls"));
+        r.hub.on_host_events(&[signal("a", "question")]);
+        r.hub.queue_poll_answer("a", false, None);
+        r.hub.drain_poll();
+        assert_eq!(r.hub.pending_question("a").as_ref(), Some(&first));
+        // Another one with the same words.
+        r.hub
+            .on_chat_state("a", ChatMark::Question, ask("2", line()));
+        assert_ne!(r.hub.pending_question("a").unwrap()["id"], first["id"]);
+        let which = ChatWords::Choice("Which colour?".into());
+        r.hub
+            .on_chat_state("a", ChatMark::Question, ask("3", which));
+        assert_eq!(r.hub.question_text("a").as_deref(), Some("Which colour?"));
+        let turns = r.hub.turn_count("a");
+        r.hub.on_chat_state("a", ChatMark::Working, None);
+        assert_eq!(
+            (r.hub.asked_words("a"), r.hub.pending_question("a")),
+            (None, None)
+        );
+        let limit = ChatMark::Failed {
+            kind: Some("rate_limit".into()),
+        };
+        r.hub.on_chat_state("a", limit, None);
+        assert_eq!(r.hub.ended_tabs(), [("a".to_string(), EndKind::Limit)]);
+        assert_eq!(r.hub.turn_count("a"), turns + 1);
+        assert_eq!(r.hub.listed_state("a").unwrap().0, "failed");
+        // A word that is none is not kept.
+        let odd = ChatMark::Failed {
+            kind: Some("Some text".into()),
+        };
+        r.hub.on_chat_state("a", odd, None);
+        assert_eq!(r.hub.failed_kind("a"), None);
+        // A terminal again: nothing of it stays.
+        r.hub
+            .on_chat_state("a", ChatMark::Question, ask("4", line()));
+        r.hub.set_chat("a", None);
+        assert_eq!(r.hub.asked_words("a"), None);
+        assert!(!r.hub.question_up("a"));
     }
 
     /// Rules 1440 and 1442, on a local tab as it runs: the state hook, the screen's permission line and the hook's report

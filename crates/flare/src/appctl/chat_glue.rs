@@ -27,6 +27,9 @@ mod off {
             None
         }
         pub(in crate::appctl) fn chat_look(&mut self) {}
+        pub(in crate::appctl) fn chat_limits(&mut self) {}
+        pub(in crate::appctl) fn chat_accounts_switch(&mut self) {}
+        pub(in crate::appctl) fn chat_accounts_step(&mut self) {}
         pub(in crate::appctl) fn chats_close(&self) {}
         pub(in crate::appctl) fn chats_gone(&self, _max: Duration) {}
     }
@@ -35,11 +38,13 @@ mod off {
 #[cfg(any(test, feature = "chat"))]
 mod on {
     use std::cell::RefCell;
+    use std::collections::HashSet;
     use std::path::PathBuf;
     use std::rc::Rc;
     use std::sync::Arc;
     use std::time::Duration;
 
+    use flare_agent::indicator::ChatMark;
     use flare_agent::kinds::AgentKind;
     use flare_chat::page::{Req, Theme, document, parse};
     use flare_settings::chat_prefs::{NewAgentTab, folder_trusted, new_agent_tab, trust_folder};
@@ -50,10 +55,12 @@ mod on {
     use slint::Global;
 
     use crate::agent_send::CHAT_CANNOT;
-    use crate::appctl::{AppCtl, UiMsg};
+    use crate::appctl::{AppCtl, UiMsg, holds_window_close};
     use crate::chat_ctl::{
-        Act, ChatMsg, ChatMsgBox, Desk, Outside, Parts, Port, PortDo, back_message, back_words,
+        Act, ChatMsg, ChatMsgBox, Desk, LIMIT, Outside, Parts, Port, PortDo, back_message,
+        back_words,
     };
+    use crate::usage_feed::{AboutNews, ContextNews, WordNews};
 
     /// What came for the page is sent this long after the first of it, all at once.
     const NEWS_MS: u64 = 30;
@@ -76,6 +83,10 @@ mod on {
         theme: Option<Theme>,
         /// The page's document is set.
         doc: bool,
+        /// A chat's mark moved: the rest of the window follows once the chats' acts are done.
+        told: bool,
+        /// The chats that are to go on under the Claude account in use.
+        moves: HashSet<String>,
     }
 
     impl Chats {
@@ -108,6 +119,8 @@ mod on {
                 quiet_at: None,
                 theme: None,
                 doc: false,
+                told: false,
+                moves: HashSet::new(),
             });
         }
 
@@ -210,6 +223,8 @@ mod on {
                 }
             }
             self.chat_acts(&desk);
+            // One that was to end for another account may be gone by now.
+            self.chat_accounts_step();
             self.chat_arm(&desk);
         }
 
@@ -273,7 +288,12 @@ mod on {
             loop {
                 let acts = desk.borrow_mut().acts();
                 if acts.is_empty() {
-                    return;
+                    let told = |c: &mut Chats| std::mem::take(&mut c.told);
+                    if !self.chats.as_mut().is_some_and(told) {
+                        return;
+                    }
+                    self.chat_told();
+                    continue;
                 }
                 for a in acts {
                     self.chat_act(desk, a);
@@ -325,7 +345,194 @@ mod on {
                 && desk.borrow().page.chat() == tab
         }
 
+        /// The tab's mark, its question's words, its context and its model are what the chat says.
+        fn chat_tells(&mut self, desk: &RefCell<Desk>, tab: &str) {
+            let (says, context, model) = {
+                let mut d = desk.borrow_mut();
+                let says = d.says(tab);
+                (says, d.context(tab), d.model(tab).map(str::to_string))
+            };
+            if let Some((mark, ask)) = says {
+                let limit = matches!(&mark, ChatMark::Failed { kind: Some(k) } if k == LIMIT);
+                self.hub.on_chat_state(tab, mark, ask);
+                if let Some(c) = &mut self.chats {
+                    c.told = true;
+                }
+                if limit {
+                    // For when it resets, if the usage is read now.
+                    self.quick.api.poke();
+                }
+            }
+            self.set_context(tab, context.map_or(ContextNews::Forget, ContextNews::Used));
+            if let Some(id) = model {
+                let name = flare_ctl::text::name_of_model(&id).unwrap_or(id);
+                let news = AboutNews {
+                    model: WordNews::Is(flare_ctl::text::clean_text(&name, 40)),
+                    effort: WordNews::Keep,
+                };
+                self.set_about(tab, news);
+            }
+        }
+
+        /// A chat's mark moved: the row, the notifications, the PC kept awake, and what waits for an agent that rests.
+        fn chat_told(&mut self) {
+            if self.hub.take_changed() {
+                self.sync_model_agents();
+                self.close_flow
+                    .set_busy(holds_window_close(self.hub.working_count()));
+            }
+            self.refresh();
+            self.chat_limits();
+            self.claude_step();
+            self.kick();
+        }
+
+        /// A chat that stopped at a limit says when it resets, as soon as the quick view's own numbers tell it.
+        pub(in crate::appctl) fn chat_limits(&mut self) {
+            let Some(desk) = self.desk() else { return };
+            let tabs = desk.borrow().limited();
+            for tab in tabs {
+                if !self.report_is_for_active_account(&tab) {
+                    continue;
+                }
+                let model = self.usage.about_of(&tab).and_then(|a| a.model.as_deref());
+                let fable = model.is_some_and(|m| m.to_ascii_lowercase().contains("fable"));
+                let Some(at) = self.usage.spent_until(fable, self.auto_msg.now()) else {
+                    continue;
+                };
+                let words = format!("The usage limit resets at {}.", self.auto_time(at));
+                desk.borrow_mut().limit_note(&tab, &words);
+                self.chat_acts(&desk);
+            }
+        }
+
+        // ---- the account ------------------------------------------------------------------------------------------------
+
+        /// The agent of this chat runs under another Claude account than the one in use, and would not follow it by itself:
+        /// its shell has an account's own folder, or an old relay's address. One that reads the live login follows with its
+        /// next message (rule 1734), so its process stays.
+        fn chat_other_account(&self, tab: &str) -> bool {
+            let claude = |c: &ChatTab| c.agent == AgentKind::Claude;
+            let Some(hub) = &self.accounts else {
+                return false;
+            };
+            if !self.model.chat_of(tab).is_some_and(claude) || !self.tab_runs_here(tab) {
+                return false;
+            }
+            let h = hub.borrow();
+            let of = self.tab_claude_account(tab);
+            // Its conversation went with the folder (rule 1602).
+            let lost = h.claude_gone(&of) && self.hub.claude_session(tab).is_some();
+            let other = if h.live_mode() {
+                !self.tab_follows_live(tab)
+            } else {
+                of != h.store().active_id("claude")
+            };
+            h.loaded() && other && !lost
+        }
+
+        fn chat_tabs_all(&self) -> Vec<String> {
+            let all = self.model.state.tabs.iter().map(|t| t.id.clone());
+            all.filter(|id| self.is_chat(id)).collect()
+        }
+
+        /// Claude's account in use changed: the chats that do not follow by themselves are to go on under it.
+        pub(in crate::appctl) fn chat_accounts_switch(&mut self) {
+            let mut all = self.chat_tabs_all();
+            all.retain(|id| self.chat_other_account(id));
+            if let Some(c) = &mut self.chats {
+                c.moves = all.into_iter().collect();
+            }
+        }
+
+        /// Moves them on: a chat at rest ends its process, and its next message starts one under the new account that goes
+        /// on in the same session.
+        pub(in crate::appctl) fn chat_accounts_step(&mut self) {
+            let Some(desk) = self.desk() else { return };
+            // One whose account is not listed any more goes on under the one in use as well (rule 1602).
+            let crossed = self.accounts.as_ref().is_some_and(|h| {
+                let h = h.borrow();
+                h.loaded() && h.store().claude.crossed
+            });
+            if crossed {
+                for id in self.chat_tabs_all() {
+                    let of = self.tab_claude_account(&id);
+                    let hub = self.accounts.as_ref();
+                    let lost = hub.is_some_and(|h| !h.borrow().store().claude.knows(&of));
+                    if lost && let Some(c) = &mut self.chats {
+                        c.moves.insert(id);
+                    }
+                }
+            }
+            let moves: Vec<String> = match &self.chats {
+                Some(c) => c.moves.iter().cloned().collect(),
+                None => return,
+            };
+            if moves.is_empty() {
+                return;
+            }
+            for tab in moves {
+                self.chat_account(&desk, &tab);
+            }
+            self.chat_acts(&desk);
+            self.chat_arm(&desk);
+        }
+
+        fn chat_account(&mut self, desk: &RefCell<Desk>, tab: &str) {
+            let waits = self.chats.as_ref().is_some_and(|c| c.moves.contains(tab));
+            if !waits {
+                return;
+            }
+            let wanted = self.chat_other_account(tab);
+            if wanted {
+                let block = self.accounts.as_ref().and_then(|h| {
+                    let h = h.borrow();
+                    h.move_block("claude", h.store().active_id("claude"))
+                });
+                let now = self.now();
+                if block.is_some() || !desk.borrow_mut().rests(tab, now) {
+                    return;
+                }
+            }
+            if let Some(c) = &mut self.chats {
+                c.moves.remove(tab);
+            }
+            if wanted {
+                self.chat_shell_again(tab);
+            }
+        }
+
+        /// The shell behind the chat `tab` starts again under the account in use, as a plain one: the chat's agent gets
+        /// its variables, and the tab is saved with that account.
+        fn chat_shell_again(&mut self, tab: &str) {
+            let mut all = self.model.state.tabs.iter();
+            let Some(cwd) = all.find(|t| t.id == tab).map(|t| t.cwd.clone()) else {
+                return;
+            };
+            let Some(to) = self.accounts.as_ref().map(|h| {
+                let h = h.borrow();
+                h.store().active_id("claude").to_string()
+            }) else {
+                return;
+            };
+            let mut picks = crate::accounts::picks_of_env(&self.deps.host.tab_env_of(tab));
+            picks.retain(|(ai, _)| ai != "claude");
+            picks.push(("claude".to_string(), to));
+            let env = self.restored_account_env(&picks);
+            if !self.deps.host.respawn_with(tab, &cwd, None, env) {
+                return;
+            }
+            crate::diag_ctl::crumb("account-move", &[("tab", crate::diag_ctl::txt(tab))]);
+            if let Some(h) = self.handle_of(tab) {
+                h.hold_typing(true);
+            }
+            self.note_spawn(tab, &cwd, false);
+            self.hub.on_chat_shell(tab, &cwd);
+            self.refresh();
+        }
+
         fn chat_touch(&mut self, desk: &RefCell<Desk>, tab: &str) {
+            self.chat_tells(desk, tab);
             let shows = self.chat_shows(desk, tab);
             let Some(c) = self.chats.as_mut().filter(|c| shows && !c.news) else {
                 return;
@@ -374,6 +581,8 @@ mod on {
         }
 
         fn chat_shell(&mut self, desk: &RefCell<Desk>, tab: &str) {
+            // A message while its process ended for another account: the next one has that account already.
+            self.chat_account(desk, tab);
             let parts = self.chat_parts(desk, tab);
             let now = self.now();
             if !desk.borrow_mut().shell(tab, parts, now) {
@@ -504,6 +713,7 @@ mod on {
             if let Some(desk) = self.desk() {
                 desk.borrow_mut().close(tab);
             }
+            // What waits for its account finds no chat any more (`chat_other_account`).
         }
 
         /// Flare closes: every agent of a chat ends, and none starts any more.

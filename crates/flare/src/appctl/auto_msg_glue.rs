@@ -384,7 +384,7 @@ impl AppCtl {
         })
     }
 
-    fn auto_time(&self, at: i64) -> String {
+    pub(super) fn auto_time(&self, at: i64) -> String {
         reset_text(at, self.auto_msg.now(), &local_fields)
     }
 }

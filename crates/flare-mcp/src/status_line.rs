@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use flare_ctl::Method;
-use flare_ctl::text::clean_text;
+use flare_ctl::text::{clean_text, name_of_model};
 use serde_json::{Map, Value, json};
 
 use crate::{Channel, FlareChannel, TAB_TOKEN_VAR, hook};
@@ -89,39 +89,9 @@ fn model_name(model: &Value) -> Option<String> {
     let text = |key: &str| model.get(key).and_then(Value::as_str).and_then(word);
     let id = text("id");
     id.as_deref()
-        .and_then(name_of_id)
+        .and_then(name_of_model)
         .or_else(|| text("display_name"))
         .or(id)
-}
-
-/// "claude-sonnet-4-5-20250929" is "Sonnet 4.5": one family word, then numbers, then maybe a date and maybe `[1m]`, which
-/// Claude Code names "(1M context)".
-fn name_of_id(id: &str) -> Option<String> {
-    let (id, long) = match id.strip_suffix("[1m]") {
-        Some(id) => (id, " (1M context)"),
-        None => (id, ""),
-    };
-    let mut parts = id.strip_prefix("claude-")?.split('-');
-    let family = parts.next()?;
-    let mut numbers: Vec<&str> = parts.collect();
-    let digits = |n: &str| n.bytes().all(|b| b.is_ascii_digit());
-    if numbers.last().is_some_and(|n| n.len() == 8 && digits(n)) {
-        numbers.pop();
-    }
-    if numbers.is_empty()
-        || !numbers
-            .iter()
-            .all(|n| matches!(n.len(), 1 | 2) && digits(n))
-        || !family.bytes().all(|b| b.is_ascii_lowercase())
-    {
-        return None;
-    }
-    let (first, rest) = family.split_at_checked(1)?;
-    Some(format!(
-        "{}{rest} {}{long}",
-        first.to_ascii_uppercase(),
-        numbers.join(".")
-    ))
 }
 
 fn pct(v: &Value) -> Option<f64> {
