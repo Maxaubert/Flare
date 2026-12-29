@@ -890,6 +890,45 @@ test('keys for a question that ends by itself reach neither the message nor the 
   await head(p, { asks: [], state: 'idle' });
   await p.type('d');
   assert.equal(await value(p), 'Mine!?acd');
+  // Nor a question that nobody typed in: the last keys were a message.
+  await p.key('Enter');
+  await head(p, { asks: [one('q6')], state: 'needs' });
+  await head(p, { asks: [], state: 'working' });
+  await p.type('e');
+  assert.equal(await value(p), 'e');
+});
+
+test('an Enter for a card that ends by itself sends nothing', 'done', async (p) => {
+  const [ask] = await p.run('CHATS.plays.asks().asks'), all = async () => (await sent(p)).filter((m) => m.t !== 'draft').map(without);
+  await p.type('Mine');
+  await sleep(1700);
+  await head(p, { asks: [ask], state: 'needs' });
+  await sleep(HOLD);
+  await clear(p);
+  await p.type('Not ');
+  await head(p, { asks: [], state: 'working' });
+  await p.type('so');
+  await p.key('Enter');
+  assert.deepEqual([await value(p), await all()], ['Mine\n\nNot so', []]);
+  await sleep(1700);
+  // Nor is it a no to the next card.
+  await head(p, { asks: [{ ...ask, id: 'p2' }], state: 'needs' });
+  await sleep(HOLD);
+  await p.type('No');
+  await head(p, { asks: [{ ...ask, id: 'p3' }] });
+  await p.type('t th');
+  await sleep(HOLD);
+  await p.type('is');
+  await p.key('Enter');
+  assert.deepEqual([await value(p), await all()], ['t this', []]);
+  await sleep(1700);
+  await p.key('Enter');
+  assert.deepEqual(await all(), [{ t: 'reply', id: 'p3', how: 'deny', words: 't this' }]);
+  // The person's own no holds nothing back.
+  await clear(p);
+  await head(p, { asks: [], state: 'working' });
+  await p.key('Enter');
+  assert.deepEqual((await all()).map((m) => m.t), ['say']);
 });
 
 test('words for a card that goes away stay', 'done', async (p) => {

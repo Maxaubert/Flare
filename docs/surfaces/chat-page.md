@@ -109,7 +109,8 @@ A kind that the page does not know is drawn as nothing.
 - **A question that ends by itself while somebody types in it** takes no key along: until the person has paused for 1.5 s,
   the field takes none, not for the message and not for the next question. Else the rest of a secret would stand in the
   message, and an Enter would send it. After an answer or a stop of the person's own the field is free at once. An `insert`
-  still goes to the message.
+  still goes to the message. Words for a permission or a plan go on in the message, as above, but an Enter in that time
+  sends nothing: it was for the card.
 
 ### Questions (`asks`)
 

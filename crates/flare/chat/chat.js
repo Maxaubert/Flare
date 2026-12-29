@@ -345,9 +345,10 @@
     return a.kind === 'questions' || (a.kind === 'permission' && a.words) || (a.kind === 'plan' && S.head.agent !== 'codex') ? a : null;
   };
   // A question that ended by itself while somebody typed in it: the rest of the keys are for nobody, until they pause. In
-  // the message they would show a secret, and an Enter would send it.
+  // the message they would show a secret, and an Enter would send it. Words for a card go on in the message (`settle`), but
+  // the Enter was for the card.
   const TYPING = 1500;
-  let late = 0, ended = '';
+  let late = 0, mute = false, ended = '', since = 0;
   function keysLate() { clearTimeout(late); late = setTimeout(() => { late = 0; drawDock(); }, TYPING); }
   let settling = 0;
   function settle() {
@@ -361,6 +362,7 @@
     // Words for a card that is gone were not sent with it: they are a message now, behind the one that was put away.
     if (S.target && S.target.kind !== 'questions') S.stash = join(S.stash, field.value);
     S.target = a;
+    since = now();
     const words = S.ui.words;
     setField(!a ? S.stash : a.kind === 'questions' ? quiz(a).text[quiz(a).at] || '' : words && words[0] === a.id ? words[1] : '');
     // They are in the field now, once.
@@ -442,7 +444,7 @@
       : h('div.paper', null, icon('file'), h('span', null, f.name), h('small', null, size(f.bytes)), pic('icon', 'drop', `Remove ${f.name}`, 'x', { 'data-id': f.id })))));
 
     const text = !!field.value.trim(), to = target && target.kind, one = to === 'questions' ? target.questions[quiz(target).at] : null;
-    field.readOnly = !!late || (!!one && !one.free);
+    field.readOnly = (!!late && mute) || (!!one && !one.free);
     field.classList.toggle('secret', !!one && one.secret);
     field.placeholder = one ? (!one.free ? 'Choose an option' : one.options.length ? 'Type your own answer, or leave this blank to use the selected option' : 'Type your answer')
       : to === 'permission' ? 'Send feedback to decline this request' : to === 'plan' ? 'Add feedback to refine the plan'
@@ -630,7 +632,7 @@
 
   const HEAD = Object.keys(EMPTY);
   function onChat(m) {
-    const own = m.chat === S.id, asked = own && S.target && S.target.kind === 'questions' && now() - lastKey < TYPING ? S.target.id : '';
+    const own = m.chat === S.id, asked = own && S.target && lastKey > since && now() - lastKey < TYPING ? S.target.id : '', silent = !!asked && S.target.kind === 'questions';
     if (!own) { clearTimeout(late); late = 0; }
     if (m.all || m.chat !== S.id) {
       if (!m.all) return;
@@ -704,7 +706,7 @@
     }
     if (was.mode !== head.mode && !m.all && document.activeElement === field) { const on = head.modes.find((x) => x.id === head.mode); if (on) say(on.name); }
     settle();
-    if (asked && asked !== ended && (S.target ? S.target.id : '') !== asked) keysLate();
+    if (asked && asked !== ended && (S.target ? S.target.id : '') !== asked) { mute = silent; keysLate(); }
     strays();
     drawHead();
     drawAnswers();
@@ -896,6 +898,7 @@
     if (a) {
       if (!text || held() || text.length > WORDS) return;
       if (!post('reply', { id: a.id, how: 'deny', words: text })) return;
+      ended = a.id;
       setField('');
       hold(HOLD);
       return drawAnswers();
@@ -928,6 +931,7 @@
   function reply(id, set) {
     if (held() || !askOf(id)) return;
     post('reply', { id, ...set });
+    ended = id;
     hold(HOLD);
     drawAnswers();
   }
@@ -1036,7 +1040,7 @@
     if (late && e.target === field && (typing || ['Backspace', 'Delete', 'Enter'].includes(key))) {
       keysLate();
       if (key === 'Enter') e.preventDefault();
-      return;
+      if (key === 'Enter' || mute) return;
     }
     const alt = e.altKey && !e.ctrlKey && !e.metaKey && !altgr, digit = alt && /^Digit([1-9])$/.exec(e.code), a = S.head.asks[0];
     if (digit && a && a.kind === 'questions' && !S.ui.shut.has('q' + a.id)) { e.preventDefault(); if (!e.repeat) pick(a, Number(digit[1]) - 1); return; }
