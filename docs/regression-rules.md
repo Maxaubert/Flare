@@ -12415,6 +12415,50 @@ card, list and the area behind follow `open`, not what is still drawn. Held by
 `a_window_that_fades_out_lets_every_press_through` (`ui_tests/folder_window.rs`) and the Mac end to end test, which
 right-clicks the new tab at once.
 
+## Checked fixes from the Mac audits, 2026-12-28
+
+2058. **macOS: one look at a refused control client is bounded.** The accept thread reads and drops at most 16 blocks
+of what a refused client sent, then goes on; the next poll reads more, until the 5 second hold ends it. A client that
+never stopped writing held the thread for good. Held by `one_look_at_a_refused_client_is_bounded` (`flare-ctl`
+`uds.rs`). Source: issue #478, 2026-12-28.
+
+2059. **macOS: nothing is put back over a keyed profile file that cannot be set aside.** When the profile key changes
+and `Cookies` or `Login Data` cannot be moved, it stays in place and its journal stays with it. Held by
+`a_file_that_could_not_be_set_aside_is_never_replaced` (`flare-cef` `profile_key.rs`). Source: issue #478, 2026-12-28.
+
+2060. **macOS: the quarantine scan of a plugin folder (rule 1058) covers 200,000 entries and 512 levels.** It stopped
+at 4096 entries or 32 levels and called the rest clean. A plugin is never refused only because it is large. Held by
+`mac_a_quarantined_file_is_found_in_a_large_or_deep_folder` (`flare-mods` `helper.rs`). Source: issue #478,
+2026-12-28.
+
+2061. **macOS: a folder report counts as this Mac's by the first host label only when the report has no domain or is
+`<label>.local`.** The full name always counts. A server with the same first label in another domain is another
+machine. Held by `the_same_first_label_in_another_domain_is_another_machine` (`flare-shells` `macos/osc7.rs`). Source:
+issue #478, 2026-12-28.
+
+2062. **macOS: a script asked of a browser panel is answered also when the panel closes first.** `drop_view` takes out
+the closed view's calls and answers each script with an error, as `run_script` does without a view. Held by
+`a_closed_views_scripts_are_named_and_only_its_calls_go` (`flare-web` `macos/host.rs`). Source: issue #478,
+2026-12-28.
+
+2063. **While another Claude account is live, the default account's status is read from its parked folder.** The home
+then holds the live account's login. With no switch, or with the default live, no folder is set. Held by
+`a_parked_default_accounts_status_reads_its_parked_folder` (`accounts.rs`). Source: issue #478, 2026-12-28.
+
+2064. **The git marks keep each file's time from before git ran.** A change during `git status` may not be in its
+answer, so the next pass reads again; only a file that is new in the list is statted after the run. Held by
+`a_change_while_git_runs_is_read_at_the_next_pass` (`git_watch.rs`). Source: issue #478, 2026-12-28.
+
+2065. **A `.git` file, `commondir` or `HEAD` never sends the git marks to the network.** `find_repo` checks the git
+folder and the common folder with `local_folder` and the volume check (rule 1915) before it reads them; any two
+leading slashes, mixed too, name a server. A `HEAD` ref is followed only when it starts with `refs/` and holds no
+`..`. Held by `a_worktree_whose_git_folder_is_on_a_network_volume_runs_no_git`, `unc_and_verbatim_paths_are_skipped`
+and `a_head_that_names_a_path_is_not_followed` (`git_watch.rs`). Source: issue #478, 2026-12-28.
+
+2066. **Windows: what a git or gh run leaves behind ends with the program, before its pipes are read.** Otherwise a
+leftover that holds the pipes keeps the marks worker waiting. Held by
+`a_leftover_holding_the_pipes_does_not_keep_a_windows_run_waiting` (`git_watch.rs`). Source: issue #478, 2026-12-28.
+
 ## Dictation: a hook that is ready hears the key, 2026-12-28
 
 2048. **A keyboard hook that says ready must also hear the key (Windows, issue 492).** The hook thread's 250 ms timer

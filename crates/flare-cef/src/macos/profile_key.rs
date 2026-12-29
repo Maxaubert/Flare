@@ -48,6 +48,11 @@ pub fn aside_name(file: &str, k: Keychain) -> String {
     format!("{file}.{}-key", word(k))
 }
 
+/// The database a keyed file belongs to: itself, or the one its journal is of.
+fn database_of(file: &str) -> &str {
+    file.strip_suffix("-journal").unwrap_or(file)
+}
+
 /// Every folder under `root` (itself included, links not followed, [`DEPTH`] levels) holding a keyed file, or one
 /// set aside for `k`.
 fn folders_with_keyed_files(root: &Path, k: Keychain) -> Vec<PathBuf> {
@@ -121,18 +126,24 @@ pub fn settle(root: &Path, now: Keychain) -> Option<String> {
         return None;
     }
     for d in &dirs {
+        // A database that could not be set aside stays as it is, with its journal: nothing is put back over it, and
+        // no other database's journal beside it.
+        let mut stuck: Vec<&str> = Vec::new();
         for f in KEYED_FILES {
             let live = d.join(f);
-            if live.is_file() {
+            if live.is_file() && !stuck.contains(&database_of(f)) {
                 match fs::rename(&live, d.join(aside_name(f, before))) {
                     Ok(()) => set_aside += 1,
-                    Err(e) => failed.push(format!("{}: {e}", live.display())),
+                    Err(e) => {
+                        failed.push(format!("{}: {e}", live.display()));
+                        stuck.push(database_of(f));
+                    }
                 }
             }
         }
         for f in KEYED_FILES {
             let kept = d.join(aside_name(f, now));
-            if kept.is_file() {
+            if kept.is_file() && !d.join(f).exists() && !stuck.contains(&database_of(f)) {
                 match fs::rename(&kept, d.join(f)) {
                     Ok(()) => restored += 1,
                     Err(e) => failed.push(format!("{}: {e}", kept.display())),
@@ -218,6 +229,31 @@ mod tests {
             fs::read_to_string(web.join("Cookies.mock-key")).unwrap(),
             "dev"
         );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Issue 478: a file that cannot be set aside keeps its place, and its journal stays with it.
+    #[test]
+    fn a_file_that_could_not_be_set_aside_is_never_replaced() {
+        let root = tmp("stuck");
+        let web = root.join("Default/Network");
+        // A folder where the old file should go: the rename fails.
+        fs::create_dir_all(web.join("Cookies.mock-key")).expect("dir");
+        fs::write(web.join("Cookies"), "old").expect("write");
+        fs::write(web.join("Cookies-journal"), "old j").expect("write");
+        fs::write(web.join("Cookies.own-key"), "new").expect("write");
+        fs::write(web.join("Cookies-journal.own-key"), "new j").expect("write");
+        let note = settle(&root, Keychain::Own).expect("a change");
+        assert!(note.contains("not moved"), "{note}");
+        for (file, text) in [
+            ("Cookies", "old"),
+            ("Cookies-journal", "old j"),
+            ("Cookies.own-key", "new"),
+            ("Cookies-journal.own-key", "new j"),
+        ] {
+            assert_eq!(fs::read_to_string(web.join(file)).unwrap(), text, "{file}");
+        }
+        assert_eq!(fs::read_to_string(root.join(MARKER)).unwrap(), "own");
         let _ = fs::remove_dir_all(&root);
     }
 

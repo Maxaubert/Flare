@@ -757,18 +757,25 @@ fn release_refused(refused: &mut Vec<(PipeEnd, Instant)>, ready: &[libc::pollfd]
     refused.retain(|(end, _)| {
         let fired = ready.get(i).is_some_and(|p| p.revents != 0);
         i += 1;
-        if !fired {
-            return true;
-        }
-        let mut buf = [0u8; 4096];
-        loop {
-            match end.poll_read(&mut buf) {
-                Ok(Some(0)) => return true, // drained, the client is still there
-                Ok(Some(_)) => {}
-                Ok(None) | Err(_) => return false,
-            }
-        }
+        !fired || still_there(end)
     });
+}
+
+/// The most reads one look at a refused client makes.
+const REFUSED_READS: usize = 16;
+
+/// Reads and drops what a refused client sent; false when it hung up. It stops after [`REFUSED_READS`]: a client that
+/// never stops writing would hold the accept thread for good. The next poll reads on, until `REFUSED_HOLD` ends it.
+fn still_there(end: &impl Wire) -> bool {
+    let mut buf = [0u8; 4096];
+    for _ in 0..REFUSED_READS {
+        match end.poll_read(&mut buf) {
+            Ok(Some(0)) => return true, // drained, the client is still there
+            Ok(Some(_)) => {}
+            Ok(None) | Err(_) => return false,
+        }
+    }
+    true
 }
 
 /// Starts a worker for a connected client. When the server is full the client is sent its refusal
@@ -1008,6 +1015,30 @@ pub fn open_local(name: &str, timeout: Duration) -> Result<PipeEnd, ClientError>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Issue 478: a refused client that never stops writing, or one that is quiet or gone, never holds the accept
+    /// thread.
+    #[test]
+    fn one_look_at_a_refused_client_is_bounded() {
+        struct Client(Option<usize>, std::cell::Cell<usize>);
+        impl Wire for Client {
+            fn poll_read(&self, _: &mut [u8]) -> io::Result<Option<usize>> {
+                self.1.set(self.1.get() + 1);
+                assert!(self.1.get() < 1000, "it reads for good");
+                Ok(self.0)
+            }
+            fn write_all(&self, _: &[u8]) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let look = |says| {
+            let c = Client(says, std::cell::Cell::new(0));
+            (still_there(&c), c.1.get())
+        };
+        assert_eq!(look(Some(4096)), (true, REFUSED_READS), "still writing");
+        assert_eq!(look(Some(0)), (true, 1), "quiet");
+        assert_eq!(look(None), (false, 1), "gone");
+    }
 
     #[test]
     fn the_folder_rule_wants_a_private_folder_of_this_user() {

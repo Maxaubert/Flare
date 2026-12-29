@@ -38,9 +38,10 @@ pub fn parse_osc7_on(data: &str, local_host: Option<&str>) -> Option<String> {
     Some(p)
 }
 
-/// An empty host, `localhost`, or this machine's name: in full or by its first label
-/// (`mac.local` and `mac` are the same machine), never case-sensitive. A remote host (a shell
-/// in ssh reporting the far machine's folder) is never this machine.
+/// An empty host, `localhost`, or this machine's name: in full, or by its first label when the
+/// report has only that or ends in `.local` (`mac.local` and `mac` are the same machine), never
+/// case-sensitive. A remote host (a shell in ssh reporting the far machine's folder) is never
+/// this machine, also when it has the same first label in another domain.
 fn is_local_host(host: &str, local: Option<&str>) -> bool {
     if host.is_empty() || host.eq_ignore_ascii_case("localhost") {
         return true;
@@ -48,8 +49,12 @@ fn is_local_host(host: &str, local: Option<&str>) -> bool {
     let Some(local) = local.filter(|l| !l.is_empty()) else {
         return false;
     };
-    let first = |s: &str| s.split('.').next().unwrap_or("").to_ascii_lowercase();
-    host.eq_ignore_ascii_case(local) || (!first(host).is_empty() && first(host) == first(local))
+    if host.eq_ignore_ascii_case(local) {
+        return true;
+    }
+    let (label, domain) = host.split_once('.').unwrap_or((host, "local"));
+    let own = local.split('.').next().unwrap_or("");
+    !label.is_empty() && label.eq_ignore_ascii_case(own) && domain.eq_ignore_ascii_case("local")
 }
 
 /// `%XX` decoded (two hex digits, either case); None for a `%` without two hex digits after it.
@@ -107,6 +112,22 @@ mod tests {
         assert!(parse_osc7_on("file://build-box/home/max", HOST).is_none());
         assert!(parse_osc7_on("file://build-box/home/max", None).is_none());
         assert!(parse_osc7_on("file://evil.local/Users/max", HOST).is_none());
+    }
+
+    /// Issue 478: a server with this Mac's first label in another domain is another machine.
+    #[test]
+    fn the_same_first_label_in_another_domain_is_another_machine() {
+        let far = "file://office-mac.corp.example.com/Users/me";
+        assert!(parse_osc7_on(far, HOST).is_none());
+        assert!(parse_osc7_on("file://office-mac.local.example.com/Users/me", HOST).is_none());
+        for host in ["office-mac", "Office-Mac.local", "OFFICE-MAC.LOCAL"] {
+            let got = parse_osc7_on(&format!("file://{host}/Users/me"), HOST);
+            assert_eq!(got.as_deref(), Some("/Users/me"), "{host}");
+        }
+        // The full name still counts when this Mac's own name has a domain, and so does its short one.
+        let own = Some("office-mac.corp.example.com");
+        assert!(parse_osc7_on(far, own).is_some());
+        assert!(parse_osc7_on("file://office-mac/Users/me", own).is_some());
     }
 
     #[test]
