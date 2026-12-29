@@ -1853,7 +1853,10 @@ impl TermUi {
         match m {
             TermMsg::Clip(req, state) => {
                 let Some(t) = tab else { return };
-                if t.id != req.tab || !t.alive {
+                // A shell that is still starting gets pasted text once it is there, as it gets keys. Files and an
+                // image need the shell or the host itself, so they wait for nothing.
+                let early = !t.alive;
+                if t.id != req.tab || (early && !t.handle.takes_typing()) {
                     return;
                 }
                 // A remote tab's shell reads neither this machine's files nor its clipboard: copied files and an
@@ -1862,6 +1865,9 @@ impl TermUi {
                 // the text (rule 1190).
                 let agent = self.deps.agent.armed(t.id);
                 if t.remote && remote_upload(&state, req.mode, agent) {
+                    if early {
+                        return;
+                    }
                     (self.deps.post)(TermMsg::RemoteUpload {
                         tab: t.id.to_string(),
                         files: state.files,
@@ -1871,6 +1877,7 @@ impl TermUi {
                 }
                 let shell = t.handle.shell_id().map(|s| path_shell_of(Some(s.as_str())));
                 match paste_action(&state, req.mode, shell, agent) {
+                    PasteAction::ImageKey(_) if early => {}
                     PasteAction::ImageKey(k) => t.handle.send_text(k),
                     PasteAction::Text(text) => t.handle.paste(&text),
                     PasteAction::Nothing => {}
@@ -4662,6 +4669,70 @@ mod tests {
         };
         r.with_tab(|ui, t| ui.on_msg(Some(t), TermMsg::Clip(req, excel)));
         assert_eq!(uploads(&r), 1, "an armed agent gets the picture");
+    }
+
+    /// Text pasted while the tab's shell starts reaches that shell; files, an image and a drop do not wait, and a tab
+    /// that starts an agent takes no early paste at all.
+    #[test]
+    fn text_pasted_while_the_shell_starts_reaches_it() {
+        for (resume, want) in [
+            (None, "a b!"),
+            (Some("0f9a7c1e-1111-4222-8333-444455556666"), "!"),
+        ] {
+            let mut r = Rig::new(1.0);
+            let sp = FakeSpawner::new();
+            let (shells, opener) = FakeShells::gated();
+            let mgr = SessionManager::new(sp.clone(), shells, SessionOptions::default());
+            let h = TermHandle::new("a", mgr, COLS, ROWS);
+            h.start(StartOptions {
+                root: "C:\\".into(),
+                resume: resume.map(str::to_string),
+                ..StartOptions::default()
+            });
+            let paste = |ui: &mut TermUi, state: ClipboardState| {
+                let tab = TabInfo {
+                    id: "a",
+                    handle: &h,
+                    cwd: None,
+                    shell_cwd: None,
+                    start_cwd: None,
+                    alive: false,
+                    remote: false,
+                };
+                let req = PasteReq {
+                    tab: "a".into(),
+                    mode: PasteMode::Normal,
+                };
+                ui.on_msg(Some(&tab), TermMsg::Clip(req, state));
+            };
+            paste(
+                &mut r.ui,
+                ClipboardState {
+                    files: vec!["C:\\x.txt".into()],
+                    ..ClipboardState::default()
+                },
+            );
+            paste(
+                &mut r.ui,
+                ClipboardState {
+                    image: true,
+                    ..ClipboardState::default()
+                },
+            );
+            paste(
+                &mut r.ui,
+                ClipboardState {
+                    text: "a b".into(),
+                    ..ClipboardState::default()
+                },
+            );
+            opener.open();
+            until("the shell", || h.shell_id().is_some());
+            h.send_text("!");
+            let f = sp.made()[0].clone();
+            until("the typing", || f.written().ends_with(b"!"));
+            assert_eq!(String::from_utf8_lossy(&f.written()), want);
+        }
     }
 
     // ---- OSC 52 and the program's own copy ----

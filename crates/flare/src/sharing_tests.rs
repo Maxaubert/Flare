@@ -706,7 +706,7 @@ fn a_failed_step_is_one_plain_line() {
 fn only_the_keys_flare_added_are_removed() {
     let text = "ssh-ed25519 AAAAmine max@desk\n\
                 # flare-pair:not-a-key\n\
-                ssh-ed25519 AAAAflare flare-pair:Max's Mac mini\n\
+                ssh-ed25519 AAAAflare flare-pair:Sam's Mac mini\n\
                 \n\
                 restrict ssh-ed25519 AAAAtwo flare-pair:Office\n\
                 ssh-rsa AAAAthree other\n";

@@ -11,6 +11,7 @@ import { ViewThumb } from "scrollbar.slint";
 import { ChangesView, ConvoFileRow, ConvoDiffRow, ConvoNoteRow } from "convo.slint";
 import { CodeRun, CodeInk } from "code_ink.slint";
 import { FilesView, FilesRow } from "files.slint";
+import { PlanView, PlanRow } from "plan.slint";
 import { FindBar } from "find.slint";
 import { TipKind } from "tip.slint";
 
@@ -950,6 +951,28 @@ export component PanelSlot inherits Rectangle {
     public function files-focus-filter() { files.focus-filter(); }
     public function files-scroll-to(y: length) { files.scroll-to-y(y); }
     public function files-reveal(row: int) { files.reveal(row); }
+    // Claude's plan (kind 8). See `PlanView` (plan.slint) for each.
+    in property <string> plan-name;
+    in property <[PlanRow]> plan-rows;
+    in property <int> plan-at;
+    in property <bool> plan-live;
+    in property <bool> plan-can-start;
+    in property <string> plan-start-label;
+    in property <string> plan-hint;
+    in property <bool> plan-hint-warns;
+    callback plan-toggled(int);
+    callback plan-key(string);
+    callback plan-start();
+    callback plan-change();
+    out property <length> plan-list-x: plan.list-x;
+    out property <length> plan-list-y: plan.list-y;
+    out property <length> plan-start-x: plan.start-x;
+    out property <length> plan-start-y: plan.start-y;
+    out property <length> plan-start-w: plan.start-w;
+    out property <length> plan-change-x: plan.change-x;
+    out property <length> plan-change-y: plan.change-y;
+    out property <length> plan-change-w: plan.change-w;
+    property <bool> plan-on: root.kind == 8 && root.note == "";
     property <bool> files-on: root.kind == 7 && root.note == "";
     out property <bool> files-filter-focused: root.open && root.files-on && files.filter-focused;
     changed files-filter-focused => {
@@ -1334,6 +1357,11 @@ export component PanelSlot inherits Rectangle {
                 if (event.text == Key.Return) { root.files-key("enter"); return accept; }
                 if (event.text == Key.Menu || (event.text == Key.F10 && event.modifiers.shift)) { files.menu-at-selected(); return accept; }
                 if (event.text == Key.Tab || event.text == Key.Backtab) { files.focus-filter(); return accept; }
+            }
+            if (root.plan-on) {
+                if (event.text == Key.UpArrow) { root.plan-key("up"); return accept; }
+                if (event.text == Key.DownArrow) { root.plan-key("down"); return accept; }
+                if (event.text == Key.Space) { root.plan-key("space"); return accept; }
             }
             if (root.kind == 2) {
                 if (event.text == Key.UpArrow) { txt.scroll-by(0px, txt.row-h); return accept; }
@@ -2223,6 +2251,24 @@ export component PanelSlot inherits Rectangle {
                     }
                 }
                 tip(s, x, y, w, h, tk) => { root.files-tip(s, x, y, w, h, tk); }
+            }
+            plan := PlanView {
+                width: parent.width;
+                height: parent.height;
+                visible: root.plan-on;
+                name: root.plan-name;
+                rows: root.plan-rows;
+                at: root.plan-at;
+                live: root.plan-live;
+                can-start: root.plan-can-start;
+                start-label: root.plan-start-label;
+                hint: root.plan-hint;
+                hint-warns: root.plan-hint-warns;
+                keys: keys.has-focus;
+                toggled(i) => { root.plan-toggled(i); }
+                go => { root.plan-start(); }
+                change => { root.plan-change(); }
+                pressed => { root.pressed(); }
             }
             if root.note != "": PanelNote {
                 width: parent.width;
