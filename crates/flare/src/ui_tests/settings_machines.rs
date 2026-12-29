@@ -100,7 +100,7 @@ fn fx_full(
             net,
             crate::pair_keys::PairFiles::new(&dir),
             crate::pairing::Me {
-                name: "Max's PC".into(),
+                name: "Sam's PC".into(),
                 os: Some(Os::Pc),
                 version: "0.4.2".into(),
             },
@@ -1097,9 +1097,9 @@ fn the_code_dialog_draws_the_code_in_the_middle_and_decline_answers() {
         let h = Harness::new(s, 900, 600, || crate::PairCodePreview::new().unwrap());
         h.activate();
         h.comp.set_look(PairCodeLook {
-            title: "Max's Mac mini wants to connect".into(),
+            title: "Sam's Mac mini wants to connect".into(),
             code: "482 913".into(),
-            line: "Enter this code on Max's Mac mini".into(),
+            line: "Enter this code on Sam's Mac mini".into(),
         });
         h.comp.set_open(true);
         h.advance(16);
@@ -1165,7 +1165,7 @@ fn a_nearby_computer_shows_its_logo_and_the_code_field() {
         let options = ModelRc::new(VecModel::from(vec![
             SetOption {
                 id: " nearby:pc".into(),
-                name: "Max's PC".into(),
+                name: "Sam's PC".into(),
                 face: "".into(),
                 vendor: "pc".into(),
                 ..Default::default()
@@ -1202,7 +1202,7 @@ fn a_nearby_computer_shows_its_logo_and_the_code_field() {
         );
         assert!(logo > 10, "{s}: the logo draws ({logo} lit)");
         // The code field shows under the drop-down and takes the keys.
-        h.comp.set_look(look("Max's PC"));
+        h.comp.set_look(look("Sam's PC"));
         h.advance(16);
         h.render();
         let code_h = h.comp.get_box_h();
@@ -1247,8 +1247,8 @@ fn the_hosts_code_dialog_shows_over_any_tab_and_decline_ends_the_request() {
     // A viewer connects and says hello.
     let viewer = FakeNet::new(&hub, "192.0.2.120");
     let to = Nearby {
-        id: format!("Max's PC.{SERVICE}"),
-        name: "Max's PC".into(),
+        id: format!("Sam's PC.{SERVICE}"),
+        name: "Sam's PC".into(),
         os: Some(Os::Pc),
         version: "0.4.2".into(),
         addrs: vec!["192.0.2.139".parse().unwrap()],
@@ -1257,13 +1257,13 @@ fn the_hosts_code_dialog_shows_over_any_tab_and_decline_ends_the_request() {
     let (mut s, _) = viewer.connect(&to).unwrap();
     wire::send(
         &mut *s,
-        &serde_json::json!({"t": "hello", "proto": 1, "name": "Max's Mac mini", "os": "mac", "version": "0.4.2"}),
+        &serde_json::json!({"t": "hello", "proto": 1, "name": "Sam's Mac mini", "os": "mac", "version": "0.4.2"}),
     )
     .unwrap();
     f.settle("the code shows", |f| f.b().get_pair_code_open());
     let look = f.b().get_pair_code();
-    assert_eq!(look.title.as_str(), "Max's Mac mini wants to connect");
-    assert_eq!(look.line.as_str(), "Enter this code on Max's Mac mini");
+    assert_eq!(look.title.as_str(), "Sam's Mac mini wants to connect");
+    assert_eq!(look.line.as_str(), "Enter this code on Sam's Mac mini");
     let code = look.code.to_string();
     assert!(
         code.len() == 7 && code.as_bytes()[3] == b' ',
@@ -1277,7 +1277,7 @@ fn the_hosts_code_dialog_shows_over_any_tab_and_decline_ends_the_request() {
     assert!(wire::recv(&mut *s).is_err(), "the request ended");
 }
 
-/// The Machine drop-down's choices as the menu draws them: the nearby Mac, then the SSH hosts `home-pc` (found a PC),
+/// The Machine drop-down's choices as the menu draws them: the nearby Mac, then the SSH hosts `hall-pc` (found a PC),
 /// `pi` (found Linux) and `nas` (not found), then "Type an address" (rule 1278).
 fn host_rows() -> Vec<crate::SetOption> {
     use flare_settings::page::machines::{MachineOs, NearbyChoice, SshHost};
@@ -1290,7 +1290,7 @@ fn host_rows() -> Vec<crate::SetOption> {
     let hosts = [
         SshHost {
             os: Some(MachineOs::Pc),
-            ..SshHost::plain("home-pc")
+            ..SshHost::plain("hall-pc")
         },
         SshHost {
             os: Some(MachineOs::Linux),

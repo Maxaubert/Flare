@@ -160,6 +160,8 @@ fn a_limited_claude_is_continued_after_the_reset() {
     poll_says(&f, &a, true);
     f.pump_until("the words", |f| written(f, "C:\\a") == WORDS);
     boxed(&f, "C:\\a", WORDS);
+    // Issue #440: the words are Flare's own, so an End picked now waits for them and its row is not greyed.
+    assert!(!manage_rows(&f, &a)[2].2, "End");
     later(&f, ENTER_AFTER_MS);
     poll_says(&f, &a, true);
     f.pump_until("the Enter", |f| written(f, "C:\\a") == format!("{WORDS}\r"));

@@ -280,7 +280,7 @@ fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), St
 // ---- --scene: the window in one fixed state ----------------------------------------------------
 
 /// The scenes `--scene` takes, in the order the screenshot plan lists them.
-pub const SCENES: [&str; 90] = [
+pub const SCENES: [&str; 91] = [
     "sidebar-open",
     "sidebar-find",
     "sidebar-collapsed",
@@ -324,6 +324,8 @@ pub const SCENES: [&str; 90] = [
     "marks-skeleton",
     "marks-close",
     "badge",
+    // Claude's plan in the side panel, one step taken away (issue #498).
+    "plan",
     // The history search and the folder window (`sessions_scene.rs`).
     "history",
     "history-words",
@@ -2150,6 +2152,33 @@ impl Scene {
         }
     }
 
+    /// Claude Code's own question about a plan in the front tab, and the plan beside it.
+    fn stage_plan(&self) -> Result<(), String> {
+        let tab = self.tab_id(0)?;
+        let plan = flare_agent::plan::read_plan(
+            "# Export the list as PDF\n\n## Steps\n\
+             1. Add an Export button to the list's menu\n\
+             2. Write the rows to a page of fixed width, with the heading repeated on each page\n\
+             3. Ask where to save the file\n\
+             4. Test with an empty list and with 5000 rows\n",
+        );
+        self.feed(
+            &github("Atlas"),
+            "\x1b[2J\x1b[H Would you like to proceed?\r\n\r\n \u{276f} 1. Yes, and use auto mode\r\n   \
+             2. Yes, manually approve edits\r\n   3. Tell Claude what to change\r\n      \
+             shift+tab to approve with this feedback\r\n\r\n ctrl+g to edit in Notepad · plan.md · esc to cancel",
+        )?;
+        // The shell is there now: a plan without one is dropped.
+        self.ctl.borrow_mut().plan_came(&tab, plan);
+        self.settle(40);
+        if self.app.get_panel_kind() != 8 {
+            return Err("the plan did not open".into());
+        }
+        self.app.invoke_panel_plan_toggled(2);
+        self.settle(4);
+        Ok(())
+    }
+
     pub(crate) fn stage(&self, name: &str) -> Result<(), String> {
         // The first paint lays the window out, so the pointer and the focus find their targets.
         self.render();
@@ -2167,6 +2196,9 @@ impl Scene {
         }
         if sessions_scene::is_sessions_scene(name) {
             return self.stage_sessions(name);
+        }
+        if name == "plan" {
+            return self.stage_plan();
         }
         match name {
             // The word's blocks fall in, a step each 33 ms: halfway, or to the finished word.

@@ -61,6 +61,8 @@ pub(crate) struct LauncherState {
     asking: std::collections::HashSet<String>,
     /// The find bar was open at the last sync (it shares the corner, so the button follows it).
     find_open: bool,
+    /// A program's close mark lay under the button at the last sync.
+    over_close: bool,
 }
 
 impl AppCtl {
@@ -87,6 +89,7 @@ impl AppCtl {
             .filter(|_| self.view.front_kind == 0);
         let tab = front.map(|t| t.id.clone());
         let remote = front.is_some_and(|t| t.remote.is_some());
+        let over_close = self.launcher_over_close(app);
         let shown = launcher::shown(Where {
             shell_front: tab.is_some(),
             // What the window shows (an open panel of a kind this build draws), as `PanelCtl::sync` set it: a stored
@@ -96,8 +99,10 @@ impl AppCtl {
             remote_view: self.remote_convo_shown(),
             skeleton: app.get_skeleton_shown(),
             find_open: app.get_find_open(),
+            over_close,
         });
         self.launcher.find_open = app.get_find_open();
+        self.launcher.over_close = over_close;
         // Another tab in front, or the button gone (the panel opened, the window too narrow): the menu goes with it.
         if !shown || tab != self.launcher.tab {
             self.launcher_close();
@@ -139,11 +144,39 @@ impl AppCtl {
         self.sync_open_in(app, snap.as_ref());
     }
 
-    /// The find bar opened or closed outside a refresh (`push_term`): the launcher follows it at once.
-    pub(super) fn launcher_find_changed(&mut self, app: &AppWindow, open: bool) {
-        if open != self.launcher.find_open {
+    /// The find bar opened or closed, or the program in front drew or took away a close mark, outside a refresh
+    /// (`push_term`, after every output): the launcher follows it at once.
+    pub(super) fn launcher_corner_changed(&mut self, app: &AppWindow, open: bool) {
+        if open != self.launcher.find_open
+            || self.launcher_over_close(app) != self.launcher.over_close
+        {
             self.sync_launcher(app);
         }
+    }
+
+    /// The program in front shows a close mark in the cells under the button (rule 2036).
+    fn launcher_over_close(&self, app: &AppWindow) -> bool {
+        let Some(front) = self.front_handle().filter(|_| self.view.front_kind == 0) else {
+            return false;
+        };
+        let (x, y, w) = (
+            f64::from(app.get_launcher_button_x()),
+            f64::from(app.get_launcher_button_y()),
+            f64::from(app.get_launcher_button_w()),
+        );
+        let scale = f64::from(app.get_scale());
+        let origin = (
+            f64::from(app.get_grid_left()) * scale,
+            f64::from(app.get_grid_top()) * scale,
+        );
+        let m = (self.deps.term.metrics)();
+        front.with_emu_quiet(|e| {
+            let cell = |x: f64, y: f64| {
+                crate::live::cell_at(x * scale, y * scale, origin, &m, e.cols(), e.view_rows())
+            };
+            let ((left, top), (right, bottom)) = (cell(x, y), cell(x + w, y + w));
+            e.close_mark_in(top..=bottom, left..=right)
+        })
     }
 
     /// The menu's open state and lit row.

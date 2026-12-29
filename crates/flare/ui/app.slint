@@ -44,6 +44,7 @@ import { PanelSlot, DeviceRow, DeviceTrailPoint, DeviceGlowStrip } from "panel.s
 import { ConvoFileRow, ConvoDiffRow, ConvoNoteRow } from "convo.slint";
 import { CodeRun } from "code_ink.slint";
 import { FilesRow } from "files.slint";
+import { PlanRow } from "plan.slint";
 import { RemoteConvoLine, RemoteConvoView } from "remote_convo.slint";
 import { PreviewChip } from "devchip.slint";
 import { PanelLauncher, LauncherRow } from "launcher.slint";
@@ -73,6 +74,7 @@ export { TabRow, Place, MenuRow, PluginRow, PluginButton, SidePlace, RemoteCrumb
 export { ConvoFileRow, ConvoDiffRow, ConvoInk, ConvoNoteRow } from "convo.slint";
 export { CodeRun, CodeInk } from "code_ink.slint";
 export { FilesRow } from "files.slint";
+export { PlanRow } from "plan.slint";
 export { DeviceRow, DeviceTrailPoint, DeviceGlowStrip } from "panel.slint";
 export { RemoteConvoLine } from "remote_convo.slint";
 
@@ -545,6 +547,27 @@ export component AppWindow inherits Window {
     out property <length> panel-convo-list-row-h: panel-slot.convo-list-row-h;
     callback panel-convo-select(string);
     callback panel-convo-open(string);
+    // Claude's plan: kind 8 of panel-kind. See `PlanView` (plan.slint) for each.
+    in property <string> panel-plan-name;
+    in property <[PlanRow]> panel-plan-rows;
+    in property <int> panel-plan-at;
+    in property <bool> panel-plan-live;
+    in property <bool> panel-plan-can-start;
+    in property <string> panel-plan-start-label;
+    in property <string> panel-plan-hint;
+    in property <bool> panel-plan-hint-warns;
+    callback panel-plan-toggled(int);
+    callback panel-plan-key(string);
+    callback panel-plan-start();
+    callback panel-plan-change();
+    out property <length> panel-plan-list-x: panel-slot.plan-list-x;
+    out property <length> panel-plan-list-y: panel-slot.plan-list-y;
+    out property <length> panel-plan-start-x: panel-slot.plan-start-x;
+    out property <length> panel-plan-start-y: panel-slot.plan-start-y;
+    out property <length> panel-plan-start-w: panel-slot.plan-start-w;
+    out property <length> panel-plan-change-x: panel-slot.plan-change-x;
+    out property <length> panel-plan-change-y: panel-slot.plan-change-y;
+    out property <length> panel-plan-change-w: panel-slot.plan-change-w;
     // The files of the tab's folder: kind 7 of panel-kind. See `FilesView` (files.slint) for each.
     in property <[FilesRow]> panel-files-rows;
     in property <int> panel-files-selected: -1;
@@ -2233,6 +2256,18 @@ export component AppWindow inherits Window {
                         convo-source-picked(i) => { root.panel-convo-source-picked(i); }
                         convo-select(p) => { root.panel-convo-select(p); }
                         convo-open(p) => { root.panel-convo-open(p); }
+                        plan-name: root.panel-plan-name;
+                        plan-rows: root.panel-plan-rows;
+                        plan-at: root.panel-plan-at;
+                        plan-live: root.panel-plan-live;
+                        plan-can-start: root.panel-plan-can-start;
+                        plan-start-label: root.panel-plan-start-label;
+                        plan-hint: root.panel-plan-hint;
+                        plan-hint-warns: root.panel-plan-hint-warns;
+                        plan-toggled(i) => { root.panel-plan-toggled(i); }
+                        plan-key(k) => { root.panel-plan-key(k); }
+                        plan-start => { root.panel-plan-start(); }
+                        plan-change => { root.panel-plan-change(); }
                         files-rows: root.panel-files-rows;
                         files-selected: root.panel-files-selected;
                         files-query <=> root.panel-files-query;

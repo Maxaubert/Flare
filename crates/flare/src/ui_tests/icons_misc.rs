@@ -470,6 +470,36 @@ fn the_conversation_glyphs_draw_at_full_size_at_every_scale() {
     }
 }
 
+// --- The plan (plan.slint): the 12 px tick in a step's 18 px box, 18 px in from the list's corner. ---
+
+fn draw_plan_tick(s: f32) -> Drawn {
+    use super::icons_tabs::CHECK as TICK;
+    let h = convo_window(s);
+    h.comp.set_panel_kind(8);
+    h.comp
+        .set_panel_plan_rows(ModelRc::new(VecModel::from(vec![crate::PlanRow {
+            text: "Read the rows".into(),
+            kept: true,
+        }])));
+    h.advance(0);
+    let f = h.render();
+    let cx = h.comp.get_panel_plan_list_x() + 18.0 + 9.0;
+    let cy = h.comp.get_panel_plan_list_y() + 18.0 + 9.0;
+    // Inside the box: its round corners show a ground as dark as the tick.
+    let r = region_around(&f, cx * s, cy * s, 6.0 * s);
+    (
+        drawn(&f, r, ON_ACCENT),
+        expected_extent_px(TICK, 12.0, 16.0, 2.4 * 12.0 / 16.0, s),
+    )
+}
+
+#[test]
+fn a_plan_steps_tick_draws_at_full_size_at_every_scale() {
+    for s in SCALES {
+        assert_size("plan tick", s, draw_plan_tick(s));
+    }
+}
+
 // --- The Files view (files.slint): a row's chevron (10 px) and file (14 px) and the bar's switch (14 px); and the way
 // back to it in the panel's header (panel.slint, 10 px). ---
 
@@ -955,9 +985,11 @@ fn the_launchers_glyphs_and_open_in_draw_at_full_size_at_every_scale() {
 /// Stroked paths per top-level `ui/*.slint` file that are glyphs with a size test (the test files named in each
 /// file's comment). `tabmark.slint`, `sidebar.slint` and `menus.slint` are covered by `icons_tabs.rs`
 /// and `icons_side.rs`; the rest by this file.
-const SIZED: [(&str, usize); 21] = [
+const SIZED: [(&str, usize); 22] = [
     // `the_old_sessions_clock_draws_at_full_size_at_every_scale` (icons_side.rs).
     ("side_old.slint", 1),
+    // `a_plan_steps_tick_draws_at_full_size_at_every_scale`.
+    ("plan.slint", 1),
     // `the_history_searchs_glass_draws_at_full_size_at_every_scale`.
     ("session_search.slint", 1),
     // A computer's icon in lines: `a_computers_icons_draw_at_full_size_at_every_scale`.

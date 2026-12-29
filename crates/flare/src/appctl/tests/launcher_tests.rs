@@ -103,6 +103,43 @@ fn the_button_goes_while_the_find_bar_is_open() {
     );
 }
 
+/// Rule 2036: a program that uses the mouse draws its own X under the button: the button and its menu go, the X takes
+/// the press, and the button is back when the X is gone.
+#[test]
+fn the_button_gives_way_to_a_programs_close_mark() {
+    let (f, h, shell) = live(Opts::default());
+    f.ctl.borrow_mut().refresh();
+    point(&f, button_mid(&f));
+    assert!(open(&f));
+    // The cell under the button's middle, as the program sees it.
+    let (c, m) = (&f.h.comp, (f.ctl.borrow().deps.term.metrics)());
+    let k = f64::from(c.get_scale());
+    let (x, y) = button_mid(&f);
+    let (cols, rows) = h.with_emu_quiet(|e| (e.cols(), e.view_rows()));
+    let (col, row) = crate::live::cell_at(
+        f64::from(x) * k,
+        f64::from(y) * k,
+        (
+            f64::from(c.get_grid_left()) * k,
+            f64::from(c.get_grid_top()) * k,
+        ),
+        &m,
+        cols,
+        rows,
+    );
+    let mark = format!("\x1b[{};{}H\u{2715}", row + 1, col + 1);
+    let shown = || f.h.comp.get_launcher_shown();
+    shell.feed(mark.as_bytes());
+    f.pump_until("the mark", |_| h.screen_rows()[row].contains('\u{2715}'));
+    f.pump();
+    assert!(shown(), "a mark nobody can press moves nothing");
+    shell.feed(b"\x1b[?1002h\x1b[?1006h");
+    f.pump_until("the button gives way", |_| !shown());
+    assert!(!open(&f), "the menu goes with the button");
+    shell.feed(format!("\x1b[{};1H\x1b[2K", row + 1).as_bytes());
+    f.pump_until("the button is back", |_| shown());
+}
+
 /// Rule 1384: at 100, 150 and 225 percent the button is 26 px round, 8 px from the top and 10 px from the right of the
 /// terminal, it draws, and its menu hangs 6 px under it with their right edges met, inside the window.
 #[test]

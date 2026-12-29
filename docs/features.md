@@ -3647,6 +3647,8 @@ Spec `docs/superpowers/specs/2026-11-24-panel-launcher-design.md`, rules 1384 to
 - **"Open in".** The panel header has a labelled button (a web page has it as a row of the bar's More menu, rule 1389): "Open in <app>" (the default app's name
   on Windows, "default app" when it is not known), "Open in browser" for a page, "Show in Explorer" for a file a click
   would never open. It uses the openers file links use, so nothing runs that a click would not run.
+- **It gives way to a program's X.** When a program that uses the mouse draws a close mark under the button, the button
+  is gone until the mark is (rule 2036).
 - **Tests.** The unit tests in `launcher.rs` (the hover rules with the clock passed in, where it shows, the rows, Last
   panel, Open in), `pick_any_file_with_a_seam_calls_done_at_once` and the app-name tests in `flare-win`, and the window
   tests in `appctl/tests/launcher_tests.rs` (a real pointer, the keys, every row, Open in, and the corner at 100, 150 and
@@ -3657,7 +3659,7 @@ Spec `docs/superpowers/specs/2026-11-24-panel-launcher-design.md`, rules 1384 to
 ## Remote machines: found again after an address change, and no endless Loading, 2026-11-25
 
 Max, 2026-11-25: the router gave the paired Mac Mini a new address, Flare kept the old one, and "Choose a folder on
-Maxs-Mac-Mini" stayed on "Loading..." with nothing to say. Rules 1373 and 1374.
+Sams-Mac-Mini" stayed on "Loading..." with nothing to say. Rules 1373 and 1374.
 
 - **A linked machine is found again.** When a paired machine's saved address does not answer (one 3 s check), and your
   ssh config has no other way to it (`ssh -G`, rule 1373), Flare asks the network (mDNS) for its `.local` names: the one
@@ -4563,3 +4565,15 @@ Rules 1989 to 2025. Spec: `docs/superpowers/specs`, the design round of 2026-12-
 - The side places of a folder window: the pinned folders of Windows Quick access in their order and the drives. On a
   Mac the usual folders and the volumes. A linked computer with an older Flare gets its home, the usual folders in it
   and its drive.
+- Plan panel: when Claude asks to start its plan, the steps open beside the terminal with a tick each. Take steps away
+  before Start, or press Change to write what should be different. Up, Down and Space work in the panel.
+
+- Dictate from any app (Windows): Flare notices when Windows does not pass the dictation key on and tries again by
+  itself. If it still fails, the key keeps working inside Flare and Settings says so.
+
+- The tooltip of a tab that waits for an answer names the question, for local tabs and for tabs on another machine.
+- End session and Compact session say why they wait or cannot act: text in the box, no prompt box, or a turn that
+  still runs.
+
+- Type or paste text into a new or restored terminal tab at once: what you type before the shell is ready goes to it,
+  in order. A tab that starts an agent does not keep it.
