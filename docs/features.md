@@ -10,6 +10,8 @@ are added as milestones land.
   adapter at all the sessions run on and the picture stands still.
 - **The window can be resized while a phone's picture moves (2026-12-23, #380, rule 1826).** Such a resize could
   end Flare, also with a healthy graphics driver. On macOS it was read in the source only, and not run on a Mac.
+- **A change of the screen's scale never ends Flare (2026-12-29, rule 2200).** A window that keeps its size in pixels
+  is told its size at the new scale. Without it the software renderer could end the app.
 - **GPU by default, software as the fallback.** Flare starts on Slint's `femtovg-wgpu` renderer
   and paints the terminal grid on the GPU through a shelf-packed glyph atlas. When the GPU cannot
   start (RDP, a VM, WARP only), Flare falls back to the CPU painter and logs
