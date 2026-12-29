@@ -171,6 +171,8 @@ Claude there, is the folder there, is it trusted), Folder (the question), Start,
 - The "/" list waits for the tab's shell too, 20 s at most.
 - "/" in a folder with no yes starts nothing and asks nothing: `offers` is `failed`.
 - A start that fails says why in the chat, and gives the messages back. It is not tried again by itself.
+- The chat's folder is the one its tab was opened with. The shell behind it can go elsewhere (its profile may do so as it
+  starts): that moves neither the chat nor what is saved, as Claude finds a session in its own folder only.
 - The mode is not given: the person's own Claude settings decide.
 
 **An end.** 10 minutes with no event and no message, no turn, no question and nothing behind (`Behind`): the input closes, and
@@ -210,6 +212,9 @@ usage limit" sends its message to the chat, three times in a row at most.
 terminal does (rule 1734). One whose shell has a folder of its own for the account (or an old relay's address, or an account
 that was removed) cannot. It ends once it rests: no turn, no question, nothing behind. Its shell starts again under the new
 account, plain and with no resume, and the next message goes on in the same session.
+
+**A draft behind.** What Flare puts in the draft of a chat that the page does not show (a message that came back, the words of a
+late no) stays behind the person's words, also when the page says the draft once more after that (`Desk::draft_is`).
 
 **Not kept:** a draft lives as long as its tab. A resumed chat shows nothing from before (the plan's part 9).
 

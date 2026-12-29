@@ -703,6 +703,37 @@ fn a_folder_that_is_not_there_is_said_and_nothing_starts() {
     }
 }
 
+/// A profile can go to another folder as the shell starts. The agent's folder, the one that is asked about and the one its
+/// session is saved with are the tab's own.
+#[test]
+fn the_shell_behind_a_chat_never_moves_it_to_another_folder() {
+    let r = room();
+    let dir = r.dir.path().to_str().unwrap().to_string();
+    let away = tempfile::tempdir().unwrap();
+    r.say(&r.id, "hello");
+    r.answered(&r.id, "Hello there");
+    let seen = |r: &Room| r.w.f.ctl.borrow().hub.prompts_seen(&r.id);
+    let before = seen(&r);
+    let report = super::claude_sessions_tests::prompt_report(away.path().to_str().unwrap());
+    r.w.f.say(&dir, &report);
+    r.until("the shell's word", |r| seen(r) > before);
+    let folder = |r: &Room| {
+        let c = r.w.f.ctl.borrow();
+        let tab = c.model().state.tabs.iter().find(|t| t.id == r.id);
+        tab.unwrap().cwd.clone()
+    };
+    assert_eq!(folder(&r), dir);
+    // As after a restart: the chat is made anew from what the tab says, and its session is in that folder only.
+    r.desk().borrow_mut().close(&r.id);
+    r.until("its end", |r| r.running() == 0);
+    r.w.turn();
+    r.say(&r.id, "hello");
+    r.answered(&r.id, "Hello there");
+    let starts = r.starts();
+    assert_eq!(starts.len(), 2);
+    assert!(starts[1].contains("--resume"));
+}
+
 #[test]
 fn a_chat_behind_leaves_the_find_bar_of_the_terminal_in_front_open() {
     let r = room();
@@ -755,6 +786,28 @@ fn a_draft_waits_in_its_chat_and_so_does_a_message_that_comes_back_behind() {
     );
     let words = r.said(&r.id, "draft").pop().unwrap()["text"].clone();
     assert_eq!(words, draft.as_str());
+}
+
+/// The page says its draft once more as it goes to another chat, and that word can come after Flare put something in it.
+#[test]
+fn what_flare_put_in_a_draft_behind_stays_when_the_page_says_the_draft_late() {
+    let r = room();
+    let draft = |r: &Room| r.desk().borrow().talk(&r.id).unwrap().draft.clone();
+    let first = r.w.id.clone();
+    r.w.bring(&first);
+    r.desk().borrow_mut().draft_more(&r.id, "not here");
+    r.page(&json!({"t": "draft", "chat": r.id, "text": "half a line"}));
+    assert_eq!(draft(&r), "half a line\n\nnot here");
+    r.page(&json!({"t": "draft", "chat": r.id, "text": "half a line more"}));
+    assert_eq!(draft(&r), "half a line more\n\nnot here", "once");
+    // Sent just before the switch: only what was sent is gone.
+    r.say(&r.id, "wait");
+    assert_eq!(draft(&r), "not here");
+    // The page has it from here on, and what it says is all of it.
+    r.w.bring(&r.id);
+    assert_eq!(r.said(&r.id, "draft").pop().unwrap()["text"], "not here");
+    r.page(&json!({"t": "draft", "chat": r.id, "text": ""}));
+    assert_eq!(draft(&r), "");
 }
 
 // ---- its end ----------------------------------------------------------------------------------------------------------

@@ -7470,7 +7470,12 @@ impl AppCtl {
             match ev {
                 HostEvent::Revealed { .. } => changed = true,
                 HostEvent::Cwd { id, path } => {
-                    if !is_unsafe_restore_folder(&path) && self.model.set_cwd(&id, &path) {
+                    // A chat's agent works in the folder its tab was opened with, and its session is found there only:
+                    // the shell behind it moves nothing (a profile may go somewhere as the shell starts).
+                    if !is_unsafe_restore_folder(&path)
+                        && !self.is_chat(&id)
+                        && self.model.set_cwd(&id, &path)
+                    {
                         changed = true;
                     }
                     self.remember_remote_home(&id, &path);

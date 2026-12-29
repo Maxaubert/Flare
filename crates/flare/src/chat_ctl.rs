@@ -335,6 +335,9 @@ pub struct Talk {
     pub head: Head,
     /// What the person typed and did not send.
     pub draft: String,
+    /// The words at the end of `draft` that Flare put there while the page did not show this chat: what the page says of
+    /// the draft meanwhile was written without them.
+    added: String,
     folder: String,
     /// The session to go on with: one that a message was taken in.
     session: Option<String>,
@@ -396,6 +399,7 @@ impl Talk {
                 ..Head::default()
             },
             draft: String::new(),
+            added: String::new(),
             folder: folder.to_string(),
             session,
             step: Step::Off,
@@ -633,7 +637,28 @@ impl Desk {
     pub fn draft_more(&mut self, tab: &str, words: &str) {
         if let Some(t) = self.talks.get_mut(tab) {
             join(&mut t.draft, words);
+            join(&mut t.added, words);
         }
+    }
+
+    /// The page says that the draft of `tab` is `text` now, or that it was sent (""). It may have said so just before it
+    /// went to another chat: what Flare put in the draft since then stays behind it.
+    pub fn draft_is(&mut self, tab: &str, text: String) {
+        if let Some(t) = self.talks.get_mut(tab) {
+            t.draft = text;
+            if !t.added.is_empty() {
+                join(&mut t.draft, &t.added);
+            }
+        }
+    }
+
+    /// The page shows `tab` from now on and gets its draft: all of it is the page's to say.
+    pub fn draft_shown(&mut self, tab: &str) -> String {
+        let Some(t) = self.talks.get_mut(tab) else {
+            return String::new();
+        };
+        t.added.clear();
+        t.draft.clone()
     }
 
     // ---- what the person does ---------------------------------------------------------------------------------------

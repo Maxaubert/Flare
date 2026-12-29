@@ -237,9 +237,7 @@ mod on {
             let now = self.now();
             match req {
                 Req::Say { text, .. } => {
-                    if let Some(t) = desk.borrow_mut().talk_mut(tab) {
-                        t.draft.clear();
-                    }
+                    desk.borrow_mut().draft_is(tab, String::new());
                     if !text.trim().is_empty() {
                         self.hub.on_chat_message(tab, true);
                         desk.borrow_mut().say(tab, &text, now);
@@ -247,11 +245,7 @@ mod on {
                 }
                 Req::Stop => desk.borrow_mut().stop(tab, now),
                 Req::Reply(id, how) => desk.borrow_mut().reply(tab, &id, &how, now),
-                Req::Draft(text) => {
-                    if let Some(t) = desk.borrow_mut().talk_mut(tab) {
-                        t.draft = text;
-                    }
-                }
+                Req::Draft(text) => desk.borrow_mut().draft_is(tab, text),
                 Req::Commands => desk.borrow_mut().commands(tab),
                 Req::Older => {
                     let older = desk.borrow_mut().older(tab);
@@ -648,11 +642,10 @@ mod on {
             let (all, draft) = {
                 let mut d = desk.borrow_mut();
                 d.page.show(tab);
-                let mut draft = String::new();
                 if let Some(t) = d.talk_mut(tab) {
                     t.head.title = title.unwrap_or_default();
-                    draft.clone_from(&t.draft);
                 }
+                let draft = d.draft_shown(tab);
                 (d.news(tab, now), draft)
             };
             let look = theme.message(tab).to_string();
