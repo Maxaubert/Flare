@@ -4563,3 +4563,6 @@ Rules 1989 to 2025. Spec: `docs/superpowers/specs`, the design round of 2026-12-
 
 - Type or paste text into a new or restored terminal tab at once: what you type before the shell is ready goes to it,
   in order. A tab that starts an agent does not keep it.
+
+- After a restart of the PC every Claude, Codex and Antigravity tab goes on with its conversation, also when Windows ends
+  the agent some seconds before it tells Flare. An agent that you ended yourself stays ended.

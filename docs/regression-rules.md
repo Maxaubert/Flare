@@ -4249,7 +4249,8 @@ exit for a closed tab, the refresh saved the smaller strip and the session-end f
 (proven from `diag.jsonl`, 2026-11-14). Now the session-end window sets a process-wide mark on `WM_QUERYENDSESSION`
 and clears it on a cancelled `WM_ENDSESSION` (`wParam == 0`). A shell that ends while the mark is set, or with exit
 code `0x40010004`, closes no tab: the controller holds the tabs (`session_hold`), saves and writes the strip as it
-stands once, and no refresh saves the tabs again for the rest of the run. Unlike `ended` the hold leaves the quit's
+stands once, and no refresh saves the tabs again until 2 minutes have passed with no session ending (another app
+refused the shutdown); then the hold is released and the tabs are saved again (2026-12-29). Unlike `ended` the hold leaves the quit's
 own end of life armed. A refresh also saves nothing while the mark is set. A person's own exit (code 0 or any
 other) outside a session end still closes the tab. macOS: Flare answers the quit at a log out at once and ends
 before the system ends its shells, so the order is not known to bite there; the shared controller code still reads
@@ -4257,8 +4258,8 @@ before the system ends its shells, so the order is not known to bite there; the 
 when a log out is cancelled, so the mark runs out by itself). Native: `flare_win::session_end::{session_ending,
 DBG_TERMINATE_PROCESS}`, `AppCtl::hold_for_session_end`, the guarded `HostEvent::Exited` arm and `refresh`. Held by
 `shells_the_session_end_kills_keep_every_tab_in_tabs_json`, `a_plain_exit_while_the_session_ends_keeps_the_list`,
-`a_plain_exit_outside_a_session_end_closes_the_tab_and_saves_the_smaller_list`, `exit_closes_the_tab_without_asking`
-and `query_end_session_is_never_a_veto`. Source: diag.jsonl of the 2026-11-14 restart.
+`a_plain_exit_outside_a_session_end_closes_the_tab_and_saves_the_smaller_list`, `exit_closes_the_tab_without_asking`,
+`a_cancelled_shutdown_leaves_nothing_false` and `query_end_session_is_never_a_veto`. Source: diag.jsonl of the 2026-11-14 restart.
 
 ## Machine pairing (2026-11-14)
 
@@ -5339,7 +5340,8 @@ Ctrl+Shift+T does the same for a closed Claude tab with no session named (rule 1
 `claude` with the current-folder search off, and zsh, bash and fish get the marker in `FLARE_RESUME_ID` and run plain
 `claude` (rule 1133); no text of the marker reaches a command line. The hub treats it as a Claude start
 (`agent_of_resume`), holds no session for it until the hooks name one, and, like a resume, counts the tab as touched,
-so its first paint is not new work (rule 38). Native: `flare_tabs::restore::{SavedTab::session, plan_restore_with,
+so its first paint is not new work (rule 38). A session goes with its agent, but `tabs.json` keeps both for 2 minutes
+when nothing says that the person ended it (rule 2092). Native: `flare_tabs::restore::{SavedTab::session, plan_restore_with,
 SESSION_NEW}`, `TabModel::set_session`, `AppCtl::session_to_save`, `flare_agent::resume::claude_session_used`,
 `sessions.rs` `ClaudeSessionLookup::used`. Held by `the_session_key_round_trips_and_old_files_still_read`,
 `a_tab_resumes_its_own_used_session_and_an_unused_one_comes_back_blank`,
@@ -8524,7 +8526,9 @@ conversations cross accounts from then on (rule 1602), also where an older Flare
 was saved and could not be resumed (Claude ended before anything was typed in its tab, or said "No conversation found with session ID", it never showed within the
 restore's grace, or its file was not found) stays in `tabs.json` with the tab, at the bare shell and under a Claude that
 has named none, also once the person ended that one; a session a Claude names, or another agent, takes its place. A
-Claude the person ended in a tab with no failed resume leaves no session, as before. Claude's words matter only when a key
+Claude the person ended in a tab with no failed resume leaves no session, as before. One that left with no sign of the
+person stays saved for 2 minutes (rule 2092). A Codex or agy that left such a tab is saved in place of the kept session
+for that time. Claude's words matter only when a key
 was typed during the resume: should they change, the session goes with the Claude in that case. A kept session that another
 tab is in goes from the first one: one conversation is never resumed in two tabs. A folder under `accounts/<ai>/` that no
 account is listed for is deleted once no tab's shell names it: those found at start, and the place of a deleted one a
@@ -12393,3 +12397,25 @@ behind the person's words. Held by `the_first_prompt_after_early_typing_is_not_a
 remote tab that resumes on its host or is brought back drop what is typed before their session exists: the agent can
 open with a question, and a key from before it was on the screen must not answer it. Held by
 `typing_never_waits_for_a_tab_that_starts_an_agent`.
+
+2092. **An agent that left with no sign of the person stays saved for 2 minutes.** At a restart Windows ends the
+console programs seconds before it tells Flare (4.8 s in the log of 2026-12-29), and the save in between forgot the
+tab's session. A Claude, Codex or agy that leaves a local tab or a hidden session stays in `tabs.json` with its
+session for 2 minutes, and for as long as the session is ending; the tab itself shows no agent. When its shell ended
+with the session too, in either order, there is no time limit. It is dropped at once when another agent is in the tab,
+the tab closes, or another tab is in that session or keeps it (rule 1609). A sent line, Ctrl+C or Ctrl+D at most 30 s
+before the end means the person ended it, and nothing is kept; a new turn, or any report of its hooks 2 s or more
+after the key, takes that sign back. Once the session's end has begun (the hold stands or the OS says so) no key is
+such a sign: the quit never takes out what the hold saved. An agent seen again with nothing typed since keeps its
+session (a look had missed it). The log says `session-kept` or `session-forgotten` with the reason and the session's
+shape, never its id. Native: `appctl/left_glue.rs`, `TabModel::agent_left`, `AgentHub::ended_by_key`,
+`TermHandle::end_keys`. Held by `a_claude_the_session_end_took_first_comes_back`,
+`a_prompt_sent_just_before_is_no_end`, `a_late_report_does_not_hide_the_persons_end`,
+`an_answer_that_ends_after_the_key_takes_the_sign_back`, `a_key_before_the_hold_takes_no_agent_out`,
+`a_shell_that_ended_with_its_claude_keeps_it_in_either_order`, `a_slow_end_loses_nothing`,
+`a_hidden_session_keeps_its_claude_too`, `what_the_person_ended_stays_ended`, `codex_and_agy_come_back_too`,
+`codex_comes_back_also_over_a_kept_session`, `a_session_another_tab_is_in_is_not_kept`,
+`a_look_that_missed_claude_loses_no_session`, `a_claude_started_again_by_hand_is_saved` (`appctl`
+`keep_session_tests.rs`), `an_agent_that_left_is_saved_until_something_takes_its_place`,
+`an_agent_that_left_and_a_kept_session_never_mix` (`flare-tabs`) and `only_a_line_and_the_end_keys_count_as_an_end`
+(`flare-term`).
