@@ -260,6 +260,11 @@ by `a_drop_never_reaches_another_tab_that_came_to_the_front` and `a_file_for_ano
 Amended 2026-12-25 (issue #355): a drop on the title row or on the open sidebar is never typed: it opens a tab (rule
 128). Held by `a_drop_on_the_title_row_opens_a_tab_in_every_state`.
 156. **Mouse reports are bytes, not typing, and Shift gives the selection back.** A program that asked for the mouse gets press, release, motion and wheel; a right click still opens the menu; no report marks the tab typed. Shift+wheel on the main screen moves Flare's view instead of a report (rule 1710). Native: `mouse_report.rs`, `TermHandle::write_report`, tests `a_program_that_owns_the_mouse_gets_press_release_and_motion`, `write_report_is_not_typing`. Source: xterm `MouseStateService`; rule 9.
+Since 2026-12-29: While the view is scrolled back, a report names the row of the program's own screen. A row of the
+history is Flare's: no hover or press goes to the program from it, and a drag there selects. A press that the program
+got is always released there. Held by `a_report_from_a_scrolled_view_names_the_programs_own_row`,
+`a_row_of_the_history_is_flares_while_a_program_owns_the_mouse` and
+`a_wheel_report_from_a_scrolled_view_names_the_programs_row`.
 157. **A link click opens http(s) or an allowlisted path and a right click opens nothing; every path is opened through `open_term_path(base, text, ..)`, never by an absolute path from the UI; scans cover the viewport and no pass holds the UI.** Native: `link_target.rs`, `link_scan.rs`, `scan_plan.rs`, tests `any_other_button_opens_nothing`, `a_burst_of_scrollback_is_not_scanned`, `the_count_job_walks_in_slices_and_counts_in_reading_order`. Source: rules 14, 15, 16, 134; two-apps #95.
 Amended 2026-12-25: `click_action` and `is_web_url` still decide first whether a click opens a web address, and which
 one (rule 15). Only then does rule 1866 choose the system browser or the tab's browser panel.
@@ -439,6 +444,10 @@ Native: `crates/flare-dictation/src/{hotkey,keyfeed,keyhook,service}.rs`, `crate
 `ctrl_win_with_shift_already_held_or_added_says_a_modifier_and_never_dictates`,
 `ctrl_win_with_an_extra_modifier_from_the_hook_starts_nothing_and_logs_the_kind` and
 `a_window_press_cancelled_by_an_extra_key_or_modifier_logs_its_kind_only`. Source: Max on his Mac (2026-11-11).
+Since 2026-12-29: Words held for a remote tab are placed by the host's word for its agent, only while its link is up,
+as one paste with no Enter. A send that presses Enter never goes by that word, because it can be seconds old. Held by
+`words_for_an_asking_remote_claude_are_placed_after_the_answer` and
+`a_send_with_an_enter_never_goes_by_the_hosts_word`.
 
 ## Surfaces: the control channel (stage 2)
 
@@ -762,6 +771,14 @@ the toast's close button, a refused delivery, switching off, and quitting. Quitt
 path before the window closes, joined with a blank line, with a 500 ms bound on the clipboard
 (`cancel_quit_and_switch_off_copy_every_held_text_once`, `dictation_ctl.rs`). Other words still waiting when the app quits
 are not covered: the process is ending.
+Since 2026-12-29: This holds for remote tabs too. With no link the words are copied at once ("Not connected. Words
+copied."). Typing taken together with a size or a redraw that the link broke under is sent after the reconnect. A
+paste that the link gives up is told to the window, which copies the dictated words with a toast. A call that the link
+broke under is never sent twice. Held by `words_for_a_tab_with_no_link_are_copied_and_the_note_says_so`,
+`a_paste_taken_with_a_size_the_link_breaks_under_is_sent_after`,
+`a_paste_taken_with_a_redraw_the_link_breaks_under_is_sent_after`, `a_refused_paste_is_sent_again_or_told`,
+`a_paste_kept_too_long_is_told_while_the_link_is_still_down`, `words_the_link_could_not_send_are_copied` and
+`placed_words_the_link_could_not_send_are_copied`.
 
 ## Agent claims and background work
 
@@ -3804,6 +3821,10 @@ before the view returns. Native: `tab_host.rs` (`viewer_typed`, `note_viewer_typ
 Note 2026-11-19 (rules 1302, 1303): only a hidden session can be sized by a viewer now, and it is never in the host's
 front, so the host's own fitted view (rules 1211, 1212) can no longer stand; its two window flow tests were removed with
 that, and the code goes in the remote-on-opener plan's PR 3 (rule 1309).
+Since 2026-12-29: A call that the link broke under, or that the host refused, ends its take. Nothing after it is sent,
+because it can be the rest of a cut text or its Enter. A refusal for the rate is tried again first. Held by
+`nothing_goes_after_the_call_the_link_broke_under_and_its_pastes_are_told` and
+`nothing_goes_after_a_refused_call_of_the_same_take`.
 
 1213. **A remote tab's Preview chip opens through an ssh tunnel, its folder joins the recent folders with its machine,
 its snapshot keeps the host's colours, and a dropped folder is copied whole.** Owner approved 2026-11-13. (1) A remote
@@ -5548,6 +5569,9 @@ input as UTF-8). Elsewhere it is one raw byte, as a legacy program reads it, and
 The viewer's decode_typing reads the form its own machine's encoder writes. Held by
 `the_default_report_past_column_94_is_utf8_for_conpty_and_one_byte_elsewhere` (mouse_report.rs and wheel.rs),
 `a_mouse_report_decodes_to_a_mouse_intent` and `every_mouse_report_round_trips_through_the_encoder`.
+Since 2026-12-29: The host drops a press outside its own grid with no error and counts what it typed. The tab then
+sends its size again, never the press. A refused size keeps the link. Held by
+`a_press_the_host_dropped_sends_this_tabs_size_again` and `a_refused_size_after_a_dropped_press_keeps_the_link`.
 
 1324. **A pulse on screen leaves evidence in the diagnostics log: a row or the frame's geometry that flips and back
 is logged.** Max, 2026-11-20, a screenshot of Claude Code's status line: "the shell flickering is not fixed these
@@ -9877,6 +9901,10 @@ held for the same tab. Held by `held_words_wait_again_when_the_box_cannot_be_rea
 `a_late_answer_of_an_ended_delivery_never_touches_the_next_one` (`held.rs`),
 `a_cancel_stops_a_delivery_that_is_out_and_its_late_answer_leaves_newer_words_alone` and
 `held_words_wait_while_claudes_box_cannot_be_read_or_codex_still_works` (`dictation_ctl.rs`).
+Since 2026-12-29: Words held for a remote tab wait while its link is down and are copied when its session ends. When
+the host names no agent they are copied, and the note does not say that the agent ended. Held by
+`held_words_wait_for_the_link_of_a_remote_tab`, `held_words_are_copied_when_the_remote_session_ends` and
+`a_host_that_names_no_agent_gets_nothing_typed_and_the_words_are_copied`.
 
 1651. **Dictation types into an agent only through its measured prompt reader.** Claude keeps its own box check (a timed
 Enter when no box can be read, as before); Codex and agy are typed into only when `read_prompt` with their `AgentPrompt`
@@ -9910,6 +9938,10 @@ session is not known, or an agent dictation does not know) gets nothing pasted i
 ("Question still open. Words copied."). Held by `dictation_sees_a_question_on_claudes_screen_before_the_mark_does`
 (`ui_tests/agent_flows/stage7_flows.rs`) and `an_asking_claude_with_no_session_copies_the_words_and_types_nothing`
 (`dictation_ctl.rs`). Source: the open note in the review of PR #414, closed while merging it, 2026-12-20.
+Since 2026-12-29: A remote tab keeps the host's mark, but dictation reads its mirrored screen too, because the host's
+word is late. This raises no mark (rule 289). Held by
+`a_question_on_a_remote_screen_holds_the_words_before_the_mark_says_so` and
+`words_for_the_second_of_two_remote_questions_are_held`.
 
 1800. **Nothing else types into a tab while Flare types its own command there.** A Remote Control job past waiting, and a
 Compact or an End that has typed its word, own the tab until they are done (`AppCtl::flare_types_in`). Before this, a
