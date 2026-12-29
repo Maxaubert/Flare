@@ -1523,17 +1523,12 @@ impl WebHost {
 
     /// Puts the view where it was asked to be and sends it to its address.
     fn go_live(view: &mut View, live: Live) {
-        let url = wide(&pdf_view(&view.url));
         live.place(view.bounds, view.visible);
         // The page's size and colours are in before its first document.
         for (method, params) in emulation_calls(PageAsk::default(), view.page.get(), false) {
             native_ui::cdp_quiet(&live.webview, None, method, &params.to_string());
         }
-        view.trail.borrow_mut().flare_goes(&pdf_view(&view.url), "");
-        // SAFETY: `live` holds live COM objects owned here; `url` is NUL-terminated and outlives the call.
-        unsafe {
-            let _ = live.webview.Navigate(PCWSTR(url.as_ptr()));
-        }
+        go_by_flare(&live.webview, &view.url, view.remote.is_some());
         view.live = Some(live);
     }
 
@@ -1698,7 +1693,7 @@ impl WebHost {
                         )
                     };
                     let mut trail = r.trail.borrow_mut();
-                    let click = trail.begins(nav, &uri, user, redirected);
+                    let click = trail.begins(nav, user, redirected);
                     match crossing(r.side, &uri, click, trail.came_from()) {
                         Crossing::Stay => {}
                         Crossing::Cross => {
@@ -1748,7 +1743,6 @@ impl WebHost {
         {
             let sink = self.view_sink(slot);
             let (started, left) = (Rc::clone(&started), Rc::clone(&left));
-            let trail = remote.as_ref().map(|r| Rc::clone(&r.trail));
             let h = NavigationCompletedEventHandler::create(Box::new(move |w, args| {
                 let (Some(w), Some(args)) = (w, args) else {
                     return Ok(());
@@ -1764,9 +1758,6 @@ impl WebHost {
                 if left.get() == Some(nav) {
                     left.set(None);
                     return Ok(());
-                }
-                if ok && let Some(t) = &trail {
-                    t.borrow_mut().arrived(nav);
                 }
                 if page_log && load_failure_logged(ok, st.0) {
                     let (to, from) = match started.borrow().as_ref() {
@@ -3161,6 +3152,21 @@ fn new_page(args: &ICoreWebView2NavigationStartingEventArgs) -> bool {
         && kind == COREWEBVIEW2_NAVIGATION_KIND_NEW_DOCUMENT
 }
 
+/// Flare itself sends the view to `url`. In a linked computer's view that must not count as the person's click
+/// ([`crossing`]), and the browser calls every `Navigate` one; what the DevTools protocol asks for is none, and neither is
+/// where its server sends it on (measured on WebView2 159).
+fn go_by_flare(webview: &ICoreWebView2, url: &str, remote: bool) {
+    let url = pdf_view(url);
+    if remote {
+        let ask = serde_json::json!({ "url": url }).to_string();
+        native_ui::cdp_quiet(webview, None, "Page.navigate", &ask);
+        return;
+    }
+    let u = wide(&url);
+    // SAFETY: a live view; `u` is NUL-terminated and outlives the call.
+    let _ = unsafe { webview.Navigate(PCWSTR(u.as_ptr())) };
+}
+
 /// Runs `js` as `ExecuteScript` does, with the same answer, but not as a click of the person: `ExecuteScript` counts as
 /// one, and a public page gets to the linked computer after a click ([`crossing`]).
 fn script_without_click(
@@ -3862,15 +3868,8 @@ impl WebHost {
             v.url = url.to_string();
             v.trail.borrow_mut().no_way_back();
             if let Some(l) = &v.live {
-                // SAFETY: `webview` is a live COM object.
-                let at = get_string(|p| unsafe { l.webview.Source(p) });
-                v.trail.borrow_mut().flare_goes(&pdf_view(url), &at);
+                go_by_flare(&l.webview, url, v.remote.is_some());
             }
-        }
-        if let Some(l) = self.live(slot) {
-            let u = wide(&pdf_view(url));
-            // SAFETY: `webview` is live; `u` is NUL-terminated and outlives the call.
-            let _ = unsafe { l.webview.Navigate(PCWSTR(u.as_ptr())) };
         }
     }
 }

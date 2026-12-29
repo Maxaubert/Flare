@@ -536,6 +536,64 @@ fn a_public_server_never_sends_flares_own_visit_on_to_the_computer() {
     p.end();
 }
 
+/// Flare's own way to an address is no click, whatever the page did just before with the same address, and also when the
+/// browser loads the page anew for a place in it (the last load had failed).
+#[test]
+fn flares_own_visit_is_never_taken_for_a_click() {
+    let (host, site) = (Site::start("host"), Site::start("public"));
+    let w = walls(vec![(host.plain, host.plain)]);
+    let mut p = Panels::new();
+    let own = format!("http://localhost:{}", host.plain);
+    let public = format!("http://public.example.com:{}", site.plain);
+    let r = remote(Computer::new("studio", "key"), &w);
+    p.host
+        .open_remote("t", &r, &format!("{public}/blank"), AT, true);
+    p.is_at("t", &format!("{public}/blank"));
+
+    // The page's script goes there first: the host hears of it only after it has sent the page there itself.
+    let both = sent_on(&public, "to", &format!("{own}/hit/both"));
+    p.say(
+        "t",
+        &format!("setTimeout(() => {{ location = '{both}'; }}, 500); 1"),
+    );
+    std::thread::sleep(Duration::from_secs(2));
+    p.host.navigate("t", &both);
+    p.wait();
+    assert!(!host.seen.hit("both"));
+
+    // A page that failed, then a place in it.
+    let drop = sent_on(&public, "drop", &format!("{own}/hit/place"));
+    p.told();
+    p.host.navigate("t", &drop);
+    assert!(p.hears(|e| matches!(e, WebEvent::Loaded { ok: false, .. })));
+    p.wait();
+    p.told();
+    site.seen.answers.store(true, Ordering::SeqCst);
+    p.host.navigate("t", &format!("{drop}#top"));
+    assert!(p.hears(|e| matches!(e, WebEvent::Refused { .. })));
+    p.wait();
+    assert!(!host.seen.hit("place"));
+
+    // A place in the page takes no later click, also when the page is there already.
+    let page = format!("{public}/blank");
+    p.host.navigate("t", &page);
+    p.is_at("t", &page);
+    for _ in 0..2 {
+        p.host.navigate("t", &format!("{page}#top"));
+        p.is_at("t", &format!("{page}#top"));
+    }
+    p.click("t", &format!("location = '{own}/hit/clicked'"));
+    p.is_at("t", &format!("{own}/hit/clicked"));
+
+    // A page whose process ended is left like any other.
+    p.told();
+    p.host.cdp("t", 0, "Page.crash", "{}");
+    assert!(p.hears(|e| e.kind() == "Gone"));
+    p.host.navigate("t", &format!("{own}/blank"));
+    p.is_at("t", &format!("{own}/blank"));
+    p.end();
+}
+
 /// The way back with no click is the way of one sign-in: when Flare goes to another public page, that page has none.
 #[test]
 fn the_way_back_to_the_computer_ends_when_flare_goes_elsewhere() {

@@ -26,6 +26,8 @@ pub struct Seen {
     pub hits: Mutex<BTreeMap<String, usize>>,
     /// `<label> <header> <scheme>` of each request that carried a sign-in header.
     pub signed: Mutex<Vec<String>>,
+    /// `/drop?<url>` sends the browser on to the address once this is set; until then it hangs up.
+    pub answers: AtomicBool,
     /// The `/auth/` labels that were asked for at all.
     pub challenged: Mutex<BTreeMap<String, usize>>,
 }
@@ -210,6 +212,9 @@ fn answer(mut s: impl Read + Write, seen: &Seen, who: &str) -> io::Result<()> {
             ),
         };
     }
+    if route == "/drop" && !seen.answers.load(Ordering::SeqCst) {
+        return Ok(());
+    }
     // `/flip?<url>`: a page the first time, a redirect to the address from then on.
     let first = route == "/flip" && {
         let mut hits = seen.hits.lock().unwrap();
@@ -219,7 +224,7 @@ fn answer(mut s: impl Read + Write, seen: &Seen, who: &str) -> io::Result<()> {
     };
     match route {
         "/flip" if first => page(&mut s, "200 OK", "text/html", "", "flip"),
-        "/to" | "/flip" => {
+        "/to" | "/flip" | "/drop" => {
             let to = query
                 .replace("%3A", ":")
                 .replace("%2F", "/")

@@ -13,7 +13,6 @@ use std::path::{Path, PathBuf};
 
 use flare_surfaces::app::sibling_folder;
 use flare_surfaces::hostproxy::{Proxy, Side, browser_arguments};
-use flare_surfaces::web::same_address;
 use sha2::{Digest, Sha256};
 
 /// One linked computer, as its browsers' folders are named. The same id with another key is another computer, and finds
@@ -118,25 +117,16 @@ pub fn crossing(side: Side, uri: &str, user: bool, came_from: Option<&str>) -> C
     }
 }
 
-/// What a view knows of how its page got where it is, for [`crossing`]. The browser calls every navigation that Flare
-/// asks for the person's own, and a redirect has the word of what it follows: a public page that Flare opened would so
-/// be sent on to the computer by its server, with no click (measured on WebView2 159).
+/// What a view knows of how its page got where it is, for [`crossing`]. The browser's word for a click is right only as
+/// long as Flare sends its views on with `Page.navigate` (`go_by_flare` in the Windows host): it calls a page that
+/// `Navigate` asks for the person's own, and a redirect has the word of what it follows, so a public page that Flare
+/// opened could send the person on to the computer with no click (measured on WebView2 159).
 #[derive(Debug, Default)]
 pub struct Trail {
     /// On a public view: the origin of the computer's page that sent the person there.
     came_from: Option<String>,
-    /// The address Flare sent the view to, until that navigation begins.
-    asked: Option<String>,
-    /// The navigation that began last.
-    last: Option<Began>,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct Began {
-    nav: u64,
-    click: bool,
-    /// It began while Flare's own was still to come.
-    early: bool,
+    /// The navigation that began last, and whether a click began it.
+    last: Option<(u64, bool)>,
 }
 
 impl Trail {
@@ -144,15 +134,8 @@ impl Trail {
     pub fn sent_from(came_from: Option<String>) -> Self {
         Self {
             came_from,
-            ..Self::default()
+            last: None,
         }
-    }
-
-    /// Flare itself sends the view to `url`. `at`, the page it leaves: a place in the same page is no navigation.
-    pub fn flare_goes(&mut self, url: &str, at: &str) {
-        let page = |u: &str| u.split('#').next().unwrap_or_default().to_string();
-        let same_page = url.contains('#') && same_address(&page(url), &page(at));
-        self.asked = (!same_page).then(|| url.to_string());
     }
 
     /// Flare goes elsewhere: the sign-in that could come back with no click is over.
@@ -164,27 +147,14 @@ impl Trail {
         self.came_from.as_deref()
     }
 
-    /// The navigation `nav` begins, or is redirected, to `uri`: whether the person's click on a page led there. `user`
-    /// is the browser's word for it, false for a reload and a step in the history.
-    pub fn begins(&mut self, nav: u64, uri: &str, user: bool, redirected: bool) -> bool {
+    /// The navigation `nav` begins, or is redirected: whether the person's click on a page led there. `user` is the
+    /// browser's word for it, false for a reload and a step in the history.
+    pub fn begins(&mut self, nav: u64, user: bool, redirected: bool) -> bool {
         if redirected {
-            return self.last.is_some_and(|l| l.nav == nav && l.click);
+            return self.last == Some((nav, true));
         }
-        let early = self.asked.is_some();
-        let click = user && !early;
-        if self.asked.as_deref().is_some_and(|a| same_address(a, uri)) {
-            self.asked = None;
-        }
-        self.last = Some(Began { nav, click, early });
-        click
-    }
-
-    /// The navigation `nav` ended with a page: what Flare asked for is over, also when the browser spelled it its own
-    /// way.
-    pub fn arrived(&mut self, nav: u64) {
-        if self.last.is_some_and(|l| l.nav == nav && l.early) {
-            self.asked = None;
-        }
+        self.last = Some((nav, user));
+        user
     }
 }
 
@@ -270,38 +240,18 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn only_a_click_on_the_page_is_a_click() {
-        let (a, b, c) = (
-            "https://a.example/",
-            "https://b.example/",
-            "http://localhost:1/",
-        );
+    fn a_redirect_is_a_click_only_after_a_click() {
         let mut t = Trail::default();
-        // Flare's own, which the browser calls the person's, and where its server sends it on.
-        t.flare_goes("HTTPS://A.example", "about:blank");
-        assert!(!t.begins(1, a, true, false));
-        assert!(!t.begins(1, c, true, true));
-        t.arrived(1);
-        // The page's script, a click, and where the click's server sends the person on.
-        assert!(!t.begins(2, b, false, false));
-        assert!(t.begins(3, b, true, false));
-        assert!(t.begins(3, c, true, true));
-        assert!(!t.begins(4, c, true, true), "a redirect of nothing known");
-        // A click while Flare's own navigation is on its way is none, and does not make that one a click.
-        t.flare_goes(a, b);
-        assert!(!t.begins(5, b, true, false));
-        assert!(!t.begins(6, a, true, false));
-        assert!(t.begins(7, b, true, false), "the next click is one");
-        // An address the browser spells its own way does not hold later clicks back.
-        t.flare_goes("http://a.example/", b);
-        assert!(!t.begins(8, a, true, false));
-        t.arrived(8);
-        assert!(t.begins(9, b, true, false));
-        // A place in the same page begins nothing.
-        t.flare_goes("https://b.example/#top", b);
-        assert!(t.begins(10, a, true, false));
+        assert!(!t.begins(1, false, false));
+        assert!(!t.begins(1, true, true), "whatever the browser says of it");
+        assert!(t.begins(2, true, false));
+        assert!(t.begins(2, false, true));
+        assert!(!t.begins(1, true, true), "a redirect of an older one");
+        assert!(!t.begins(3, true, true), "a redirect of nothing known");
+        assert!(!t.begins(4, false, false));
+        assert!(!t.begins(2, true, true), "the click is over");
 
-        let mut t = Trail::sent_from(origin(c));
+        let mut t = Trail::sent_from(origin("http://localhost:1/"));
         assert_eq!(t.came_from(), Some("http://localhost:1"));
         t.no_way_back();
         assert_eq!(t.came_from(), None);
