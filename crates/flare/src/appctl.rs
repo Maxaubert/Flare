@@ -2387,6 +2387,7 @@ impl AppCtl {
             let ind = self.hub.indicator();
             let mut kinds = HashMap::new();
             let mut failed_kinds = HashMap::new();
+            let mut asked = HashMap::new();
             // The agents the hub knows, plus the tabs coming back to one: a placeholder with a
             // saved agent and a restored tab whose agent has not painted yet wear the agent's icon
             // and the loading ring from the first frame (they are not new work: no mark).
@@ -2410,6 +2411,11 @@ impl AppCtl {
                 if let Some(f) = self.hub.failed_kind(&t.id) {
                     failed_kinds.insert(t.id.clone(), f.to_string());
                 }
+                if ind.question_ids().contains(&t.id)
+                    && let Some(q) = self.hub.asked_words(&t.id)
+                {
+                    asked.insert(t.id.clone(), q);
+                }
             }
             let agent = AgentRows {
                 sets: TabSets {
@@ -2423,6 +2429,7 @@ impl AppCtl {
                 marks: &self.marks,
                 kinds,
                 failed_kinds,
+                asked,
                 loading,
             };
             build_view(&ViewInput {

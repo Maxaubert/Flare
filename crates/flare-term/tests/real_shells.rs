@@ -277,3 +277,54 @@ fn a_shell_that_exits_ends_the_process() {
     }
     assert_eq!(code, Some(0), "screen {:?}", rig.screen());
 }
+
+/// What is typed before the shell is there reaches a real shell whole and in order: it is the first thing the bundled
+/// ConPTY is sent, ahead of the answers to its own opening questions.
+#[test]
+fn typing_before_the_shell_is_there_reaches_a_real_shell_whole() {
+    use flare_term::fake::FakeShells;
+    use flare_term::handle::{StartOptions, TermHandle};
+    use flare_term::pty::PortableSpawner;
+    use flare_term::session::{SessionManager, SessionOptions};
+    use std::sync::Arc;
+
+    let mut ran = 0;
+    for id in ["cmd", "powershell", "pwsh"] {
+        let Some(def) = shell_def(id) else { continue };
+        ran += 1;
+        let dir = temp_dir_named("early-typing");
+        let mgr = SessionManager::new(
+            Arc::new(PortableSpawner),
+            FakeShells::with(vec![def]),
+            SessionOptions::default(),
+        );
+        let h = TermHandle::new("a", Arc::clone(&mgr), 100, 30);
+        h.start(StartOptions {
+            root: dir.path().to_string_lossy().into_owned(),
+            ..StartOptions::default()
+        });
+        // The start is on its worker: these come before the session, or at the latest right behind its birth.
+        for part in ["echo ", "early", "-", "keys", "\r"] {
+            h.send_text(part);
+        }
+        let screen = || {
+            h.with_emu_quiet(|e| {
+                (0..e.rows())
+                    .map(|r| e.row_text(i32::try_from(r).unwrap_or(0)))
+                    .collect::<Vec<_>>()
+            })
+        };
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !screen().iter().any(|r| r.trim_end() == "early-keys") && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let seen = screen();
+        mgr.kill_all();
+        assert!(mgr.shells_gone(Duration::from_secs(10)));
+        assert!(
+            seen.iter().any(|r| r.trim_end() == "early-keys"),
+            "{id}: the line did not run whole; screen: {seen:?}"
+        );
+    }
+    assert!(ran > 0, "cmd is on every Windows");
+}
