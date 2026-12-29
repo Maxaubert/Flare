@@ -752,6 +752,10 @@ fn rest(chat: &Chat, head: &Head) -> Value {
         Offers::Failed => "failed",
     };
     let asks: Vec<Value> = chat.asks.iter().map(|a| ask(a, head)).collect();
+    let agent = match head.agent {
+        Agent::Claude => "claude",
+        Agent::Codex => "codex",
+    };
     let context = match (chat.usage.context, chat.usage.window) {
         (Some(used), Some(max)) if max > 0 => json!({"used": used, "max": max}),
         _ => Value::Null,
@@ -774,7 +778,7 @@ fn rest(chat: &Chat, head: &Head) -> Value {
         json!({"steps": steps})
     };
     json!({
-        "agent": match head.agent { Agent::Claude => "claude", Agent::Codex => "codex" },
+        "agent": agent,
         "title": head.title, "folder": head.folder, "state": state,
         "error": head.failed.as_deref().unwrap_or_default(),
         "model": chat.model_pick().unwrap_or(&head.model), "models": models,

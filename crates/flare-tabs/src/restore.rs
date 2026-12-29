@@ -59,7 +59,11 @@ const VIEW_CHAT: &str = "chat";
 
 /// Whether a chat can talk to this agent.
 pub fn can_chat(agent: AgentKind) -> bool {
-    matches!(agent, AgentKind::Claude | AgentKind::Codex)
+    match agent {
+        AgentKind::Claude => true,
+        AgentKind::Codex => true,
+        AgentKind::Agy => false,
+    }
 }
 
 /// The longest name a tab keeps, in characters.

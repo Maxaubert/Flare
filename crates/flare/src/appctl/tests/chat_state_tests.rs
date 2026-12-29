@@ -105,9 +105,10 @@ fn a_chat_behind_shows_its_work_its_question_and_its_end_and_tells_each_once() {
     r.later(5_000);
     assert_eq!(got.borrow().len(), 1);
     let q = r.asked(&r.id);
-    r.page(&json!({"t": "reply", "chat": r.id, "id": q, "answers": [["Red"]]}));
+    r.page(&json!({"t": "answers", "chat": r.id, "id": q, "answers": [["Red"]]}));
     r.becomes(&r.id, "finished");
-    r.later(1_000);
+    // An end is told once it stood for three seconds.
+    r.later(4_000);
     let ends = |id: &str| got.borrow().iter().filter(|t| t.0 == id).count();
     assert_eq!(ends(&r.id), 2, "{:?}", got.borrow());
     // Looked at, the mark goes.
@@ -120,7 +121,7 @@ fn a_chat_behind_shows_its_work_its_question_and_its_end_and_tells_each_once() {
     r.w.bring(&first);
     r.page(&json!({"t": "stop", "chat": r.id}));
     r.becomes(&r.id, "idle");
-    r.later(1_000);
+    r.later(4_000);
     assert_eq!(ends(&r.id), 2);
 
     // The look at the processes finds no agent under the shell.
@@ -136,7 +137,7 @@ fn a_chat_behind_shows_its_work_its_question_and_its_end_and_tells_each_once() {
     r.becomes(&r.id, "failed");
     r.say(&r.id, "limit");
     r.limited(&r.id);
-    r.later(1_000);
+    r.later(4_000);
     assert_eq!(ends(&r.id), 3, "{:?}", got.borrow());
     r.w.shells_heard_nothing();
 }
@@ -311,7 +312,9 @@ fn a_message_in_the_middle_of_an_account_switch_has_the_new_account() {
     let r = account_room(false);
     r.say(&r.id, "hello");
     r.answered(&r.id, "Hello there");
-    r.w.f.ctl.borrow_mut().quick_account_picked(OTHER);
+    pick_account(&r);
+    // The account may still be made ready: until then the old process goes on.
+    r.until("its end", |r| r.step(&r.id) != Step::On);
     r.say(&r.id, "account");
     r.answered(&r.id, &format!("account {OTHER}"));
     assert_eq!(r.starts().len(), 2);
