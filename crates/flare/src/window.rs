@@ -3431,6 +3431,13 @@ fn install_window_filter(app: &AppWindow, st: FilterState) -> Rc<KeyPath> {
         {
             return EventResult::PreventDefault;
         }
+        // The card does not answer (rule 2034): a new size would wait for it without end.
+        #[cfg(windows)]
+        if matches!(event, WindowEvent::Resized(s) if s.width > 0 && s.height > 0)
+            && crate::gpu_recovery::hold_resize(window)
+        {
+            return EventResult::PreventDefault;
+        }
         // A phone's picture may have made wgpu refuse the window's new size (rule 1826).
         #[cfg(target_os = "macos")]
         crate::gpu_resize::before_frame();

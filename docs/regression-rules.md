@@ -10578,6 +10578,8 @@ window, the shells and the web views stay. On the CPU adapter, or on another car
 better one after 5 s, then ever more seldom, down to once a minute (ten looks on a real GPU, without end on the CPU
 adapter). An error on a healthy device still panics, except while a window is fitted: a refused surface counts as a loss
 and is tried again. What must not be forgotten:
+    - wgpu unloads Direct3D 12 with its last instance. A raw device that is let go after that ends Flare with an access
+      violation, so the library is pinned at the first raw device (`keep_direct3d`).
     - Direct3D 12 has one device per adapter in a process, and Windows gives no new one (`0x887A0005`) while ANYTHING
       holds the removed one. A held device sends Flare to another card, then to the CPU adapter, then nowhere. A PC that
       lists one card more than once hides the fault, so the tests compare the adapter's LUID and not its name.
@@ -12253,6 +12255,22 @@ dark to light. Background has Jet, Coal and Onyx beside Soft black, so there are
 own grey. An id never changes its colour: a saved pick keeps its name. Held by
 `every_list_runs_from_black_to_white_and_then_through_the_rainbow` and
 `the_background_has_very_dark_greys_below_flares_own` (`named_colours.rs`).
+
+2034. **A graphics card that does not answer gets no more frames.** Issue #495 (2026-12-26): the card hung, every frame
+took one second and Flare grew by 1 GB a minute until the PC was restarted. wgpu waits one second for the swap chain, and
+its Direct3D 12 code then drops the answer "timed out" and goes on as if it had a buffer (`acquire_texture` in wgpu-hal
+30.0.1 and 30.0.2), so whole frames went to a queue that stood still, and wgpu keeps what a frame uses until the card is
+done with it. Native (`gpu_pace.rs`, Windows, GPU renderer): `hold_frame` counts the frames the card has not finished
+(`on_submitted_work_done`). With two of them out and the oldest over 250 ms old, no frame reaches Slint until the card
+answers; the window asks again every 50 ms and the UI thread stays free. A wait for the buffer that ran into wgpu's second
+is followed by a pause of 0.5 s, doubled up to 2 s. The crumbs `gpu-stall` and `gpu-stall-end` are in the diagnostics log.
+A new size of a window waits as well (`hold_resize`): wgpu sizes a surface only when the card is done with everything and
+has no time limit there. Windows tells the size again (`flare_win::size_again`) before the next frame.
+`ready` does not ask this: a window that is to be shown for the first time is only held back when there is no device. At
+every wgpu update read `acquire_texture` again. macOS gets a real "timed out" from wgpu, so it piles up nothing. Held by
+`frames_go_on_while_the_card_keeps_up`, `a_card_that_falls_behind_gets_nothing_until_it_answers`,
+`a_screen_that_takes_no_frame_is_asked_with_a_growing_pause` and `a_real_queue_that_stands_still_gets_no_more_frames`
+(`gpu_pace.rs`).
 
 2029. **An update's download ends in "ready", and nothing restarts before the press.** Issue #502 (2026-12-26). One press
 used to download, install and quit. Now Download only downloads: it asks nothing and stops no agent, and the tabs keep
