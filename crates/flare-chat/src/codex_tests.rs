@@ -919,10 +919,10 @@ fn a_used_up_limit_is_said_with_the_time_that_codex_gave() {
         &mut c,
         json!({"limitId": "codex", "primary": w(97, 1000), "secondary": w(100, 9000)}),
     );
-    // Only what changed is said: the week is as it was.
+    // Only what changed is said: the week is as it was, and so is the limit's name.
     limits(
         &mut c,
-        json!({"limitId": "codex", "primary": w(100, 1000), "secondary": null}),
+        json!({"limitId": null, "primary": w(100, 1000), "secondary": null}),
     );
     let failed = || Event::TurnEnd(End::Failed("You've hit your usage limit.".into()));
     let e = fails(&mut c, &json!("usageLimitExceeded"));
@@ -952,23 +952,6 @@ fn a_used_up_limit_is_said_with_the_time_that_codex_gave() {
             })
             .collect();
         assert_eq!(whys, says.into_iter().collect::<Vec<_>>(), "{info}");
-    }
-}
-
-#[test]
-fn a_yes_for_the_chat_is_offered_only_when_codex_takes_it() {
-    let mut c = in_turn();
-    let how = "item/commandExecution/requestApproval";
-    let with = |all: Value| json!({"command": "dir", "availableDecisions": all});
-    for (n, all, offered) in [
-        (1, Value::Null, true),
-        (2, json!(["accept", "acceptForSession", "decline"]), true),
-        (3, json!(["accept", "cancel"]), false),
-    ] {
-        let e = ask(&mut c, &json!(n), how, with(all));
-        assert_eq!(!permission(&e).3.is_empty(), offered, "{n}");
-        let id = c.ask_id(&json!(n));
-        assert_eq!(c.reply(&id, &Reply::AllowForChat), offered, "{n}");
     }
 }
 

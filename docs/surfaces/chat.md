@@ -117,7 +117,6 @@ job; here `flare_proc` holds it. Its app puts the secrets in Codex's settings it
   `authentication_failed`, any other one says nothing. Right before it comes `Event::Resets` with the second of the clock at
   which the used-up limit resets, from `account/rateLimits/updated`. That one says only what changed: a window it leaves out
   is as it was.
-- When Codex names the answers that it takes (`availableDecisions`), a yes for the chat is offered only if it is one of them.
 - **Codex takes any text as its folder and does not look.** The chat opens and answers, and the first command that it runs
   fails: "The directory name is invalid" (os error 267). That was seen once on 2026-12-27. A test tool had read the folder
   from a pipe and left a line end behind it. A folder that is gone gives the same error, and so does one with a path of more
@@ -276,7 +275,8 @@ Only read in the published types (Agent SDK 0.3.326, Codex's own schema), and no
 - the `error` and `api_error_status` of a turn that a usage limit ended: no limit was reached for a recording
 - that a running chat uses a new live login on its next request: seen with a stand-in server only
 - whether a no to `elicitation` as a plain error is what Claude expects
-- `codexErrorInfo`, `availableDecisions` and `account/rateLimits/updated` of Codex: from its schema (0.180.0) only
+- `codexErrorInfo` and `account/rateLimits/updated` of Codex: from its schema (0.180.0) only
+- if a question of Codex's that names its answers (`availableDecisions`) also takes a yes for the chat that it does not name
 - Codex's token numbers, its secret questions, and whether its `cacheWriteInputTokens` is a part of `inputTokens`
 - more than one picture in a message, and the size limits
 - Antigravity (`agy acp`): no driver yet

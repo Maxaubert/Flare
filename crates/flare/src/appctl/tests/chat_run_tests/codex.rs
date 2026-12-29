@@ -356,22 +356,13 @@ fn codex_does_not_start_in_a_folder_with_a_line_end_behind_it() {
     assert!(r.starts().is_empty());
 }
 
-/// Its limit is not Claude's: Claude's account stays, and so do Claude's times and the message after a reset.
+/// Its limit is not Claude's: it has its own time, and no message after Claude's reset.
 #[test]
-fn codexs_limit_says_its_own_time_and_changes_nothing_of_claudes() {
-    let mut r = account_room(true);
+fn codexs_limit_says_its_own_time_and_not_claudes() {
+    let r = codex_room();
     let f = &r.w.f;
-    flare_settings::agent_prefs::set_auto_switch_on(&f.prefs, true);
     switch(f, true);
     let at = wall(f);
-    r.id = r.codex_in(r.dir.path());
-    r.w.page_ready();
-    let account = |r: &Room| {
-        let hub = r.w.f.ctl.borrow().accounts_hub().unwrap();
-        hub.borrow().store().active_id("claude").to_string()
-    };
-    let before = account(&r);
-    let f = &r.w.f;
     usage(f, T0 + 10, 100.0, RESET);
     r.say(&r.id, "limit");
     r.limited(&r.id);
@@ -380,18 +371,35 @@ fn codexs_limit_says_its_own_time_and_changes_nothing_of_claudes() {
         r.notes(&r.id),
         [format!("The usage limit resets at {time}.")]
     );
-    for _ in 0..40 {
-        f.ctl.borrow_mut().claude_step();
-        r.later(1_000);
-        std::thread::sleep(Duration::from_millis(5)); // sync-ok: test code
-    }
-    assert_eq!(account(&r), before);
     go_to(f, &at, RESET);
     usage(f, RESET + 5, 2.0, RESET + 18_000);
     go_to(f, &at, RESET + AFTER_RESET_S);
     r.later(60_000);
     assert_eq!(r.sent(&r.id, WORDS), 0);
     assert!(!r.tip(&r.id).contains("Continues at"), "{}", r.tip(&r.id));
+}
+
+/// As `a_chats_limit_switches_the_account_by_itself`, where the chat is Claude's.
+#[test]
+fn codexs_limit_leaves_claudes_account_as_it_is() {
+    let mut r = account_room(true);
+    flare_settings::agent_prefs::set_auto_switch_on(&r.w.f.prefs, true);
+    r.id = r.codex_in(r.dir.path());
+    let account = |r: &Room| {
+        let hub = r.w.f.ctl.borrow().accounts_hub().unwrap();
+        hub.borrow().store().active_id("claude").to_string()
+    };
+    let before = account(&r);
+    r.say(&r.id, "limit");
+    r.limited(&r.id);
+    let from = Instant::now();
+    while from.elapsed() < Duration::from_secs(2) {
+        r.w.f.ctl.borrow_mut().claude_step();
+        r.w.turn();
+        r.w.f.h.advance(30);
+        std::thread::sleep(Duration::from_millis(5)); // sync-ok: test code
+    }
+    assert_eq!(account(&r), before);
 }
 
 /// Codex never says its skills by itself: they are read beside it, also while it runs.
