@@ -4554,5 +4554,9 @@ Rules 1989 to 2025. Spec: `docs/superpowers/specs`, the design round of 2026-12-
 - The side places of a folder window: the pinned folders of Windows Quick access in their order and the drives. On a
   Mac the usual folders and the volumes. A linked computer with an older Flare gets its home, the usual folders in it
   and its drive.
+- The tooltip of a tab that waits for an answer names the question, for local tabs and for tabs on another machine.
+- End session and Compact session say why they wait or cannot act: text in the box, no prompt box, or a turn that
+  still runs.
+
 - Type or paste text into a new or restored terminal tab at once: what you type before the shell is ready goes to it,
   in order. A tab that starts an agent does not keep it.

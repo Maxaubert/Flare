@@ -1362,12 +1362,14 @@ shell tab of the host. Shared limits are in `crates/flare-ctl/src/remote.rs`.
   follows nothing. A short call, sent once more after a broken pipe connection (it changes nothing). A host older than
   2026-11-19 has no such method (`unknown_method`).
 - `remote.status {}` -> `{tabs: [{tab, state, kind, session, folder, title, sized, context, working_for?,
-  question_text?, failed?}], seq}` (remote sessions PR 4, rule 294; `sized` PR 7, rule 1193). Every hidden session of the host (2026-11-19, rule 1303; before, every shell tab in strip order), as the host's own
+  question_text?, permission_text?, failed?}], seq}` (remote sessions PR 4, rule 294; `sized` PR 7, rule 1193). Every hidden session of the host (2026-11-19, rule 1303; before, every shell tab in strip order), as the host's own
   marks say it:
   `state` is one word, `question`, `failed`, `working`, `done` or `idle`, in that order of weight
   (`flare_ctl::remote::TabState`); `kind` the agent the host found (`claude`, `codex`, `agy`, or null); `session` its
   Claude session; `working_for` the milliseconds it has worked (only while `working`); `question_text` the words of
-  the question the host's screen shows (only while `question`, at most 500 characters); `failed` the failure's kind
+  the question the host's screen shows (only while `question`, at most 500 characters); `permission_text`
+  (2026-12-28) the "Do you want to ...?" line of a permission prompt there, under the same limits, for the tooltip of the
+  viewer's tab only (an older host sends none, an older viewer ignores it); `failed` the failure's kind
   (only while `failed`). Words only: no host file is read for it and the viewer copies no mark from it (it shows work
   and a question as said, and raises its own Finished or Failed mark only when the work it showed stops while nobody
   there looks). `sized` says who sets the tab's one live size now (rule 282): `host` once someone typed in the host's
