@@ -22,8 +22,10 @@ use flare_agent::indicator::ChatMark;
 use flare_agent::kinds::AgentKind;
 use flare_chat::chat::{State, Unsent};
 use flare_chat::claude::{ClaudeTalk, Start};
+use flare_chat::codex::{self, Codex};
+use flare_chat::folder::{Bad, start_folder};
 use flare_chat::page::{self, Agent, Head, Offers, Sent};
-use flare_chat::run::{Place, Run, claude_commands, environment};
+use flare_chat::run::{Place, Run, claude_commands, codex_skills, environment};
 use flare_chat::writer::{Side, Take, Ticket, Writers};
 use flare_chat::{Ask, AskKind, Attachments, Chat, Command, End, Event, Lost, Reply, lost, offers};
 use flare_shells::env::PluginEnv;
@@ -44,9 +46,12 @@ pub const SHELL_MS: u64 = 20_000;
 #[cfg_attr(not(feature = "chat"), allow(dead_code))] // the tests give a stand-in
 const LIST_MAX: Duration = Duration::from_secs(20);
 
+// Where these say Claude, a chat with Codex says Codex ([`Talk::words`]).
 pub const NOT_FOUND: &str =
     "Claude was not found on this computer. A terminal tab works as before.";
 pub const NO_FOLDER: &str = "The folder of this tab was not found on this computer.";
+pub const LONG_FOLDER: &str =
+    "The path of this folder is too long. Windows starts no program in it.";
 pub const NOT_STARTED: &str =
     "Claude could not be started. Send your message again to try once more.";
 pub const FOLDER_NO: &str = "Claude was not started, because you said no to this folder.";
@@ -55,7 +60,7 @@ pub const NO_SHELL: &str =
 pub const SESSION_BUSY: &str = "This session is open in another tab. Close it there first.";
 pub const SESSION_LOST: &str =
     "Claude does not have this session any more. Your next message starts a new one.";
-pub const ONLY_CLAUDE: &str = "Only Claude can chat here yet.";
+pub const NO_CHAT: &str = "This agent cannot chat here yet.";
 /// The folder question.
 pub const FOLDER_ASK: &str = "Start Claude in this folder?";
 pub const FOLDER_WHY: &str = "Its files can run commands, also before Claude asks you anything.";
@@ -137,8 +142,8 @@ pub enum Act {
 /// What a look at the disk found.
 pub struct Look {
     pub program: Option<PathBuf>,
-    /// The tab's folder is there, on this computer.
-    pub folder: bool,
+    /// The tab's folder in plain words, when an agent can start in it.
+    pub folder: Result<PathBuf, Bad>,
     /// The person trusts the folder in Claude itself.
     pub trusted: bool,
 }
@@ -170,6 +175,9 @@ pub struct Outside {
     pub args: Args,
     /// Asks a short process for the "/" list. The second one says when nobody wants it any more.
     pub list: Lists,
+    /// The same two for Codex.
+    pub find_codex: Finds,
+    pub list_codex: Lists,
 }
 
 impl Outside {
@@ -180,15 +188,15 @@ impl Outside {
             trusts: Arc::new(crate::accounts::claude_trusts),
             args: Arc::new(|a| a),
             list: Arc::new(|p, enough| claude_commands(p, LIST_MAX, enough).ok()),
+            find_codex: Arc::new(|_| crate::accounts::codex_here()),
+            list_codex: Arc::new(|p, enough| codex_skills(p, LIST_MAX, enough).ok()),
         }
     }
-}
 
-/// A whole path to a folder here. With none the agent would start in Flare's own. For a worker: it reads the disk.
-fn is_there(folder: &str) -> bool {
-    let f = Path::new(folder);
-    // sync-ok: a chat's own worker
-    f.is_absolute() && f.is_dir()
+    fn finds(&self, codex: bool, home: &Path) -> Option<PathBuf> {
+        let find = if codex { &self.find_codex } else { &self.find };
+        find(home)
+    }
 }
 
 fn worker(name: &str, f: impl FnOnce() + Send + 'static) -> bool {
@@ -350,6 +358,8 @@ pub struct Talk {
     waits: Vec<(String, String)>,
     parts: Option<Parts>,
     program: Option<PathBuf>,
+    /// The folder as the agent is to hear it.
+    place: Option<PathBuf>,
     /// A message was taken since the start.
     took: bool,
     /// Work may go on behind the turns.
@@ -364,6 +374,8 @@ pub struct Talk {
     told: Option<(ChatMark, Option<String>)>,
     /// Its limit is used up, and the chat has not said when it resets.
     limited: bool,
+    /// When the limit that ended the last turn resets, as Codex itself said it (Claude does not).
+    resets: Option<i64>,
     /// When something happened last, and when it was told to end.
     last: u64,
     ending: Option<u64>,
@@ -408,6 +420,7 @@ impl Talk {
             waits: Vec::new(),
             parts: None,
             program: None,
+            place: None,
             took: false,
             behind: false,
             then_compact: false,
@@ -416,10 +429,24 @@ impl Talk {
             why: None,
             told: None,
             limited: false,
+            resets: None,
             last: 0,
             ending: None,
             listing: None,
             list_from: None,
+        }
+    }
+
+    fn codex(&self) -> bool {
+        self.agent == AgentKind::Codex
+    }
+
+    /// Flare's own words, with the name of the agent that this chat is with.
+    fn words(&self, all: &str) -> String {
+        if self.codex() {
+            all.replace("Claude", "Codex")
+        } else {
+            all.to_string()
         }
     }
 
@@ -445,6 +472,7 @@ impl Talk {
         self.head.starting = false;
         self.parts = None;
         self.program = None;
+        self.place = None;
         self.ending = None;
         if self.head.offers == Offers::Asked && self.listing.is_none() {
             self.head.offers = Offers::Failed;
@@ -529,7 +557,7 @@ impl Desk {
                 ChatMark::Question
             }
             State::Working => {
-                (t.ended, t.limited) = (None, false);
+                (t.ended, t.limited, t.resets) = (None, false, None);
                 ChatMark::Working
             }
             State::Idle => match (t.ended.take(), &t.told) {
@@ -571,6 +599,16 @@ impl Desk {
     pub fn limited(&self) -> Vec<String> {
         let all = self.talks.iter().filter(|(_, t)| t.limited);
         all.map(|(id, _)| id.clone()).collect()
+    }
+
+    /// The chat is with Codex. Claude's accounts and limits say nothing about it.
+    pub fn is_codex(&self, tab: &str) -> bool {
+        self.talks.get(tab).is_some_and(Talk::codex)
+    }
+
+    /// When the limit of `tab` resets, as its agent said it.
+    pub fn resets(&self, tab: &str) -> Option<i64> {
+        self.talks.get(tab)?.resets
     }
 
     /// A line of Flare's own about that.
@@ -771,11 +809,11 @@ impl Desk {
         t.head.offers = match t.step {
             // It has said its list, or says it by itself in a moment.
             _ if !t.chat.commands.is_empty() => Offers::Ready,
-            Step::Shell(_) | Step::Look | Step::Start | Step::On => Offers::Asked,
             // Nobody said yes to this folder yet: nothing runs in it.
             Step::Folder => Offers::Failed,
-            Step::Off | Step::End if t.agent != AgentKind::Claude => Offers::Failed,
-            Step::Off | Step::End => {
+            Step::Shell(_) | Step::Look | Step::Start | Step::On if !t.codex() => Offers::Asked,
+            // A Codex that runs never says its list.
+            _ => {
                 self.acts.push(Act::List(tab.to_string()));
                 Offers::Asked
             }
@@ -815,8 +853,8 @@ impl Desk {
         let Some(t) = self.talks.get_mut(tab) else {
             return;
         };
-        if t.agent != AgentKind::Claude {
-            self.fail(tab, ONLY_CLAUDE);
+        if !matches!(t.agent, AgentKind::Claude | AgentKind::Codex) {
+            self.fail(tab, NO_CHAT);
             return;
         }
         t.step = Step::Shell(now);
@@ -852,11 +890,12 @@ impl Desk {
             t.n,
         );
         let (home, folder, known) = (parts.home.clone(), t.folder.clone(), parts.trusted);
+        let codex = t.codex();
         let config = config_of(&parts);
         t.parts = Some(parts);
         let looks = worker("flare-chat-look", move || {
-            let program = (out.find)(&home);
-            let there = is_there(&folder);
+            let program = out.finds(codex, &home);
+            let there = start_folder(Path::new(&folder));
             let trusted = known || (out.trusts)(config.as_deref(), &home, &folder);
             let look = Look {
                 program,
@@ -882,11 +921,12 @@ impl Desk {
             self.fail(tab, NOT_FOUND);
             return;
         };
-        if !look.folder {
-            self.fail(tab, NO_FOLDER);
-            return;
-        }
-        t.program = Some(program);
+        let place = match look.folder {
+            Ok(place) => place,
+            Err(Bad::Missing) => return self.fail(tab, NO_FOLDER),
+            Err(Bad::TooLong) => return self.fail(tab, LONG_FOLDER),
+        };
+        (t.program, t.place) = (Some(program), Some(place));
         if look.trusted {
             self.start(tab, now);
             return;
@@ -897,15 +937,13 @@ impl Desk {
             t.head.offers = Offers::Failed;
         }
         t.chat.tick(now);
+        let (title, why) = (t.words(FOLDER_ASK), t.words(FOLDER_WHY));
         t.chat.apply(Event::Ask(Ask {
             id: t.ask_id(),
             kind: AskKind::Permission {
                 tool: "folder".into(),
-                title: FOLDER_ASK.into(),
-                detail: vec![
-                    ("folder".into(), t.folder.clone()),
-                    ("note".into(), FOLDER_WHY.into()),
-                ],
+                title,
+                detail: vec![("folder".into(), t.folder.clone()), ("note".into(), why)],
                 for_chat: Vec::new(),
             },
         }));
@@ -916,23 +954,28 @@ impl Desk {
         let Some(t) = self.talks.get_mut(tab) else {
             return;
         };
-        let (Some(program), Some(parts)) = (t.program.take(), t.parts.take()) else {
+        let (Some(program), Some(parts), Some(folder)) =
+            (t.program.take(), t.parts.take(), t.place.take())
+        else {
             self.fail(tab, NOT_STARTED);
             return;
         };
         let resume = t.session.is_some();
-        let new = || uuid::Uuid::new_v4().to_string();
-        let session = t.session.clone().unwrap_or_else(new);
-        match self.writers.take(&session, Side::Chat) {
-            Take::Yours(ticket) => t.tickets.push((session.clone(), ticket)),
-            Take::Wait { mine, .. } => {
-                self.writers.no_more(mine);
-                self.fail(tab, SESSION_BUSY);
-                return;
-            }
-            Take::Busy { .. } => {
-                self.fail(tab, SESSION_BUSY);
-                return;
+        // A new session has its name from Flare with Claude. Codex names its own once it is up ([`Desk::writes_to`]).
+        let new = || (!t.codex()).then(|| uuid::Uuid::new_v4().to_string());
+        let session = t.session.clone().or_else(new);
+        if let Some(session) = &session {
+            match self.writers.take(session, Side::Chat) {
+                Take::Yours(ticket) => t.tickets.push((session.clone(), ticket)),
+                Take::Wait { mine, .. } => {
+                    self.writers.no_more(mine);
+                    self.fail(tab, SESSION_BUSY);
+                    return;
+                }
+                Take::Busy { .. } => {
+                    self.fail(tab, SESSION_BUSY);
+                    return;
+                }
             }
         }
         if !self.runs.begin(t.n) {
@@ -942,20 +985,31 @@ impl Desk {
         t.head.starting = true;
         t.last = now;
         (t.took, t.behind, t.ending) = (false, false, None);
-        let switch = parts.plugin.as_ref().is_some_and(|p| p.account_switch);
-        let start = Start {
-            session,
-            resume,
-            // As a resume in a terminal (rule 1543).
-            extra: (resume && switch)
-                .then(|| ACCOUNT_SWITCH.to_string())
-                .into_iter()
-                .collect(),
-            ..Start::default()
+        let (args, talk): (_, Box<dyn flare_chat::run::Talk>) = if t.codex() {
+            let start = codex::Start {
+                session,
+                folder: folder.to_string_lossy().into_owned(),
+                client: "Flare".into(),
+                ..codex::Start::default()
+            };
+            (start.args(), Box::new(Codex::new(start)))
+        } else {
+            let switch = parts.plugin.as_ref().is_some_and(|p| p.account_switch);
+            let start = Start {
+                session: session.unwrap_or_default(),
+                resume,
+                // As a resume in a terminal (rule 1543).
+                extra: (resume && switch)
+                    .then(|| ACCOUNT_SWITCH.to_string())
+                    .into_iter()
+                    .collect(),
+                ..Start::default()
+            };
+            (start.args(), Box::new(ClaudeTalk::default()))
         };
-        let args = (self.out.args)(start.args());
+        let args = (self.out.args)(args);
         let (runs, post, n) = (Arc::clone(&self.runs), Arc::clone(&self.post), t.n);
-        let (tab_id, folder) = (tab.to_string(), PathBuf::from(&t.folder));
+        let tab_id = tab.to_string();
         let starts = worker("flare-chat-start", move || {
             let place = Place {
                 program,
@@ -969,7 +1023,7 @@ impl Desk {
                 }
                 say(&says, ChatMsg::Event(of.clone(), n, e));
             };
-            let run = Run::start(&place, &args, Box::new(ClaudeTalk::default()), on);
+            let run = Run::start(&place, &args, talk, on);
             let ok = run.is_ok();
             match run {
                 Ok(run) => runs.put(n, run),
@@ -1042,9 +1096,8 @@ impl Desk {
             _ => ChatMark::Failed { kind: None },
         });
         t.off();
-        t.chat.apply(Event::Closed {
-            error: Some(why.to_string()),
-        });
+        let error = Some(t.words(why));
+        t.chat.apply(Event::Closed { error });
         self.give_back(tab);
         self.touch(tab);
     }
@@ -1096,6 +1149,7 @@ impl Desk {
                 t.chat.apply(Event::Commands(all));
             }
             Event::Why(why) => t.why = Some(why),
+            Event::Resets(at) => t.resets = Some(at),
             Event::TurnEnd(end) => {
                 let kind = t.why.take();
                 match &end {
@@ -1198,8 +1252,10 @@ impl Desk {
             Some(Lost::Unknown) if t.session.is_some() => {
                 t.session = None;
                 self.acts.push(Act::Save(tab.to_string(), None));
-                Some(SESSION_LOST.to_string())
+                Some(t.words(SESSION_LOST))
             }
+            // Claude is never told to begin a session that is there, so this is Codex's: another Codex has it open.
+            Some(Lost::Taken) if t.codex() => Some(SESSION_BUSY.to_string()),
             _ => error,
         };
         let keep: Vec<String> = t.waits.iter().map(|(id, _)| id.clone()).collect();
@@ -1299,8 +1355,10 @@ impl Desk {
             return true;
         };
         let since = *t.list_from.get_or_insert(now);
-        // An agent that starts meanwhile says its own list.
-        let wanted = t.head.offers == Offers::Asked && matches!(t.step, Step::Off | Step::End);
+        // A Claude that starts meanwhile says its own list.
+        let rests = matches!(t.step, Step::Off | Step::End);
+        let wanted =
+            t.head.offers == Offers::Asked && (rests || (t.codex() && t.step != Step::Folder));
         if wanted && parts.is_none() && now.saturating_sub(since) < SHELL_MS {
             return false;
         }
@@ -1321,19 +1379,19 @@ impl Desk {
             Arc::clone(&self.post),
             Arc::clone(&self.runs),
         );
-        let (tab_id, folder) = (tab.to_string(), t.folder.clone());
+        let (tab_id, folder, codex) = (tab.to_string(), t.folder.clone(), t.codex());
         let reads = worker("flare-chat-list", move || {
-            let trusted = is_there(&folder)
-                && (parts.trusted
-                    || (out.trusts)(config_of(&parts).as_deref(), &parts.home, &folder));
-            let program = trusted.then(|| (out.find)(&parts.home)).flatten();
-            let list = program.and_then(|program| {
+            let there = start_folder(Path::new(&folder)).ok().filter(|_| {
+                parts.trusted || (out.trusts)(config_of(&parts).as_deref(), &parts.home, &folder)
+            });
+            let list = there.and_then(|folder| {
                 let place = Place {
-                    program,
-                    folder: PathBuf::from(&folder),
+                    program: out.finds(codex, &parts.home)?,
+                    folder,
                     env: env_of(&parts, false),
                 };
-                (out.list)(&place, &|| runs.unwanted(n))
+                let list = if codex { &out.list_codex } else { &out.list };
+                list(&place, &|| runs.unwanted(n))
             });
             runs.gone(n);
             say(&post, ChatMsg::Listed(tab_id, n, list));
@@ -1353,8 +1411,9 @@ impl Desk {
             return;
         }
         t.listing = None;
-        // The agent that runs by now said its own, or does so in a moment.
-        if t.head.offers != Offers::Asked || (list.is_none() && t.step == Step::On) {
+        // A Claude that runs by now said its own, or does so in a moment.
+        let says = t.step == Step::On && !t.codex();
+        if t.head.offers != Offers::Asked || (list.is_none() && says) {
             return;
         }
         t.head.offers = match list {
@@ -1458,7 +1517,10 @@ impl ChatPort for Port {
             ChatSend::Message(_) if busy => return Err(CHAT_BUSY),
             ChatSend::Message(words) => PortDo::Message(words.to_string()),
             // With no session there is nothing to make smaller.
-            ChatSend::Compact if talk.is_some_and(|t| t.session.is_some()) => PortDo::Compact,
+            // Codex has another word for it than a message.
+            ChatSend::Compact if talk.is_some_and(|t| t.session.is_some() && !t.codex()) => {
+                PortDo::Compact
+            }
             ChatSend::End { now } => PortDo::End { now },
             // Files come with a later part, and a message starts the agent. An answer needs what a plugin was told of the
             // question: nothing tells it of a chat's question yet, so no answer can be for one.

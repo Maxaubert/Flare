@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use flare_agent::kinds::{AgentKind, CLAUDE_LOGIN, CLAUDE_NEW, CODEX_LOGIN};
+use flare_agent::kinds::{AgentKind, CLAUDE_LOGIN, CLAUDE_NEW, CODEX_LOGIN, DetectedAgent};
 use flare_agent::signal::is_session_id;
 use flare_tabs::tabs::TabKind;
 use slint::{ModelRc, VecModel};
@@ -269,7 +269,14 @@ impl AppCtl {
             .tabs
             .iter()
             .filter(|t| {
-                self.hub.failed_kind(&t.id) == Some("rate_limit") && self.tab_on_live_login(&t.id)
+                // Another agent's limit says nothing about Claude's account.
+                let other = matches!(
+                    self.hub.agent_kind(&t.id),
+                    Some(DetectedAgent::Codex | DetectedAgent::Agy)
+                );
+                !other
+                    && self.hub.failed_kind(&t.id) == Some("rate_limit")
+                    && self.tab_on_live_login(&t.id)
             })
             .map(|t| t.id.clone())
             .collect();

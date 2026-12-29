@@ -618,6 +618,13 @@ pub(crate) fn claude_here(home: &Path) -> Option<PathBuf> {
     program_here("claude", Some(home))
 }
 
+/// The chat's `codex`, the same way.
+#[cfg(any(test, feature = "chat"))]
+#[cfg_attr(not(feature = "chat"), allow(dead_code))] // the tests give a stand-in
+pub(crate) fn codex_here() -> Option<PathBuf> {
+    program_here("codex", None)
+}
+
 /// The person said yes to this very folder in Claude Code itself, whose settings are in `config` (an extra account's
 /// `CLAUDE_CONFIG_DIR`) or in the home folder. A worker's: it reads the disk.
 #[cfg(any(test, feature = "chat"))]
