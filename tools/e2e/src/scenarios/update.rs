@@ -35,8 +35,8 @@ const OFFER_VAR: &str = concat!("FLARE_E2E", "_UPDATE_OFFER");
 const NOTES_VAR: &str = concat!("FLARE_E2E", "_UPDATE_NOTES");
 /// The offer the guard scenarios hand the app.
 const OFFER_URL: &str = "https://example.invalid/Flare-Setup-x64-99.0.0.exe";
-/// What the preview's install ends on, in the window.
-const PREVIEW_DONE: &str = "Preview only: nothing was installed";
+/// What the preview ends on, in the window.
+const PREVIEW_DONE: &str = "This was a preview";
 /// The idle title Claude sets (U+2733, the sparkle) and the working one (U+25D0, the half circle).
 const IDLE_TITLE: &str = "\u{2733} Claude Code";
 const WORKING_TITLE: &str = "\u{25D0} Claude Code";
@@ -114,16 +114,16 @@ fn closed(ctx: &mut Ctx, app: &mut App) -> bool {
     ctx.until("the update window to close", 4_000, &mut || !is_up(app))
 }
 
-/// Presses Install in the window.
-fn click_install(app: &mut App) -> bool {
+/// Presses the main button: Download, Restart to update or Try again.
+fn click_main(app: &mut App) -> bool {
     let w = uw(app);
-    click_v(app, &w["install"])
+    click_v(app, &w["main"])
 }
 
-/// Presses the left button (Cancel, or Close once an ending is said).
-fn click_cancel(app: &mut App) -> bool {
+/// Presses the left button: Later, Cancel or Close.
+fn click_left(app: &mut App) -> bool {
     let w = uw(app);
-    click_v(app, &w["cancel"])
+    click_v(app, &w["left"])
 }
 
 /// The progress, 0 to 100.
@@ -131,14 +131,19 @@ fn pct_of(app: &mut App) -> i64 {
     uw(app)["pct"].as_i64().unwrap_or(-1)
 }
 
-/// The phase word the window shows: `idle`, `downloading` or `installing`.
-fn phase_of(app: &mut App) -> String {
-    uw(app)["phase"].as_str().unwrap_or("").to_string()
+/// The stage the window shows: `new`, `downloading`, `checking`, `ready`, `restarting`, `failed` or `news`.
+fn stage_of(app: &mut App) -> String {
+    uw(app)["stage"].as_str().unwrap_or("").to_string()
 }
 
-/// The status line.
-fn status_of(app: &mut App) -> String {
-    uw(app)["status"].as_str().unwrap_or("").to_string()
+/// The window's title.
+fn title_of(app: &mut App) -> String {
+    uw(app)["title"].as_str().unwrap_or("").to_string()
+}
+
+/// The label of the button that offers the update.
+fn chip_label(app: &mut App) -> String {
+    chip_of(app)["label"].as_str().unwrap_or("").to_string()
 }
 
 /// The labels of the two buttons, with `(off)` after one that cannot be pressed.
@@ -161,23 +166,16 @@ fn buttons_of(v: &Value) -> String {
         .unwrap_or_default()
 }
 
-/// The sections as `(heading, items)`.
-fn sections_of(v: &Value) -> Vec<(String, Vec<String>)> {
-    v["sections"]
+/// The lines of the list as `(kind, text)`: 0 new, 1 faster, 2 fixed, 3 the rest.
+fn rows_of(v: &Value) -> Vec<(i64, String)> {
+    v["rows"]
         .as_array()
-        .map(|s| {
-            s.iter()
+        .map(|r| {
+            r.iter()
                 .map(|x| {
                     (
-                        x["name"].as_str().unwrap_or("").to_string(),
-                        x["items"]
-                            .as_array()
-                            .map(|i| {
-                                i.iter()
-                                    .map(|e| e.as_str().unwrap_or("").to_string())
-                                    .collect()
-                            })
-                            .unwrap_or_default(),
+                        x["kind"].as_i64().unwrap_or(-1),
+                        x["text"].as_str().unwrap_or("").to_string(),
                     )
                 })
                 .collect()
@@ -185,12 +183,9 @@ fn sections_of(v: &Value) -> Vec<(String, Vec<String>)> {
         .unwrap_or_default()
 }
 
-/// Every entry of every section, in order.
+/// Every line of the list, in order.
 fn entries_of(v: &Value) -> Vec<String> {
-    sections_of(v)
-        .into_iter()
-        .flat_map(|(_, items)| items)
-        .collect()
+    rows_of(v).into_iter().map(|(_, text)| text).collect()
 }
 
 /// All the words the window shows, as one string.
@@ -200,12 +195,10 @@ fn all_text(v: &Value) -> String {
         v["subtitle"].as_str().unwrap_or("").to_string(),
         v["more"].as_str().unwrap_or("").to_string(),
         v["empty_note"].as_str().unwrap_or("").to_string(),
+        v["from"].as_str().unwrap_or("").to_string(),
         v["status"].as_str().unwrap_or("").to_string(),
     ];
-    for (name, items) in sections_of(v) {
-        out.push(name);
-        out.extend(items);
-    }
+    out.extend(entries_of(v));
     out.join("\n")
 }
 
@@ -336,45 +329,51 @@ fn surface_at(w: &Value, frac: f64) -> Option<(f64, f64)> {
 
 // ---- what a window or a chip looked like at one moment -------------------------------------------------------
 
-/// One sample of the window and the chip, taken every poll while an install runs.
+/// One sample of the window and the button, taken every poll while a download runs.
 #[derive(Debug, Clone)]
 struct Sample {
     up: bool,
     /// The box as device pixels `w x h @ x,y`, so a one-pixel change shows.
     boxed: String,
-    phase: String,
+    stage: String,
     title: String,
     pct: i64,
-    pct_text: String,
-    status: String,
-    cancel_label: String,
-    cancel_on: bool,
-    install_on: bool,
+    amount: String,
+    left_label: String,
+    left_on: bool,
+    main_label: String,
     chip_w: f64,
     chip_x: f64,
     chip_label: String,
-    notice: String,
+    chip_pct: i64,
 }
 
 /// Reads one sample.
 fn sample(app: &mut App) -> Sample {
     let w = uw(app);
     let b = &w["box"];
+    let text = |v: &Value| v.as_str().unwrap_or("").to_string();
+    // One button alone is the left one while the download runs.
+    let running = ["downloading", "checking"].contains(&w["stage"].as_str().unwrap_or(""));
+    let main = if running {
+        Value::Null
+    } else {
+        w["buttons"][1]["label"].clone()
+    };
     Sample {
         up: w["open"] == json!(true),
         boxed: format!("{}x{}@{},{}", b["dw"], b["dh"], b["dx"], b["dy"]),
-        phase: w["phase"].as_str().unwrap_or("").to_string(),
-        title: w["title"].as_str().unwrap_or("").to_string(),
+        stage: text(&w["stage"]),
+        title: text(&w["title"]),
         pct: w["pct"].as_i64().unwrap_or(-1),
-        pct_text: w["pct_text"].as_str().unwrap_or("").to_string(),
-        status: w["status"].as_str().unwrap_or("").to_string(),
-        cancel_label: w["buttons"][0]["label"].as_str().unwrap_or("").to_string(),
-        cancel_on: w["buttons"][0]["enabled"] == json!(true),
-        install_on: w["buttons"][1]["enabled"] == json!(true),
+        amount: text(&w["amount"]),
+        left_label: text(&w["buttons"][0]["label"]),
+        left_on: w["buttons"][0]["enabled"] == json!(true),
+        main_label: text(&main),
         chip_w: w["chip"]["rect"]["w"].as_f64().unwrap_or(-1.0),
         chip_x: w["chip"]["rect"]["x"].as_f64().unwrap_or(-1.0),
-        chip_label: w["chip"]["label"].as_str().unwrap_or("").to_string(),
-        notice: w["notice"].as_str().unwrap_or("").to_string(),
+        chip_label: text(&w["chip"]["label"]),
+        chip_pct: w["chip"]["pct"].as_i64().unwrap_or(-1),
     }
 }
 
@@ -467,16 +466,16 @@ fn window_checks(ctx: &mut Ctx, app: &mut App) {
             .unwrap_or(false)
     });
 
-    // PT: run.mjs:7258. The chip is in the title bar under --e2e too.
+    // PT: run.mjs:7258. The button is over New tab in the sidebar (issue #502), under --e2e too.
     let shown = ctx.until("the chip", 8_000, &mut || chip_shown(app));
     ctx.ok(
         shown,
-        "with --preview-update the chip is in the title bar, under --e2e too",
+        "with --preview-update the button is there, under --e2e too",
     );
     // PT: run.mjs:7259.
     let label = chip_of(app)["label"].as_str().unwrap_or("").to_string();
     ctx.ok(
-        label == format!("Update {next}"),
+        label == format!("Update to {next}"),
         format!("it offers the next minor after {version} (\"{label}\")"),
     );
     // PT: run.mjs:7260.
@@ -493,7 +492,7 @@ fn window_checks(ctx: &mut Ctx, app: &mut App) {
     let snap = look(ctx, app, "chip-dark");
     let fill = snap.as_ref().map(|(img, k)| {
         let r = rc(&chip0["rect"]).unwrap_or((0.0, 0.0, 0.0, 0.0));
-        px(img, *k, r.0 + 3.0, r.1 + r.3 / 2.0)
+        px(img, *k, r.0 + 4.0, r.1 + r.3 / 2.0)
     });
     ctx.ok(
         fill.is_some_and(|f| near(f, sel_bg, 2)),
@@ -513,15 +512,14 @@ fn window_checks(ctx: &mut Ctx, app: &mut App) {
         ink >= 4.5,
         format!("and the label reads on it ({ink:.1}:1)"),
     );
-    // PT: run.mjs:7301-7307. The leftmost of the controls at the right of the title bar.
-    let chip_right = rc(&chip0["rect"]).map(|r| r.0 + r.2).unwrap_or(f64::MAX);
-    let lefts: Vec<f64> = ["close", "max", "min", "cog", "help"]
-        .iter()
-        .filter_map(|n| rc(&probe(app, "ui.rect", json!({ "name": n }))).map(|r| r.0))
-        .collect();
+    // PT: run.mjs:7301-7307 has the chip at the right of the title bar. Flare's button is in the sidebar while the
+    // sidebar is there (issue #502): under the tabs, and as wide as the sidebar allows.
+    let (cx, cy, cw, ch) = rc(&chip0["rect"]).unwrap_or((-1.0, -1.0, 0.0, 0.0));
+    let grid =
+        rc(&probe(app, "ui.rect", json!({ "name": "grid" }))).unwrap_or((0.0, 0.0, 0.0, 0.0));
     ctx.ok(
-        !lefts.is_empty() && lefts.iter().all(|l| *l >= chip_right - 0.5),
-        "it is the LEFTMOST of the controls at the right of the title bar",
+        cx >= 0.0 && cx + cw <= grid.0 + 0.5 && cy > grid.1 + grid.3 / 2.0 && ch > 20.0,
+        "it is at the foot of the sidebar, over New tab",
     );
 
     // What an install would leave behind, read BEFORE anything is clicked.
@@ -539,7 +537,7 @@ fn window_checks(ctx: &mut Ctx, app: &mut App) {
     // PT: run.mjs:7335-7336. A click opens the window and installs nothing.
     click_chip(app);
     let opened = ctx.until("the window to open", 4_000, &mut || is_up(app));
-    ctx.ok(opened, "a click on the chip opens the window");
+    ctx.ok(opened, "a click on the button opens the window");
     ctx.until("the first calls file", 3_000, &mut || calls(app).is_some());
     ctx.ok(
         calls(app).map(|c| c.1) == Some(0),
@@ -548,13 +546,13 @@ fn window_checks(ctx: &mut Ctx, app: &mut App) {
     let w = uw(app);
     // PT: run.mjs:7337.
     ctx.ok(
-        w["title"] == json!(format!("Update to {next}")),
+        w["title"] == json!(format!("Flare {next}")),
         "its title names the version",
     );
     // PT: run.mjs:7338.
     ctx.ok(
-        w["subtitle"] == json!(format!("You have {version}")),
-        format!("and a quiet line says what is running ({version})"),
+        w["from"] == json!(format!("From {version}, 38 MB")),
+        format!("and a quiet line says what is running ({version}) and how big the download is"),
     );
     let entries = entries_of(&w);
     // PT: run.mjs:7340.
@@ -572,24 +570,17 @@ fn window_checks(ctx: &mut Ctx, app: &mut App) {
             entries.first().cloned().unwrap_or_default()
         ),
     );
-    // PT: run.mjs:7345-7347. Sorted under headings, worded for a reader.
-    let sections = sections_of(&w);
-    let heads: Vec<String> = sections.iter().map(|s| s.0.clone()).collect();
+    // PT: run.mjs:7345-7347. Sorted, worded for a reader: new, faster, fixed, the rest.
+    let rows = rows_of(&w);
+    let kinds: Vec<i64> = rows.iter().map(|r| r.0).collect();
     ctx.ok(
-        heads.join("|") == "New features|Bug fixes|Under the hood",
-        format!(
-            "the notes are sorted under headings ({})",
-            sections
-                .iter()
-                .map(|(h, l)| format!("{h}: {}", l.len()))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
+        kinds.is_sorted() && [0, 2, 3].iter().all(|k| kinds.contains(k)),
+        format!("the notes are sorted by what they are ({kinds:?})"),
     );
-    let fix = sections
-        .get(1)
-        .and_then(|s| s.1.first())
-        .cloned()
+    let fix = rows
+        .iter()
+        .find(|r| r.0 == 2)
+        .map(|r| r.1.clone())
         .unwrap_or_default();
     ctx.ok(
         fix == "A prompt survives the window getting narrower and wider again",
@@ -663,7 +654,7 @@ fn window_checks(ctx: &mut Ctx, app: &mut App) {
     let surface: Vec<Rgb> = dialog_look
         .as_ref()
         .map(|(img, k)| {
-            [0.15, 0.5, 0.9]
+            [0.4, 0.5, 0.9]
                 .iter()
                 .filter_map(|f| surface_at(&w, *f).map(|(x, y)| px(img, *k, x, y)))
                 .collect()
@@ -692,15 +683,15 @@ fn window_checks(ctx: &mut Ctx, app: &mut App) {
         "the whole window is on screen",
     );
     ctx.ok(
-        buttons_of(&w) == "Cancel|Install",
+        buttons_of(&w) == "Later|Download",
         format!(
-            "the choices are Cancel and Install, in that order ({})",
+            "the choices are Later and Download, in that order ({})",
             buttons_of(&w)
         ),
     );
     ctx.ok(
         w["focus_idx"] == json!(1),
-        "Install is the primary, and holds the focus",
+        "Download is the primary, and holds the focus",
     );
 
     // PT: run.mjs:7396-7410. Every way out.
@@ -708,13 +699,13 @@ fn window_checks(ctx: &mut Ctx, app: &mut App) {
     let esc = closed(ctx, app);
     ctx.ok(esc, "Escape closes it");
     ctx.ok(
-        chip_shown(app) && chip_of(app)["label"] == json!(format!("Update {next}")),
+        chip_shown(app) && chip_label(app) == format!("Update to {next}"),
         "and the offer is still there",
     );
     open_window(ctx, app);
-    click_cancel(app);
-    let cancelled = closed(ctx, app);
-    ctx.ok(cancelled, "Cancel closes it");
+    click_left(app);
+    let later = closed(ctx, app);
+    ctx.ok(later, "Later closes it");
     open_window(ctx, app);
     let _ = app.session.click(8.0, 300.0);
     let outside = closed(ctx, app);
@@ -724,55 +715,52 @@ fn window_checks(ctx: &mut Ctx, app: &mut App) {
         "none of which installed anything",
     );
 
-    // PT: run.mjs:7414-7415. Install: the window stays, and is sampled the whole way.
+    // PT: run.mjs:7414-7415. Download: the window stays, and is sampled the whole way.
     open_window(ctx, app);
-    let w = uw(app);
-    let track_h = w["track"]["h"].as_f64().unwrap_or(0.0);
-    ctx.ok(
-        w["active"] == json!(false) && (track_h - 6.0).abs() < 0.5,
-        format!(
-            "before Install the progress track is already in the layout, unseen ({track_h:.1} px, active {})",
-            w["active"]
-        ),
-    );
     let mut samples: Vec<Sample> = vec![sample(app)];
-    click_install(app);
+    click_main(app);
     let started = sampling(
         ctx,
         app,
         &mut samples,
         "the download to start",
         6_000,
-        &|s| s.phase == "downloading",
+        &|s| s.stage == "downloading",
     );
-    ctx.ok(started, "Install starts the download");
+    ctx.ok(started, "Download starts the download");
     ctx.ok(
         is_up(app),
         "and THE WINDOW STAYS UP: the progress is straight there",
     );
-    // Not dismissable while it runs.
-    let _ = app.session.key("Escape");
-    let _ = app.session.click(8.0, 300.0);
-    ctx.settle(50);
+    let track_h = uw(app)["track"]["h"].as_f64().unwrap_or(0.0);
     ctx.ok(
-        is_up(app) && phase_of(app) != "idle",
-        "Escape and a press outside do NOT put a running install away",
+        (track_h - 6.0).abs() < 0.5,
+        format!("with a bar ({track_h:.1} px)"),
     );
-    sampling(ctx, app, &mut samples, "35 percent", 6_000, &|s| {
-        s.pct >= 35
+    sampling(ctx, app, &mut samples, "20 percent", 6_000, &|s| {
+        s.pct >= 20
     });
     let _ = ctx.shot(app, "progress-dark");
-    let ended = sampling(
+    // Rule 2029: it can be put away, it goes on, and the button shows how far it is.
+    let _ = app.session.key("Escape");
+    let away = closed(ctx, app);
+    ctx.ok(
+        away && chip_label(app).starts_with("Downloading "),
+        "Escape puts a running download away, and the button shows how far it is",
+    );
+    let back = open_window(ctx, app);
+    ctx.ok(back, "a press on the button brings the window back");
+    let ready = sampling(
         ctx,
         app,
         &mut samples,
-        "the fake install to end",
+        "the download to be ready",
         10_000,
-        &|s| s.phase == "idle" && s.status == PREVIEW_DONE,
+        &|s| s.stage == "ready",
     );
-    ctx.ok(ended, "the fake install ends by saying so IN the window");
-    let _ = ctx.shot(app, "ended-dark");
-    let ended_w = uw(app);
+    ctx.ok(ready, "the download ends in \"ready\"");
+    let _ = ctx.shot(app, "ready-dark");
+    let ready_w = uw(app);
 
     ctx.ok(
         samples.len() > 40 && samples.iter().all(|s| s.up),
@@ -781,77 +769,70 @@ fn window_checks(ctx: &mut Ctx, app: &mut App) {
             samples.len()
         ),
     );
-    let mut phases: Vec<&str> = samples.iter().map(|s| s.phase.as_str()).collect();
-    phases.sort_unstable();
-    phases.dedup();
+    let mut stages: Vec<&str> = samples.iter().map(|s| s.stage.as_str()).collect();
+    stages.sort_unstable();
+    stages.dedup();
     ctx.ok(
-        ["idle", "downloading", "installing"]
+        ["new", "downloading", "checking", "ready"]
             .iter()
-            .all(|p| phases.contains(p)),
-        format!("it went through every phase ({})", phases.join(", ")),
+            .all(|p| stages.contains(p)),
+        format!("it went through every stage ({})", stages.join(", ")),
     );
-    let running: Vec<&Sample> = samples.iter().filter(|s| s.phase != "idle").collect();
-    let pcts: Vec<i64> = running.iter().map(|s| s.pct).collect();
+    let loading: Vec<&Sample> = samples
+        .iter()
+        .filter(|s| s.stage == "downloading")
+        .collect();
+    let pcts: Vec<i64> = loading.iter().map(|s| s.pct).collect();
     ctx.ok(
-        pcts.len() > 5
-            && pcts
-                .iter()
-                .enumerate()
-                .all(|(i, v)| *v >= 0 && (i == 0 || *v >= pcts[i - 1]))
-            && pcts.last() == Some(&100),
+        pcts.len() > 5 && pcts.is_sorted() && pcts.first().is_some_and(|p| *p >= 0),
         format!(
-            "the bar only rises, to 100 ({}% to {}%)",
+            "the bar only rises ({}% to {}%)",
             pcts.first().copied().unwrap_or(-1),
             pcts.last().copied().unwrap_or(-1)
         ),
     );
     ctx.ok(
-        running.iter().all(|s| s.pct_text == format!("{}%", s.pct)),
-        "and the number beside it is the same number",
+        loading
+            .iter()
+            .all(|s| s.chip_label == format!("Downloading {}%", s.pct) && s.chip_pct == s.pct),
+        "and the button has the same number",
     );
     ctx.ok(
-        running
+        loading.iter().all(|s| s.amount.ends_with(" of 38 MB")),
+        "and the window how much of it is here",
+    );
+    ctx.ok(
+        loading
             .iter()
-            .all(|s| s.title == format!("Updating to {next}")),
+            .all(|s| s.title == format!("Downloading Flare {next}")),
         "the title says what is happening while it runs",
     );
     ctx.ok(
         samples
             .iter()
-            .any(|s| s.phase == "downloading" && s.status == "Downloading the update"),
-        "the status line says it is downloading",
+            .filter(|s| s.stage == "checking")
+            .all(|s| s.title == "Checking the download"),
+        "and then that the file is checked",
     );
     ctx.ok(
-        samples
+        loading.iter().all(|s| s.main_label.is_empty()),
+        "Download cannot be pressed twice",
+    );
+    ctx.ok(
+        loading
             .iter()
-            .any(|s| s.phase == "installing" && s.status.starts_with("Installing")),
-        "and then that it is installing",
-    );
-    ctx.ok(
-        running.iter().all(|s| !s.install_on),
-        "Install cannot be pressed twice",
-    );
-    ctx.ok(
-        samples
-            .iter()
-            .filter(|s| s.phase == "downloading")
-            .all(|s| s.cancel_label == "Cancel" && s.cancel_on),
+            .all(|s| s.left_label == "Cancel" && s.left_on),
         "Cancel can be pressed for as long as it is DOWNLOADING",
     );
-    ctx.ok(
-        samples
-            .iter()
-            .filter(|s| s.phase == "installing")
-            .all(|s| !s.cancel_on),
-        "and not once the installer has the file",
-    );
-    let mut boxes: Vec<&str> = samples.iter().map(|s| s.boxed.as_str()).collect();
+    // DROPPED: "THE WINDOW NEVER CHANGED SIZE OR MOVED, from the notes to the bar to the ending". Each stage of the
+    // picked design (issue #502) has its own height; within the download it does not move, which is checked here.
+    let mut boxes: Vec<&str> = loading.iter().map(|s| s.boxed.as_str()).collect();
     boxes.sort_unstable();
     boxes.dedup();
     ctx.ok(
         boxes.len() == 1,
         format!(
-            "THE WINDOW NEVER CHANGED SIZE OR MOVED, from the notes to the bar to the ending ({})",
+            "the window does not move or change size while it downloads ({})",
             boxes.join(", ")
         ),
     );
@@ -859,56 +840,56 @@ fn window_checks(ctx: &mut Ctx, app: &mut App) {
         |f: &dyn Fn(&Sample) -> f64, want: f64| samples.iter().all(|s| (f(s) - want).abs() < 0.01);
     ctx.ok(
         same(&|s| s.chip_w, width0),
-        format!("the chip's width is identical throughout (idle {width0:.3} px)"),
+        format!("the button's width is identical throughout ({width0:.3} px)"),
     );
     ctx.ok(same(&|s| s.chip_x, left0), "and its left edge never moved");
+    // DROPPED: "its label never changes: the bar is the window's, not the chip's". The button fills now (issue #502).
     ctx.ok(
-        samples
-            .iter()
-            .all(|s| s.chip_label == format!("Update {next}")),
-        "its label never changes: the bar is the window's, not the chip's",
-    );
-    ctx.ok(
-        samples.iter().all(|s| s.notice.is_empty()),
-        "and nothing is hung under the chip while the window is there to say it",
-    );
-    ctx.ok(
-        buttons_of(&ended_w) == "Close|Install",
+        buttons_of(&ready_w) == "Later|Restart to update" && ready_w["focus_idx"] == json!(-1),
         format!(
-            "afterwards the choices are Close and Install again ({})",
-            buttons_of(&ended_w)
+            "ready: the choices are Later and Restart to update, and Enter presses neither ({}, {})",
+            buttons_of(&ready_w),
+            ready_w["focus_idx"]
         ),
     );
     ctx.ok(
-        ended_w["running"] == json!(false) && ended_w["pct"] == json!(0),
-        "with the bar gone: it does not drain back to nothing",
+        chip_label(app) == "Restart to update" && app.child.exited().is_none(),
+        "the button says so too, and nothing restarts by itself",
     );
-    let _ = app.session.key("Escape");
-    let again = closed(ctx, app);
-    ctx.ok(again, "it can be closed again now, with Escape");
-    let quiet = never(ctx, app, 300, &mut |a| {
-        !uw(a)["notice"].as_str().unwrap_or("").is_empty()
+    click_left(app);
+    let later = closed(ctx, app);
+    ctx.ok(later, "Later puts it away");
+    open_window(ctx, app);
+    ctx.ok(
+        stage_of(app) == "ready",
+        "and the download is kept for when the user wants it",
+    );
+    click_main(app);
+    let ended = ctx.until("the preview to end", 6_000, &mut || {
+        title_of(app) == PREVIEW_DONE
     });
+    ctx.ok(ended, "the preview ends by saying so IN the window");
+    let _ = ctx.shot(app, "ended-dark");
     ctx.ok(
-        quiet,
-        "and having been read there, the line is not repeated under the chip",
+        chip_of(app)["bad"] == json!(false) && uw(app)["toast"] == json!(""),
+        "which is not a failure, and is not said a second time",
     );
-    ctx.ok(
-        chip_of(app)["busy"] == json!(false)
-            && chip_of(app)["label"] == json!(format!("Update {next}")),
-        "the chip offers the same update",
-    );
+    click_left(app);
+    let again = closed(ctx, app);
+    ctx.ok(again, "it can be closed");
 
     // PT: run.mjs:7448-7466. CANCEL, mid-download. It is not a failure and is not reported as one.
     open_window(ctx, app);
     let mut second: Vec<Sample> = vec![sample(app)];
-    click_install(app);
+    click_main(app);
     sampling(ctx, app, &mut second, "20 percent", 6_000, &|s| s.pct >= 20);
-    click_cancel(app);
-    let gone = closed(ctx, app);
+    click_left(app);
+    let gone = ctx.until("the offer to be back", 4_000, &mut || {
+        stage_of(app) == "new"
+    });
     ctx.ok(
         gone,
-        "Cancel during the download stops it and the window goes",
+        "Cancel during the download stops it and the window is back at what is new",
     );
     never(ctx, app, 1_200, &mut |a| {
         second.push(sample(a));
@@ -916,17 +897,22 @@ fn window_checks(ctx: &mut Ctx, app: &mut App) {
     });
     let top = second.iter().map(|s| s.pct).max().unwrap_or(0);
     ctx.ok(
-        !second.iter().any(|s| s.phase == "installing") && top < 100,
-        format!("it never reached the installer (stopped at {top}%)"),
+        !second
+            .iter()
+            .any(|s| ["checking", "ready"].contains(&s.stage.as_str()))
+            && top < 100,
+        format!("it never got to the end (stopped at {top}%)"),
     );
     ctx.ok(
-        sample(app).notice.is_empty() && !is_up(app),
+        uw(app)["toast"] == json!("") && chip_of(app)["bad"] == json!(false),
         "nothing is said about it: the user knows what they pressed",
     );
     ctx.ok(
-        chip_of(app)["busy"] == json!(false),
-        "and the chip offers the update again",
+        chip_label(app) == format!("Update to {next}"),
+        "and the button offers the update again",
     );
+    click_left(app);
+    closed(ctx, app);
 
     // PT: run.mjs:7468-7478. What a preview must not have done.
     let c = calls(app);
@@ -1012,7 +998,7 @@ fn window_checks(ctx: &mut Ctx, app: &mut App) {
         ink_light >= 4.5,
         format!("the chip's label reads on a light theme's accent too ({ink_light:.1}:1)"),
     );
-    click_install(app);
+    click_main(app);
     ctx.until("35 percent", 6_000, &mut || pct_of(app) >= 35);
     let pr = look(ctx, app, "progress-light");
     let w = uw(app);
@@ -1030,24 +1016,29 @@ fn window_checks(ctx: &mut Ctx, app: &mut App) {
             (share * 100.0).round()
         ),
     );
-    let status_read = match (&pr, rc(&w["box"]), rc(&w["track"])) {
-        (Some((img, k)), Some((bx, _, bw, _)), Some((_, ty, _, _))) => {
+    let amount_read = match (&pr, rc(&w["box"]), rc(&w["track"])) {
+        (Some((img, k)), Some((bx, _, bw, _)), Some((_, ty, _, th))) => {
             let g = ground.unwrap_or([255, 255, 255]);
-            best_contrast(img, *k, (bx + 20.0, ty - 24.0, bx + bw - 70.0, ty - 6.0), g)
+            best_contrast(
+                img,
+                *k,
+                (bx + 20.0, ty + th + 4.0, bx + bw - 20.0, ty + th + 24.0),
+                g,
+            )
         }
         _ => 0.0,
     };
     ctx.ok(
-        status_read >= 4.5,
-        format!("and the status line reads ({status_read:.1}:1)"),
+        amount_read >= 4.5,
+        format!("and the line under it reads ({amount_read:.1}:1)"),
     );
-    let finished = ctx.until("the second preview to end", 10_000, &mut || {
-        phase_of(app) == "idle" && status_of(app).contains("Preview only")
+    let finished = ctx.until("the second preview to be ready", 10_000, &mut || {
+        stage_of(app) == "ready"
     });
-    ctx.ok(finished, "a second preview install runs to its end as well");
-    click_cancel(app);
+    ctx.ok(finished, "a second preview runs to its end as well");
+    click_left(app);
     let closed_again = closed(ctx, app);
-    ctx.ok(closed_again, "and Close closes it");
+    ctx.ok(closed_again, "and Later closes it");
 }
 
 /// Opens Settings, goes to Appearance and presses the light preset's card; true once the window
@@ -1163,8 +1154,8 @@ fn tab_count(app: &mut App) -> usize {
     app_state(app)["tabs"].as_array().map_or(0, Vec::len)
 }
 
-/// PT: run.mjs:7556-7653. A working agent is asked about before an install; a failed install says so
-/// in the window; the notes of a release with none say so.
+/// PT: run.mjs:7556-7653. A failed download says so in the window; the notes of a release with none say so; a
+/// working agent is asked about before the restart, and not before the download (rule 2029).
 pub fn update_guard(ctx: &mut Ctx) -> Result<(), String> {
     let (alpha, mut claude) = {
         let w = ctx.ensure_world();
@@ -1176,14 +1167,47 @@ pub fn update_guard(ctx: &mut Ctx) -> Result<(), String> {
     let mut env = claude.env();
     env.push((OFFER_VAR.into(), OFFER_URL.into()));
     let mut app = ctx.launch(Launch {
-        folders: vec![alpha],
+        folders: vec![alpha.clone()],
         renderer: Some("software"),
         env,
         ..Launch::default()
     })?;
     guard_checks(ctx, &mut app, &go, &idle);
     app.close();
+    // The offer above is refused before a byte is sent, so it never gets to the restart: the preview does.
+    let _ = std::fs::remove_file(&go);
+    let _ = std::fs::remove_file(&idle);
+    // The first launch's tab is not wanted back: the checks read the one tab of this launch.
+    let _ = std::fs::remove_file(ctx.ensure_world().profile.join("tabs.json"));
+    let mut app = ctx.launch(Launch {
+        args: vec!["--preview-update".into()],
+        folders: vec![alpha],
+        renderer: Some("software"),
+        env: claude.env(),
+        ..Launch::default()
+    })?;
+    restart_checks(ctx, &mut app, &go, &idle);
+    app.close();
     Ok(())
+}
+
+/// As closeAsk does: Claude stands in through a program of that name, idle first, working later.
+fn start_agent(ctx: &mut Ctx, app: &mut App) {
+    let front = app
+        .session
+        .state()
+        .ok()
+        .and_then(|s| s.front)
+        .unwrap_or_default();
+    wait_for_prompt(
+        app,
+        &front,
+        Shell::PowerShell,
+        prompt_timeout(Shell::PowerShell),
+    );
+    let _ = app.session.type_text("claude");
+    let _ = app.session.key("Enter");
+    ctx.until("an agent in the tab", 8_000, &mut || agent_present(app));
 }
 
 fn guard_checks(ctx: &mut Ctx, app: &mut App, go: &Path, idle: &Path) {
@@ -1206,26 +1230,11 @@ fn guard_checks(ctx: &mut Ctx, app: &mut App, go: &Path, idle: &Path) {
     });
     ctx.settle(50);
     ctx.ok(
-        read && before.is_some() && calls(app) == before && phase_of(app) == "idle",
+        read && before.is_some() && calls(app) == before && stage_of(app) == "new",
         "an install for any url but the offered one is refused, and nothing is fetched",
     );
 
-    // As closeAsk does: Claude stands in through a program of that name, idle first, working later.
-    let front = app
-        .session
-        .state()
-        .ok()
-        .and_then(|s| s.front)
-        .unwrap_or_default();
-    wait_for_prompt(
-        app,
-        &front,
-        Shell::PowerShell,
-        prompt_timeout(Shell::PowerShell),
-    );
-    let _ = app.session.type_text("claude");
-    let _ = app.session.key("Enter");
-    ctx.until("an agent in the tab", 8_000, &mut || agent_present(app));
+    start_agent(ctx, app);
 
     // PT: run.mjs:7592-7599. The window of a release with no notes.
     let opened = open_window(ctx, app);
@@ -1276,20 +1285,92 @@ fn guard_checks(ctx: &mut Ctx, app: &mut App, go: &Path, idle: &Path) {
     // The window is put away here whatever it did above, so each check that follows stands alone
     // (a window that stayed up already failed the check about giving way).
     if is_up(app) {
-        click_cancel(app);
+        click_left(app);
         closed(ctx, app);
     }
 
-    // PT: run.mjs:7613-7623. A working agent: Install asks first.
+    // PT: run.mjs:7613-7623 asks here. Flare asks at the restart (rule 2029, `restart_checks`): a download stops no
+    // agent.
     let _ = std::fs::write(go, b"");
     let working = ctx.until("the agent to work", 8_000, &mut || {
         tab_mark(app) == "working"
     });
     ctx.ok(working, "an agent is mid-answer");
     open_window(ctx, app);
-    click_install(app);
+    click_main(app);
+    // PT: run.mjs:7633-7650. The failure says so in the window.
+    let started = ctx.until("the download to start", 6_000, &mut || {
+        calls(app).map(|c| c.1) == Some(1)
+    });
+    ctx.ok(
+        started && !dialog_open(app),
+        "Download starts at once, without a question",
+    );
+    let said = ctx.until("the failure said in the window", 8_000, &mut || {
+        is_up(app) && title_of(app) == "The download failed"
+    });
+    ctx.ok(said, "a download that fails says so IN the update window");
+    let w = uw(app);
+    ctx.ok(
+        w["subtitle"]
+            .as_str()
+            .unwrap_or("")
+            .contains("You still have ")
+            && w["toast"] == json!(""),
+        "with what the user still has, and not a second time in a toast",
+    );
+    ctx.ok(
+        chip_label(app) == "Update failed" && chip_of(app)["bad"] == json!(true),
+        "the button says it too",
+    );
+    let _ = ctx.shot(app, "failed");
+    ctx.ok(
+        buttons_of(&w) == "Close|Try again",
+        "the ways out are Close and Try again",
+    );
+    click_left(app);
+    let gone = closed(ctx, app);
+    ctx.ok(gone, "and Close closes it");
+
+    // PT: run.mjs:7651-7655. A failed update must not leave the close question pre-answered: the
+    // agent is still working, so closing the window still asks.
+    let close = probe(app, "ui.rect", json!({ "name": "close" }));
+    click_v(app, &close);
+    let again = ctx.until("the window question", 4_000, &mut || dialog_open(app));
+    ctx.ok(
+        again,
+        "closing the window still asks about the agent afterwards",
+    );
+    ctx.ok(
+        dialog_text(app).contains("close the window"),
+        "with the window question, not the install one",
+    );
+    let _ = app.session.key("Escape");
+    // End idle, or the close below is held on the question.
+    let _ = std::fs::write(idle, b"");
+    ctx.until("the agent to be idle", 8_000, &mut || {
+        tab_mark(app) != "working"
+    });
+}
+
+/// The restart asks about a working agent (rule 2029): the question comes in front of the window, and Cancel gives the
+/// window back with the download kept.
+fn restart_checks(ctx: &mut Ctx, app: &mut App, go: &Path, idle: &Path) {
+    ctx.until("the one tab", 15_000, &mut || tab_count(app) == 1);
+    ctx.until("the button", 8_000, &mut || chip_shown(app));
+    start_agent(ctx, app);
+    let _ = std::fs::write(go, b"");
+    ctx.until("the agent to work", 8_000, &mut || {
+        tab_mark(app) == "working"
+    });
+    open_window(ctx, app);
+    click_main(app);
+    ctx.until("the download to be ready", 10_000, &mut || {
+        stage_of(app) == "ready"
+    });
+    click_main(app);
     let q = ctx.until("the install question", 4_000, &mut || dialog_open(app));
-    ctx.ok(q, "Install asks before it does anything");
+    ctx.ok(q, "Restart to update asks before it does anything");
     ctx.ok(
         !is_up(app),
         "from in front of the update window, not from behind it",
@@ -1314,62 +1395,10 @@ fn guard_checks(ctx: &mut Ctx, app: &mut App, go: &Path, idle: &Path) {
     let backed = ctx.until("the question to close", 4_000, &mut || !dialog_open(app));
     ctx.ok(backed, "Cancel backs out");
     ctx.ok(
-        calls(app).map(|c| c.1) == Some(0) && chip_of(app)["busy"] == json!(false),
-        "and nothing was started",
+        is_up(app) && stage_of(app) == "ready",
+        "the window comes back with the download kept",
     );
-
-    // PT: run.mjs:7633-7650. The go-ahead; the failure says so in the window. (A Cancel on the install
-    // question brings the window back, so it may already be up.)
-    if !is_up(app) {
-        open_window(ctx, app);
-    }
-    click_install(app);
-    ctx.until("the install question", 4_000, &mut || dialog_open(app));
-    // Enter presses the primary, which holds the keys (the probe `dialog.focus` says so).
-    let _ = app.session.key("Enter");
-    let started = ctx.until("the install to start", 6_000, &mut || {
-        calls(app).map(|c| c.1) == Some(1)
-    });
-    ctx.ok(started, "the go-ahead starts the install");
-    let said = ctx.until("the failure said in the window", 8_000, &mut || {
-        is_up(app) && status_of(app).contains("could not be downloaded")
-    });
-    ctx.ok(
-        said,
-        "an install that fails says so IN the update window, which came back after the question",
-    );
-    ctx.ok(
-        uw(app)["notice"] == json!(""),
-        "and not a second time under the chip",
-    );
-    let offered = ctx.until("the chip to offer again", 4_000, &mut || {
-        chip_of(app)["busy"] == json!(false)
-    });
-    ctx.ok(offered, "the chip offers the update again");
-    let _ = ctx.shot(app, "failed");
-    ctx.ok(
-        uw(app)["buttons"][0]["label"] == json!("Close"),
-        "the way out is called Close",
-    );
-    click_cancel(app);
-    let gone = closed(ctx, app);
-    ctx.ok(gone, "and closes it");
-
-    // PT: run.mjs:7651-7655. A failed install must not leave the close question pre-answered: the
-    // agent is still working, so closing the window still asks.
-    let close = probe(app, "ui.rect", json!({ "name": "close" }));
-    click_v(app, &close);
-    let again = ctx.until("the window question", 4_000, &mut || dialog_open(app));
-    ctx.ok(
-        again,
-        "closing the window still asks about the agent afterwards",
-    );
-    ctx.ok(
-        dialog_text(app).contains("close the window"),
-        "with the window question, not the install one",
-    );
-    let _ = app.session.key("Escape");
-    // End idle, or the close below is held on the question.
+    // End idle, or the close is held on the question.
     let _ = std::fs::write(idle, b"");
     ctx.until("the agent to be idle", 8_000, &mut || {
         tab_mark(app) != "working"
@@ -1472,8 +1501,8 @@ fn notes_checks(ctx: &mut Ctx, app: &mut App) {
     let win_h = st["window"]["client_h"].as_f64().unwrap_or(0.0) / scale;
     let fits = |w: &Value, win_h: f64| {
         let (_, by, _, bh) = rc(&w["box"]).unwrap_or((0.0, -1.0, 0.0, 0.0));
-        let (_, iy, _, ih) = rc(&w["install"]).unwrap_or((0.0, -1.0, 0.0, 0.0));
-        let (_, cy, _, ch) = rc(&w["cancel"]).unwrap_or((0.0, -1.0, 0.0, 0.0));
+        let (_, iy, _, ih) = rc(&w["main"]).unwrap_or((0.0, -1.0, 0.0, 0.0));
+        let (_, cy, _, ch) = rc(&w["left"]).unwrap_or((0.0, -1.0, 0.0, 0.0));
         by >= 0.0
             && by + bh <= win_h + 0.5
             && iy >= 0.0
@@ -1483,7 +1512,7 @@ fn notes_checks(ctx: &mut Ctx, app: &mut App) {
     };
     ctx.ok(
         fits(&w, win_h),
-        "and Cancel and Install stay on screen under it",
+        "and Later and Download stay on screen under it",
     );
     let _ = ctx.shot(app, "dialog-long");
 
@@ -1580,22 +1609,21 @@ mod tests {
     fn a_sample_set_with_two_boxes_is_two_boxes() {
         let a = Sample {
             up: true,
-            boxed: "460x300@10,20".into(),
-            phase: "idle".into(),
+            boxed: "440x300@10,20".into(),
+            stage: "downloading".into(),
             title: String::new(),
             pct: 0,
-            pct_text: "0%".into(),
-            status: String::new(),
-            cancel_label: "Cancel".into(),
-            cancel_on: true,
-            install_on: true,
+            amount: String::new(),
+            left_label: "Cancel".into(),
+            left_on: true,
+            main_label: String::new(),
             chip_w: 100.0,
             chip_x: 5.0,
             chip_label: String::new(),
-            notice: String::new(),
+            chip_pct: 0,
         };
         let mut b = a.clone();
-        b.boxed = "460x301@10,20".into();
+        b.boxed = "440x301@10,20".into();
         let mut all = vec![a.boxed.as_str(), b.boxed.as_str()];
         all.sort_unstable();
         all.dedup();

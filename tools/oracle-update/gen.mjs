@@ -23,7 +23,6 @@ const load = (rel) => import(pathToFileURL(join(PT, rel)).href)
 
 const { parseReleaseNotes, MAX_ENTRIES, MAX_ENTRY_CHARS } = await load('core/shared/releaseNotes.ts')
 const { groupReleaseNotes, classifyEntry } = await load('core/shared/releaseGroups.ts')
-const { updateFlow, NO_UPDATE } = await load('core/renderer/lib/updateFlow.ts')
 const { previewVersion, wantsPreview, SAMPLE_NOTES, runPreviewInstall, previewUpdate, PREVIEW_MS } = await load('core/main/updatePreview.ts')
 const { capString, summariseValue, summariseArgs, errorFields, cleanFields } = await load('core/main/diagSummary.ts')
 const { createDiagGate } = await load('core/shared/diagGate.ts')
@@ -241,68 +240,6 @@ function groupRows(notesRows) {
     return row
   })
   return { bodies: bodiesOut, entries }
-}
-
-// ---------------------------------------------------------------- flow.json
-
-const OFFERS = {
-  A: { version: '0.5.0', url: 'https://x.test/a.exe', notes: '* one', mock: false },
-  B: { version: '0.5.1', url: '', notes: '', mock: true },
-}
-const FLOW_PCTS = [0, 33.4, -5, 250, NaN, Infinity, 50, 99.6, 100, 10]
-const flowState = (s) => ({
-  info: s.info ? { version: s.info.version, url: s.info.url, notes: s.info.notes, mock: s.info.mock } : null,
-  phase: s.phase,
-  pct: s.pct,
-  open: s.open,
-  notice: s.notice,
-  aborting: s.aborting,
-})
-const flowAction = (a) => {
-  switch (a.a) {
-    case 'available':
-      return { type: 'available', info: OFFERS[a.which] }
-    case 'progress':
-      return { type: 'progress', pct: Number(a.pct) }
-    case 'settled':
-      return { type: 'settled', ok: a.ok }
-    default:
-      return { type: a.a }
-  }
-}
-
-function buildFlow() {
-  const rng = mulberry32(11)
-  const kinds = [
-    () => ({ a: 'available', which: rng() < 0.5 ? 'A' : 'B' }),
-    () => ({ a: 'open' }),
-    () => ({ a: 'cancel' }),
-    () => ({ a: 'hide' }),
-    () => ({ a: 'install' }),
-    () => {
-      const v = FLOW_PCTS[Math.floor(rng() * FLOW_PCTS.length)]
-      return { a: 'progress', pct: Number.isFinite(v) ? v : String(v) }
-    },
-    () => ({ a: 'abort' }),
-    () => ({ a: 'settled', ok: true }),
-    () => ({ a: 'settled', ok: false }),
-    () => ({ a: 'dismiss' }),
-  ]
-  const sequences = []
-  for (let s = 0; s < 200; s += 1) {
-    const n = 3 + Math.floor(rng() * 23)
-    const actions = []
-    let state = NO_UPDATE
-    const states = [flowState(state)]
-    for (let i = 0; i < n; i += 1) {
-      const act = kinds[Math.floor(rng() * kinds.length)]()
-      actions.push(act)
-      state = updateFlow(state, flowAction(act))
-      states.push(flowState(state))
-    }
-    sequences.push({ actions, states })
-  }
-  return { offers: OFFERS, start: flowState(NO_UPDATE), sequences }
 }
 
 // ---------------------------------------------------------------- preview.json
@@ -529,7 +466,6 @@ write(join(FIX.win, 'names.json'), { pt: ptNames })
 write(join(FIX.version, 'version.json'), versions)
 write(join(FIX.version, 'notes.json'), notes)
 write(join(FIX.version, 'groups.json'), groupRows(notes))
-write(join(FIX.version, 'flow.json'), buildFlow())
 write(join(FIX.version, 'preview.json'), await buildPreview())
 write(join(FIX.diag, 'summary.json'), buildSummary())
 write(join(FIX.diag, 'gate.json'), buildGate())

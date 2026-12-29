@@ -140,6 +140,7 @@ fn within<T: Send + 'static>(limit: Duration, f: impl FnOnce() -> T + Send + 'st
 fn map_err(e: VError) -> FeedError {
     match e {
         VError::Network(n) => FeedError::Offline(n.to_string()),
+        VError::ChecksumInvalid(..) | VError::SizeInvalid(..) => FeedError::Damaged(e.to_string()),
         other => FeedError::Failed(other.to_string()),
     }
 }
@@ -153,6 +154,19 @@ pub struct VelopackFeed {
     /// Whether the updater starts the new version once it is in place: always in the app; off only for the Mac
     /// update test, which may not put the app on the screen (rule 1047).
     restart: bool,
+    /// Whether the updater works without its small "Installing" window: on for a test run, off for a person, whose
+    /// Flare is gone from the screen meanwhile.
+    silent: bool,
+}
+
+/// What `info` costs to fetch: the deltas when Velopack takes that way (it does as soon as it has a base), else the
+/// whole package.
+fn download_size(info: &UpdateInfo) -> u64 {
+    if info.BaseRelease.is_some() && !info.DeltasToTarget.is_empty() {
+        info.DeltasToTarget.iter().map(|d| d.Size).sum()
+    } else {
+        info.TargetFullRelease.Size
+    }
 }
 
 impl VelopackFeed {
@@ -173,6 +187,7 @@ impl VelopackFeed {
             packages_dir,
             busy: Arc::new(AtomicBool::new(false)),
             restart: true,
+            silent: true,
         })
     }
 
@@ -186,7 +201,9 @@ impl VelopackFeed {
     #[cfg(feature = "live-updates")]
     pub fn github(repo_url: &str) -> Result<Self, FeedError> {
         let source = velopack::sources::GithubSource::new(repo_url, None, false);
-        Self::with_source(Box::new(source), None)
+        let mut feed = Self::with_source(Box::new(source), None)?;
+        feed.silent = false;
+        Ok(feed)
     }
 
     /// e2e only: a loopback HTTP feed. Any other host is refused before anything is built.
@@ -240,6 +257,7 @@ impl Feed for VelopackFeed {
                 let found = Found {
                     version: strip_v(&info.TargetFullRelease.Version).to_string(),
                     notes: info.TargetFullRelease.NotesMarkdown.clone(),
+                    size: download_size(&info),
                 };
                 *lock_it(&self.info) = Some(*info);
                 Ok(Some(found))
@@ -295,6 +313,9 @@ impl Feed for VelopackFeed {
                 Err(RecvTimeoutError::Disconnected) => break,
             }
         }
+        // The sender is gone once the last byte is written: from here Velopack holds the file against its size and
+        // its checksum.
+        progress(100);
         let result = done_rx
             .recv() // sync-ok: the download thread has already dropped its sender
             .unwrap_or_else(|_| Err(VError::Other("download thread ended".into())));
@@ -305,7 +326,12 @@ impl Feed for VelopackFeed {
     fn apply(&self, version: &str, restart_args: &[String]) -> Result<(), FeedError> {
         let info = self.offered(version)?;
         self.um
-            .wait_exit_then_apply_updates(&info.TargetFullRelease, true, self.restart, restart_args)
+            .wait_exit_then_apply_updates(
+                &info.TargetFullRelease,
+                self.silent,
+                self.restart,
+                restart_args,
+            )
             .map_err(map_err)
     }
 
@@ -348,6 +374,27 @@ mod tests {
         for bad in ["Flare2", " Flare", "Flare ", ""] {
             assert!(!package_is_ours(bad), "{bad:?}");
         }
+    }
+
+    /// The size on the window is what is fetched: the deltas when there is a base to patch, else the whole package.
+    #[test]
+    fn the_size_is_that_of_what_is_downloaded() {
+        let sized = |n: &str, size| VelopackAsset {
+            Size: size,
+            ..asset(n)
+        };
+        let mut info = UpdateInfo {
+            TargetFullRelease: sized("Flare-2-full.nupkg", 40),
+            DeltasToTarget: vec![sized("a-delta.nupkg", 3), sized("b-delta.nupkg", 4)],
+            ..Default::default()
+        };
+        assert_eq!(
+            download_size(&info),
+            40,
+            "no base: the deltas are of no use"
+        );
+        info.BaseRelease = Some(sized("Flare-1-full.nupkg", 39));
+        assert_eq!(download_size(&info), 7);
     }
 
     /// A stalled connection never answers: the check gives up instead of holding the engine.
@@ -526,10 +573,15 @@ mod tests {
     fn the_app_restarts_after_an_update_and_only_the_mac_test_turns_it_off() {
         let p = production();
         assert!(p.contains("restart: true,"));
-        assert!(
-            p.contains("wait_exit_then_apply_updates(&info.TargetFullRelease, true, self.restart,")
-        );
+        let call = &p[p.find(".wait_exit_then_apply_updates(").expect("the apply")..];
+        let args: String = call[..call.find("restart_args").expect("the arguments")]
+            .split_whitespace()
+            .collect();
+        assert!(args.ends_with("&info.TargetFullRelease,self.silent,self.restart,"));
         assert_eq!(p.matches("self.restart = false").count(), 1);
+        // The updater shows its small window for the published feed, whose Flare a person waits for, and nowhere else.
+        assert!(p.contains("silent: true,"));
+        assert_eq!(p.matches("feed.silent = false").count(), 1);
     }
 
     #[test]

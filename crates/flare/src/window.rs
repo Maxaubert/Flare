@@ -1781,6 +1781,7 @@ fn run_window_with(
                     engine: Arc::clone(&engine),
                     current_version: current,
                     e2e_dir: args.e2e.then(|| inst.profile.dir.clone()),
+                    profile: Some(inst.profile.dir.clone()),
                     spawn: crate::update_ctl::std_spawn(),
                 },
             );

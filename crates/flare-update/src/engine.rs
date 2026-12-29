@@ -2,14 +2,13 @@
 //!
 //! The engine only ever sees a [`Feed`]; nothing here names Velopack. It owns the one offer, the
 //! check schedule (at launch, then every four hours) and the install run, which goes through the
-//! [`Gate`]: only the offer on the table is installed, one run at a time, and a cancel wins even
-//! after the last byte. The close question is pre-answered at the quit, after the installer was
-//! handed off, never at the start of the download.
+//! [`Gate`]: only the offer on the table is downloaded, one run at a time, and a cancel wins even
+//! after the last byte. The download ends in "ready" (rule 2029); the restart is a call of its own, and it
+//! pre-answers the close question once the updater has the file.
 //!
 //! Ported from Prism Terminal v0.55.6 `src/main/update.ts` (`watchForUpdates`, `installUpdate`,
 //! `calls`) and `src/main/index.ts` (modes, gate wiring, the second-launch preview).
 
-use std::cell::Cell;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, TryLockError};
@@ -19,7 +18,7 @@ use crate::feed::{Feed, FeedError, offer_from};
 use crate::gate::{CancelToken, Gate, GateDeps};
 use crate::handoff::restart_args;
 use crate::preview::{PREVIEW_MS, Waiter, preview_update, run_preview_install};
-use crate::types::Offer;
+use crate::types::{Fail, Offer, Outcome};
 
 /// What the engine does for this launch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,10 +52,12 @@ pub fn mode_for(
 pub const CHECK_EVERY_MS: u64 = 4 * 60 * 60 * 1000;
 /// How often an install that waits for a check looks at its cancel.
 const CHECK_WAIT_POLL: Duration = Duration::from_millis(20);
+/// How long the preview pretends to restart.
+const PREVIEW_RESTART_MS: u64 = 900;
 /// The app quits this long after a successful hand-off.
 pub const QUIT_AFTER_MS: u64 = 400;
 
-/// How often the engine asked the network, and how often it ran a real install.
+/// How often the engine asked the network, and how often it ran a real download.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Calls {
     pub checks: u64,
@@ -136,6 +137,8 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 #[derive(Default)]
 struct State {
     offer: Option<Offer>,
+    /// The token of the offer whose package is on the disk, checked. Only that one can be restarted into.
+    ready: Option<u64>,
     next_token: u64,
     calls: Calls,
 }
@@ -158,32 +161,6 @@ struct Inner {
     checking: Mutex<()>,
 }
 
-thread_local! {
-    /// The caller's pre-answer for the close question, valid only inside `Engine::install`.
-    static AGREE: Cell<Option<*const (dyn Fn() + 'static)>> = const { Cell::new(None) };
-}
-
-/// Clears the thread's pre-answer when dropped.
-struct AgreeScope;
-
-impl AgreeScope {
-    fn set(agree: &dyn Fn()) -> Self {
-        let p: *const (dyn Fn() + '_) = agree;
-        // SAFETY: only the lifetime is erased. The pointer is read on this same thread, and only
-        // while the scope guard lives (it is dropped before `Engine::install` returns), so the
-        // closure it points to is alive for every read.
-        let p: *const (dyn Fn() + 'static) = unsafe { std::mem::transmute(p) };
-        AGREE.with(|c| c.set(Some(p)));
-        AgreeScope
-    }
-}
-
-impl Drop for AgreeScope {
-    fn drop(&mut self) {
-        AGREE.with(|c| c.set(None));
-    }
-}
-
 /// Flips `running` for the length of a run, also on a panic.
 struct RunGuard<'a>(&'a AtomicBool);
 
@@ -202,7 +179,11 @@ impl Drop for RunGuard<'_> {
 
 impl Inner {
     fn tick(&self) {
-        if self.mode != Mode::Live || self.running.load(Ordering::SeqCst) {
+        // With a package ready to install there is nothing to look for: a newer find would take its place in the feed.
+        if self.mode != Mode::Live
+            || self.running.load(Ordering::SeqCst)
+            || lock(&self.state).ready.is_some()
+        {
             return;
         }
         let _checking = match self.checking.try_lock() {
@@ -211,7 +192,7 @@ impl Inner {
             // A check or an install holds it: this tick is not needed.
             Err(TryLockError::WouldBlock) => return,
         };
-        if self.running.load(Ordering::SeqCst) {
+        if self.running.load(Ordering::SeqCst) || lock(&self.state).ready.is_some() {
             return;
         }
         lock(&self.state).calls.checks += 1;
@@ -272,6 +253,7 @@ impl Inner {
             let mut st = lock(&self.state);
             st.next_token += 1;
             o.token = st.next_token;
+            st.ready = None;
             st.offer = Some(o.clone());
         }
         self.events.offer(o);
@@ -290,36 +272,31 @@ impl Inner {
         self.events.offer(o);
     }
 
-    fn run_install(&self, version: &str, cancel: &CancelToken, agree: &dyn Fn()) -> bool {
+    fn run_download(&self, version: &str, cancel: &CancelToken) -> Outcome {
         lock(&self.state).calls.installs += 1;
         let events = &self.events;
-        let downloaded =
-            self.feed
-                .download(version, &mut |raw| events.progress(raw.min(99)), cancel);
-        match downloaded {
-            // An abandoned download still runs and owns its files: discard nothing of its own.
-            // A cancelled download is abandoned the same way: its joiner removes its files.
-            Err(FeedError::Failed(m)) if m == "busy" => return false,
-            Err(FeedError::Cancelled) => return false,
-            Err(_) => {
-                self.feed.discard();
-                return false;
+        let end = self
+            .feed
+            .download(version, &mut |raw| events.progress(raw), cancel);
+        let fail = match end {
+            // A cancelled download is abandoned: it still owns its files, and its joiner removes them. The same while an
+            // earlier one still runs. Nothing is discarded under them.
+            Err(FeedError::Cancelled) => return Outcome::Cancelled,
+            Err(FeedError::Failed(m)) if m == "busy" => return Outcome::Failed(Fail::Busy),
+            Err(e) => {
+                log::warn!("update: the download failed: {e}");
+                match e {
+                    FeedError::Offline(_) => Outcome::Failed(Fail::Offline),
+                    FeedError::Damaged(_) => Outcome::Failed(Fail::Damaged),
+                    _ => Outcome::Failed(Fail::Download),
+                }
             }
-            Ok(()) => {}
-        }
-        if cancel.is_cancelled() {
-            self.feed.discard();
-            return false;
-        }
-        self.events.progress(100);
-        let args = restart_args(self.user_data_dir.as_deref());
-        if self.feed.apply(version, &args).is_err() {
-            self.feed.discard();
-            return false;
-        }
-        agree();
-        self.events.quit_in(QUIT_AFTER_MS);
-        true
+            // A cancel wins even after the last byte.
+            Ok(()) if cancel.is_cancelled() => Outcome::Cancelled,
+            Ok(()) => return Outcome::Ready,
+        };
+        self.feed.discard();
+        fail
     }
 }
 
@@ -328,7 +305,7 @@ impl GateDeps for Inner {
         lock(&self.state).offer.clone()
     }
 
-    fn preview(&self, cancelled: &dyn Fn() -> bool) -> bool {
+    fn preview(&self, cancelled: &dyn Fn() -> bool) -> Outcome {
         let _run = RunGuard::new(&self.running);
         let events = &self.events;
         run_preview_install(
@@ -336,12 +313,17 @@ impl GateDeps for Inner {
             PREVIEW_MS,
             &*self.waiter,
             cancelled,
-        )
+        );
+        if cancelled() {
+            Outcome::Cancelled
+        } else {
+            Outcome::Ready
+        }
     }
 
-    fn install(&self, token: u64, cancel: &CancelToken, agree: &dyn Fn()) -> bool {
+    fn download(&self, token: u64, cancel: &CancelToken) -> Outcome {
         let _run = RunGuard::new(&self.running);
-        // Waits for a check already in flight (on the install worker, never the UI thread). A cancel ends the
+        // Waits for a check already in flight (on the update worker, never the UI thread). A cancel ends the
         // wait: a stalled check never holds the window.
         let _checking = loop {
             match self.checking.try_lock() {
@@ -350,22 +332,37 @@ impl GateDeps for Inner {
                 Err(TryLockError::WouldBlock) => {}
             }
             if cancel.is_cancelled() {
-                return false;
+                return Outcome::Cancelled;
             }
-            std::thread::sleep(CHECK_WAIT_POLL); // sync-ok: install worker
+            std::thread::sleep(CHECK_WAIT_POLL); // sync-ok: update worker
         };
         let version = match lock(&self.state).offer.clone() {
             Some(o) if o.token == token && !o.mock => o.version,
-            _ => return false,
+            _ => return Outcome::Failed(Fail::Download),
         };
-        self.run_install(&version, cancel, agree)
+        let end = self.run_download(&version, cancel);
+        lock(&self.state).ready = (end == Outcome::Ready).then_some(token);
+        end
     }
 
-    fn agree(&self) {
-        if let Some(p) = AGREE.with(Cell::get) {
-            // SAFETY: set by `AgreeScope` on this thread and cleared before its closure dies.
-            unsafe { (*p)() };
+    fn restart(&self, token: u64, agree: &dyn Fn()) -> Option<Fail> {
+        let version = {
+            let st = lock(&self.state);
+            match &st.offer {
+                Some(o) if o.token == token && st.ready == Some(token) => o.version.clone(),
+                _ => return Some(Fail::Install),
+            }
+        };
+        let args = restart_args(self.user_data_dir.as_deref());
+        if let Err(e) = self.feed.apply(&version, &args) {
+            log::warn!("update: the updater did not start: {e}");
+            self.feed.discard();
+            lock(&self.state).ready = None;
+            return Some(Fail::Install);
         }
+        agree();
+        self.events.quit_in(QUIT_AFTER_MS);
+        None
     }
 }
 
@@ -454,11 +451,19 @@ impl Engine {
         lock(&self.inner.state).offer.clone()
     }
 
-    /// Blocking: the glue runs it on a worker. `agree` pre-answers the close question; it is
-    /// called after the installer was handed off and right before the quit is scheduled.
-    pub fn install(&self, token: Option<u64>, agree: &dyn Fn()) -> bool {
-        let _scope = AgreeScope::set(agree);
-        self.gate.install(token)
+    /// Downloads and checks the offer named by `token`. A blocking call: run it on a worker.
+    pub fn download(&self, token: Option<u64>) -> Outcome {
+        self.gate.download(token)
+    }
+
+    /// Hands the downloaded offer named by `token` to the updater, which waits for this process to end. `None`: the
+    /// quit is on its way, and `agree` pre-answered the close question. A blocking call: run it on a worker.
+    pub fn restart(&self, token: Option<u64>, agree: &dyn Fn()) -> Option<Fail> {
+        let end = self.gate.restart(token, agree);
+        if end == Some(Fail::Preview) {
+            self.inner.waiter.wait(PREVIEW_RESTART_MS); // sync-ok: update worker, the Wait is injected
+        }
+        end
     }
 
     pub fn cancel(&self) {
