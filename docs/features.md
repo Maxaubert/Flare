@@ -3638,6 +3638,8 @@ Spec `docs/superpowers/specs/2026-11-24-panel-launcher-design.md`, rules 1384 to
 - **"Open in".** The panel header has a labelled button (a web page has it as a row of the bar's More menu, rule 1389): "Open in <app>" (the default app's name
   on Windows, "default app" when it is not known), "Open in browser" for a page, "Show in Explorer" for a file a click
   would never open. It uses the openers file links use, so nothing runs that a click would not run.
+- **It gives way to a program's X.** When a program that uses the mouse draws a close mark under the button, the button
+  is gone until the mark is (rule 2036).
 - **Tests.** The unit tests in `launcher.rs` (the hover rules with the clock passed in, where it shows, the rows, Last
   panel, Open in), `pick_any_file_with_a_seam_calls_done_at_once` and the app-name tests in `flare-win`, and the window
   tests in `appctl/tests/launcher_tests.rs` (a real pointer, the keys, every row, Open in, and the corner at 100, 150 and
