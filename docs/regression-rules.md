@@ -12334,6 +12334,38 @@ Source: issue #492.
 2052. **The hook's miss line holds fixed words and numbers, never which key** (`dictate-anywhere` with `hook` missed
 or deaf, `kind`, `front`, `seen`, `quiet_ms`, `late_ms`, `removed`, `again`). Source: issue #492.
 
+## What an asking or waiting tab says, 2026-12-28
+
+2056. **The tooltip of a tab that asks names the question, local and remote alike.** (Issue #393.) While the question
+mark shows, the tooltip has a line under the folder: "Question: " and the question tool's words or the permission
+prompt's "Do you want to ...?" line, as one clean line of at most 160 characters, or "Question" while the words are
+not known. With the question mark turned off there is no line; with no folder known the question is the first line. It
+is drawn again whenever what is asked changes: also when the next prompt has no line to show (the old one never stays)
+and when a plugin read the screen before the watch did. A host sends a permission prompt's line as `permission_text`
+in `remote.status`, apart from `question_text` (rule 1441) and only while the state is `question`, at most 500
+characters, cut again by the viewer. It is for the tooltip only: a plugin still reads a remote permission prompt as
+`unknown` (rule 1440), and it is never logged. An older host sends none and its tab says "Question". Codex's and agy's
+form words stay out of it (rules 1823 and 1980). Held by `an_asking_tabs_tooltip_names_the_question_local_or_remote`
+(`tabs_ui.rs`), `a_permission_prompts_line_reaches_the_tooltip_local_or_remote` (`agent_hub.rs`),
+`a_status_answer_carries_the_permission_line_apart_from_the_question` (`remote_status.rs`),
+`a_permission_prompt_raises_question_then_the_approved_work_is_working` (`agent_flows.rs`),
+`remote_status_says_question_while_a_permission_box_is_up` and
+`a_remote_permission_prompt_is_one_question_and_one_notification` (`remote_flows.rs`). Not held by a test: a real link
+between two machines.
+
+2057. **A session row says what really holds it.** (Issue #440; amends rules 1721, 1722 and 1813.) "After this turn"
+shows only while the agent works or asks. A compact, queued or not, that waits for the prompt box says "When the box
+is empty". "End session" is greyed with "Box is not empty" when text is in the box (a `!` alone too), and with "No
+prompt box" when a picker or a menu is in its place, since rule 1381 types nothing there and an End is never kept for
+after a draft. Not greyed: Claude's account dialog, a shell back at its prompt, and a tab where Flare itself types (a
+Remote Control job or a line of its own, `TabFacts::rc_job` and `own_line`), since an End waits for those. In the
+Flare mark's menu, Compact all counts a tab whose box is in the way as later, and End all shows "2 of 3", greyed with
+the reason when no tab can be ended. The runner's own checks stay as they were. Held by
+`a_box_in_the_way_is_named_and_no_turn_is`, `the_compact_row_shows_the_tabs_own_context` (`claude_sessions.rs`),
+`a_shell_prompt_of_claude_says_why_it_is_not_ended`, `a_draft_is_never_sent`, `no_prompt_box_gets_no_exit`,
+`a_shell_prompt_a_draft_or_a_picker_of_codex_or_agy_gets_nothing` (`claude_sessions_tests.rs`) and
+`a_limited_claude_is_continued_after_the_reset` (`auto_msg_tests.rs`).
+
 ## Typing before the shell is there, 2026-12-28
 
 2053. **What the person types while a tab's shell starts waits for that shell.** The tab takes keys before its session

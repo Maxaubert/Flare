@@ -47,6 +47,8 @@ pub fn status_of(answer: &Value, tab: &str) -> Option<HostStatus> {
         agent: word("kind"),
         session: word("session").filter(|s| flare_agent::signal::is_session_id(s)),
         question: word("question_text"),
+        permission: word("permission_text")
+            .map(|p| p.chars().take(flare_ctl::remote::QUESTION_MAX).collect()),
         failed: word("failed"),
         // Remote sessions PR 7: the host's own window sizes the tab (someone typed there last). A host that does not
         // say it (an older Flare) is read as the viewer sizing it: the terminal stays.
@@ -180,6 +182,7 @@ mod tests {
                 agent: Some("claude".into()),
                 session: Some(SID.into()),
                 question: Some("Overwrite it?".into()),
+                permission: None,
                 failed: None,
                 host_sized: false,
                 folder: Some("/Users/max/p".into()),
@@ -202,6 +205,26 @@ mod tests {
         assert!(!status_of(&sized, "c").unwrap().host_sized);
         assert_eq!(status_of(&json!({"tabs": [{"tab": "t1"}]}), "t1"), None);
         assert_eq!(status_of(&json!({}), "t1"), None);
+    }
+
+    /// Issue #393: the permission prompt's line comes under a key of its own, cut to the length a host may send; an older
+    /// host sends none, and its answer reads as before.
+    #[test]
+    fn a_status_answer_carries_the_permission_line_apart_from_the_question() {
+        let of = |line: Value| {
+            let tab = json!({"tab": "a", "state": "question", "permission_text": line});
+            status_of(&json!({ "tabs": [tab] }), "a").unwrap()
+        };
+        let s = of(json!("Do you want to proceed?"));
+        assert_eq!(s.permission.as_deref(), Some("Do you want to proceed?"));
+        assert_eq!(s.question, None);
+        let long = of(json!("x".repeat(5000))).permission.unwrap();
+        assert_eq!(long.len(), flare_ctl::remote::QUESTION_MAX);
+        for none in [Value::Null, json!(""), json!(7)] {
+            assert_eq!(of(none).permission, None);
+        }
+        let old = json!({"tabs": [{"tab": "a", "state": "question"}]});
+        assert_eq!(status_of(&old, "a").unwrap(), st("question"));
     }
 
     /// Rule 1581: a host that says `context` (a number, or null while it knows none) answers `remote.compact`; its

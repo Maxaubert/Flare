@@ -4557,5 +4557,9 @@ Rules 1989 to 2025. Spec: `docs/superpowers/specs`, the design round of 2026-12-
 - Dictate from any app (Windows): Flare notices when Windows does not pass the dictation key on and tries again by
   itself. If it still fails, the key keeps working inside Flare and Settings says so.
 
+- The tooltip of a tab that waits for an answer names the question, for local tabs and for tabs on another machine.
+- End session and Compact session say why they wait or cannot act: text in the box, no prompt box, or a turn that
+  still runs.
+
 - Type or paste text into a new or restored terminal tab at once: what you type before the shell is ready goes to it,
   in order. A tab that starts an agent does not keep it.
