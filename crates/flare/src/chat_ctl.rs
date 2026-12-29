@@ -39,10 +39,12 @@ pub const END_MS: u64 = 10_000;
 /// How long a chat waits for the shell of its tab, whose variables its agent gets.
 pub const SHELL_MS: u64 = 20_000;
 /// How long the "/" list may take.
+#[cfg_attr(not(feature = "chat"), allow(dead_code))] // the tests give a stand-in
 const LIST_MAX: Duration = Duration::from_secs(20);
 
 pub const NOT_FOUND: &str =
     "Claude was not found on this computer. A terminal tab works as before.";
+pub const NO_FOLDER: &str = "The folder of this tab was not found on this computer.";
 pub const NOT_STARTED: &str =
     "Claude could not be started. Send your message again to try once more.";
 pub const FOLDER_NO: &str = "Claude was not started, because you said no to this folder.";
@@ -129,6 +131,8 @@ pub enum Act {
 /// What a look at the disk found.
 pub struct Look {
     pub program: Option<PathBuf>,
+    /// The tab's folder is there, on this computer.
+    pub folder: bool,
     /// The person trusts the folder in Claude itself.
     pub trusted: bool,
 }
@@ -163,6 +167,7 @@ pub struct Outside {
 }
 
 impl Outside {
+    #[cfg_attr(not(feature = "chat"), allow(dead_code))] // the tests give a stand-in
     pub fn real() -> Self {
         Self {
             find: Arc::new(crate::accounts::claude_here),
@@ -171,6 +176,13 @@ impl Outside {
             list: Arc::new(|p, enough| claude_commands(p, LIST_MAX, enough).ok()),
         }
     }
+}
+
+/// A whole path to a folder here. With none the agent would start in Flare's own. For a worker: it reads the disk.
+fn is_there(folder: &str) -> bool {
+    let f = Path::new(folder);
+    // sync-ok: a chat's own worker
+    f.is_absolute() && f.is_dir()
 }
 
 fn worker(name: &str, f: impl FnOnce() + Send + 'static) -> bool {
@@ -289,11 +301,6 @@ impl Runs {
     #[cfg(test)]
     pub fn count(&self) -> usize {
         self.slots().all.len()
-    }
-
-    #[cfg(test)]
-    pub fn pid(&self, n: u64) -> Option<u32> {
-        self.with(n, |r| r.pid())
     }
 }
 
@@ -418,6 +425,11 @@ impl Talk {
         if self.head.offers == Offers::Asked && self.listing.is_none() {
             self.head.offers = Offers::Failed;
         }
+    }
+
+    #[cfg(test)]
+    pub fn forget_session(&mut self) {
+        self.session = None;
     }
 
     #[cfg(test)]
@@ -714,8 +726,14 @@ impl Desk {
         t.parts = Some(parts);
         let looks = worker("flare-chat-look", move || {
             let program = (out.find)(&home);
+            let there = is_there(&folder);
             let trusted = known || (out.trusts)(config.as_deref(), &home, &folder);
-            say(&post, ChatMsg::Looked(tab_id, n, Look { program, trusted }));
+            let look = Look {
+                program,
+                folder: there,
+                trusted,
+            };
+            say(&post, ChatMsg::Looked(tab_id, n, look));
         });
         if !looks {
             self.fail(tab, NOT_STARTED);
@@ -734,6 +752,10 @@ impl Desk {
             self.fail(tab, NOT_FOUND);
             return;
         };
+        if !look.folder {
+            self.fail(tab, NO_FOLDER);
+            return;
+        }
         t.program = Some(program);
         if look.trusted {
             self.start(tab, now);
@@ -973,7 +995,12 @@ impl Desk {
         let Some(t) = self.talks.get_mut(tab) else {
             return;
         };
-        if id.is_empty() || t.tickets.iter().any(|(s, _)| s == id) {
+        if id.is_empty() {
+            return;
+        }
+        if t.tickets.iter().any(|(s, _)| s == id) {
+            // A message may have been taken before the session had its name.
+            self.save(tab);
             return;
         }
         match self.writers.take(id, Side::Chat) {
@@ -1014,6 +1041,8 @@ impl Desk {
         t.step = Step::End;
         t.head.starting = false;
         t.behind = false;
+        // They were for the turn that is over now, not for one of the next process.
+        (t.then_compact, t.then_end) = (false, false);
         let error = match error.as_deref().and_then(lost) {
             Some(Lost::Unknown) if t.session.is_some() => {
                 t.session = None;
@@ -1133,8 +1162,9 @@ impl Desk {
         );
         let (tab_id, folder) = (tab.to_string(), t.folder.clone());
         let reads = worker("flare-chat-list", move || {
-            let trusted =
-                parts.trusted || (out.trusts)(config_of(&parts).as_deref(), &parts.home, &folder);
+            let trusted = is_there(&folder)
+                && (parts.trusted
+                    || (out.trusts)(config_of(&parts).as_deref(), &parts.home, &folder));
             let program = trusted.then(|| (out.find)(&parts.home)).flatten();
             let list = program.and_then(|program| {
                 let place = Place {

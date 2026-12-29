@@ -11,14 +11,15 @@ use flare_settings::chat_prefs::{folder_trusted, set_chat_on, set_new_agent_tab_
 use flare_shells::first::FirstStart;
 use flare_tabs::restore::ChatTab;
 use serde_json::{Value, json};
+use slint::Global;
 
 use super::chat_view_tests::{World, with_fake};
 use super::key_release_tests::key_path_with;
 use super::*;
 use crate::agent_send::{CHAT_CANNOT, ChatSend};
 use crate::chat_ctl::{
-    CHAT_BUSY, ChatMsg, ChatMsgBox, Desk, END_MS, FOLDER_NO, NO_SHELL, NOT_FOUND, Outside,
-    QUIET_MS, SESSION_BUSY, SHELL_MS, Step,
+    Act, CHAT_BUSY, ChatMsg, ChatMsgBox, Desk, END_MS, FOLDER_NO, NO_FOLDER, NO_SHELL, NOT_FOUND,
+    Outside, QUIET_MS, SESSION_BUSY, SHELL_MS, Step,
 };
 use crate::shell_drawer::DrawerView;
 
@@ -609,12 +610,83 @@ fn the_list_of_commands_is_read_once_and_comes_from_the_agent_when_it_runs() {
     assert_eq!(r.lists.load(Ordering::SeqCst), 1);
 }
 
+#[test]
+fn a_session_that_is_named_after_its_first_message_was_taken_is_kept() {
+    let r = room();
+    r.say(&r.id, "hello");
+    r.answered(&r.id, "Hello there");
+    let desk = r.desk();
+    let mut d = desk.borrow_mut();
+    let session = d.talk(&r.id).unwrap().session().unwrap().to_string();
+    let n = d.talk(&r.id).unwrap().number();
+    d.talk_mut(&r.id).unwrap().forget_session();
+    let ready = flare_chat::Event::Ready {
+        session: session.clone(),
+        model: String::new(),
+    };
+    d.event(&r.id, n, ready, 0);
+    let saved = d.acts().into_iter().find_map(|a| match a {
+        Act::Save(_, s) => s,
+        _ => None,
+    });
+    assert_eq!(saved, Some(session));
+}
+
+#[test]
+fn what_waited_for_a_turn_goes_with_the_agent_that_died_in_it() {
+    let r = room();
+    r.say(&r.id, "hello");
+    r.answered(&r.id, "Hello there");
+    let port = r.w.f.ctl.borrow().chat_port.clone().unwrap();
+    r.say(&r.id, "wait");
+    assert_eq!(port.send(&r.id, ChatSend::Compact), Ok(()));
+    r.say(&r.id, "die");
+    r.failed(&r.id, "It broke");
+    r.until("its end", |r| r.step(&r.id) == Step::Off);
+    r.say(&r.id, "hello");
+    r.answered(&r.id, "Hello there");
+    r.later(1000);
+    let all = r.chat(&r.id, |c| format!("{:?}", c.items));
+    assert!(!all.contains("/compact"), "{all}");
+}
+
+#[test]
+fn a_folder_that_is_not_there_is_said_and_nothing_starts() {
+    let r = room();
+    let desk = r.desk();
+    for folder in ["", "not/whole", "/nobody/has/this/folder"] {
+        r.trusts.store(folder.is_empty(), Ordering::SeqCst);
+        let id = r.w.second_tab();
+        r.w.f.ctl.borrow_mut().set_chat_tab(&id, true);
+        desk.borrow_mut().close(&id);
+        desk.borrow_mut().open(&id, AgentKind::Claude, None, folder);
+        r.say(&id, "hello");
+        r.failed(&id, NO_FOLDER);
+        assert_eq!(r.running(), 0);
+    }
+}
+
+#[test]
+fn a_chat_behind_leaves_the_find_bar_of_the_terminal_in_front_open() {
+    let r = room();
+    r.say(&r.id, "hello");
+    let first = r.w.id.clone();
+    r.w.bring(&first);
+    r.w.f.key(ctrl("f", "KeyF"));
+    r.w.turn();
+    assert!(r.w.f.h.comp.get_find_open());
+    r.answered(&r.id, "Hello there");
+    let kept = r.w.f.ctl.borrow().model().chat_of(&r.id).cloned().unwrap();
+    assert!(kept.session.is_some(), "it was saved meanwhile");
+    assert!(r.w.f.h.comp.get_find_open());
+}
+
 // ---- drafts -----------------------------------------------------------------------------------------------------------
 
 #[test]
 fn a_draft_waits_in_its_chat_and_so_does_a_message_that_comes_back_behind() {
     let r = room();
-    r.there.store(false, Ordering::SeqCst);
+    r.trusts.store(false, Ordering::SeqCst);
     r.page(&json!({"t": "draft", "chat": r.id, "text": "half a"}));
     let other = tempfile::tempdir().unwrap();
     let two = r.chat_in(other.path());
@@ -625,13 +697,15 @@ fn a_draft_waits_in_its_chat_and_so_does_a_message_that_comes_back_behind() {
     assert_eq!(r.said(&r.id, "draft").pop().unwrap()["text"], "half a line");
     r.say(&r.id, "hello");
     r.page(&json!({"t": "draft", "chat": r.id, "text": "more"}));
+    let q = r.asked(&r.id);
     r.w.bring(&two);
-    r.failed(&r.id, NOT_FOUND);
-    let shown = r.said(&r.id, "unsent").len();
+    r.later(600);
+    // A click that was on its way at the switch.
+    r.reply(&r.id, &q, "deny");
+    r.failed(&r.id, FOLDER_NO);
+    assert!(r.said(&r.id, "unsent").is_empty());
     let draft = r.desk().borrow().talk(&r.id).unwrap().draft.clone();
-    if shown == 0 {
-        assert_eq!(draft, "more\n\nhello");
-    }
+    assert_eq!(draft, "more\n\nhello");
     // The page is new after a crash and gets all of it again.
     r.w.bring(&r.id);
     r.w.page_ends();
@@ -687,7 +761,7 @@ fn an_agent_with_a_question_a_turn_or_work_behind_is_never_quiet() {
         r.say(&id, words);
         r.until(words, |r| match words {
             "run" => r.chat(&id, |c| !c.asks.is_empty()),
-            "behind" => r.answer(&id).1.is_some() || r.chat(&id, Chat::state) == State::Idle,
+            "behind" => r.step(&id) == Step::On && r.chat(&id, Chat::state) == State::Idle,
             _ => r.step(&id) == Step::On,
         });
         for _ in 0..3 {
@@ -833,7 +907,7 @@ fn a_new_claude_is_a_chat_only_when_the_setting_says_so() {
     let f = &r.w.f;
     let dir = r.dir.path().to_str().unwrap();
     let open = |far: bool| {
-        let first = FirstStart::new(dir, far, Some("hello")).unwrap();
+        let first = FirstStart::new(dir, far, Some("hello to you")).unwrap();
         let id = f.ctl.borrow_mut().open_claude(dir, first, "pwsh", true);
         r.w.turn();
         let chat = f.ctl.borrow().model().chat_of(&id).is_some();
@@ -864,6 +938,20 @@ fn a_new_claude_is_a_chat_only_when_the_setting_says_so() {
             == f.ctl.borrow().deps.host.manager().tab_token(&id);
         assert!(!(has && own), "the shell behind the chat has the message");
     }
+}
+
+#[test]
+fn the_page_hears_of_another_look_once() {
+    let r = room();
+    r.w.turn();
+    let had = r.said(&r.id, "theme").len();
+    crate::Theme::get(&r.w.f.h.comp).set_accent_solid(slint::Color::from_rgb_u8(1, 2, 3));
+    r.w.f.ctl.borrow_mut().on_look_changed();
+    r.w.f.ctl.borrow_mut().on_look_changed();
+    let all = r.said(&r.id, "theme");
+    assert_eq!(all.len(), had + 1);
+    let last = all.last().unwrap();
+    assert!(last["tokens"].to_string().contains("#010203"), "{last}");
 }
 
 #[test]

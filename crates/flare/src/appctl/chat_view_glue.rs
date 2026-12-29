@@ -127,7 +127,7 @@ mod on {
             if !on {
                 self.chat_ends(id);
                 self.web.chat_forget(id);
-            } else if self.term.find_is_open() {
+            } else if self.term.find_is_open() && self.chat_front().as_deref() == Some(id) {
                 // A find bar over the terminal would hide the chat and keep its keys.
                 self.term.find_close();
                 self.push_term();

@@ -152,8 +152,10 @@ is to be done (`Act`), and `chat_glue.rs` does that. Everything from a thread or
 stays a terminal. A new tab from the plus button is a terminal, as it is no agent's. The tab has its shell all the same,
 hidden behind the page, and nothing that is typed or sent goes there.
 
+A chat that is open when the person turns "Chat" off stays one until Flare starts again.
+
 **A start** comes with the first message only: Off, Shell (the tab's shell gives the variables, 20 s at most), Look (is
-Claude there, is the folder trusted), Folder (the question), Start, On, End, and Off again at `Gone`.
+Claude there, is the folder there, is it trusted), Folder (the question), Start, On, End, and Off again at `Gone`.
 
 - Each start has a number. An event of an older one changes nothing, but its `Gone` still frees its sessions.
 - `Runs` knows every process from before its start until `Gone`. So a tab or Flare that closes in the middle of a start leaves
@@ -178,7 +180,10 @@ refused.
 
 **Not kept:** a draft lives as long as its tab. A resumed chat shows nothing from before (the plan's part 9).
 
-**By hand:** set `FLARE_CHAT_TEST=1` in a build with the feature. Then each new tab is a chat.
+**By hand, with no real agent:** make an empty folder with a `claude.cmd` in it: `@node <repo>\tools\chat-page\agent.mjs %*`. In a
+shell, put that folder first in `PATH`, set `FLARE_CHAT_TEST=1` and start a build with the feature, with its own profile. With
+"Chat" on in the settings, each new tab is a chat then. The messages `run`, `which`, `plan`, `long` and `die` each do what
+their name says.
 
 Tests: `appctl/tests/chat_run_tests.rs`, with this test program itself as the agent.
 
