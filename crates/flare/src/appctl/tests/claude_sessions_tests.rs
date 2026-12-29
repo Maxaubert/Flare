@@ -487,7 +487,7 @@ fn context_report(f: &Fx, tab: &str, used: Option<f64>) {
 }
 
 /// `tab` sent a `usage.report` with `params`.
-fn usage_report(f: &Fx, tab: &str, params: serde_json::Value) {
+pub(super) fn usage_report(f: &Fx, tab: &str, params: serde_json::Value) {
     ctl_call(
         f,
         crate::ctl_app::CtlOp::UsageReport {

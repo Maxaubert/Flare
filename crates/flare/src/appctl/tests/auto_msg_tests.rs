@@ -274,6 +274,13 @@ fn refused(f: &Fx) -> bool {
 fn switches(f: &Fx) {
     usage(f, T0 + 5, 100.0, RESET);
     f.pump_until("the switch by itself", |f| active(f) == "3fa9c2d1");
+    read_out(f);
+}
+
+/// After a switch the account that was left is read once: a line waits for that answer, which comes from a thread.
+fn read_out(f: &Fx) {
+    let hub = f.ctl.borrow().accounts_hub().expect("the accounts");
+    f.pump_until("the readings", |_| !hub.borrow().switch_pending());
 }
 
 /// Rules 1666, 1733 and 1860: after the switch by itself the stopped tab goes on, once, with and without "Continue after
@@ -338,6 +345,7 @@ fn a_switch_by_hand_or_an_undo_continues_nothing() {
     let (f, _, at, _) = stopped_with_accounts(false);
     f.ctl.borrow_mut().quick_account_picked("3fa9c2d1");
     f.pump_until("the switch", |f| active(f) == "3fa9c2d1");
+    read_out(&f);
     assert!(!toast(&f).contains("by itself"), "{}", toast(&f));
     go_to(&f, &at, T0 + 600);
     assert!(!waits(&f) && lines(&f).is_empty());
@@ -346,6 +354,7 @@ fn a_switch_by_hand_or_an_undo_continues_nothing() {
     switches(&f);
     f.ctl.borrow_mut().account_toast_clicked();
     f.pump_until("back", |f| active(f) == crate::accounts::DEFAULT_ID);
+    read_out(&f);
     go_to(&f, &at, T0 + 600);
     assert!(!waits(&f) && lines(&f).is_empty());
     assert_eq!(written(&f, "C:\\a"), "");
@@ -440,6 +449,60 @@ fn a_session_of_another_computer_switches_and_goes_on_too() {
     poll_says(&f, &id, true);
     f.pump_until("the Enter", |f| hidden_written(f) == format!("{WORDS}\r"));
     assert_eq!(lines_done(&f), [Outcome::Sent]);
+}
+
+/// A tab that shows a session of another computer is that computer's: its stop switches nothing here, and no line goes in.
+#[test]
+fn a_tab_that_shows_another_computers_session_is_left_alone() {
+    let f = fx();
+    f.start_restore_and_wait();
+    let at = wall(&f);
+    let clock = Arc::new(AtomicI64::new(1_000_000));
+    with_accounts_live(&f, false, Some(clock));
+    set_auto_switch_on(&f.prefs, true);
+    f.open_tabs(&["C:\\a"]);
+    let a = idle_claude(&f, "C:\\a");
+    poll_says(&f, &a, true);
+    f.ctl.borrow_mut().model.state.tabs[0].remote =
+        Some(flare_tabs::tabs::MachineTag::of_id("mac"));
+    limited(&f, "C:\\a");
+    f.ctl.borrow_mut().claude_step();
+    assert!(!refused(&f), "its refused turn is no limit here");
+    assert!(!f.ctl.borrow().session_runs_here(&a));
+    usage(&f, T0 + 5, 100.0, RESET);
+    f.pump_until("the account's own limit", |f| active(f) == "3fa9c2d1");
+    read_out(&f);
+    assert_eq!(toast(&f), SWITCHED);
+    go_to(&f, &at, T0 + 600);
+    assert!(lines(&f).is_empty());
+    assert_eq!(written(&f, "C:\\a"), "");
+}
+
+/// A tab on Fable whose new account has no Fable left stays stopped; it is not counted in the toast.
+#[test]
+fn a_fable_tab_stays_stopped_when_the_new_account_has_no_fable_left() {
+    let f = fx();
+    f.start_restore_and_wait();
+    let at = wall(&f);
+    let clock = Arc::new(AtomicI64::new(1_000_000));
+    let io = with_accounts_live(&f, false, Some(clock));
+    let r = crate::auto_switch::Reading {
+        five_hour: Some(10),
+        weekly: Some(10),
+        fable: Some(100),
+    };
+    *io.usages.lock().unwrap() = vec![("3fa9c2d1".to_string(), r)];
+    set_auto_switch_on(&f.prefs, true);
+    f.open_tabs(&["C:\\a"]);
+    let a = idle_claude(&f, "C:\\a");
+    poll_says(&f, &a, true);
+    usage_report(&f, &a, serde_json::json!({ "model": "Fable 5" }));
+    limited(&f, "C:\\a");
+    assert!(f.ctl.borrow().tab_on_fable(&a));
+    switches(&f);
+    assert_eq!(toast(&f), SWITCHED);
+    go_to(&f, &at, T0 + 60);
+    assert!(lines(&f).is_empty() && !waits(&f));
 }
 
 /// What the other computer types goes first: before the line starts, and between its words and the Enter.

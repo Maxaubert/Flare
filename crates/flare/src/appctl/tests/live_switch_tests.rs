@@ -241,7 +241,7 @@ fn a_rate_limit_stop_switches_by_itself_once() {
     assert_eq!(f.ctl.borrow().hub.failed_kind(&a), Some("rate_limit"));
     assert_eq!(
         f.h.comp.get_account_toast().as_str(),
-        "Limit reached on name@example.com. Switched to work@company.com."
+        "Limit reached on name@example.com. Switched to work@company.com. 1 tab goes on by itself."
     );
     // Past the readings' wait and the cool-down, the same stopped tab is not a limit of the new account.
     clock.fetch_add(
