@@ -494,33 +494,34 @@ mod on {
                     return;
                 }
             }
+            // No new shell: it is tried again with the next message.
+            if wanted && !self.chat_shell_again(tab) {
+                return;
+            }
             if let Some(c) = &mut self.chats {
                 c.moves.remove(tab);
-            }
-            if wanted {
-                self.chat_shell_again(tab);
             }
         }
 
         /// The shell behind the chat `tab` starts again under the account in use, as a plain one: the chat's agent gets
         /// its variables, and the tab is saved with that account.
-        fn chat_shell_again(&mut self, tab: &str) {
+        fn chat_shell_again(&mut self, tab: &str) -> bool {
             let mut all = self.model.state.tabs.iter();
             let Some(cwd) = all.find(|t| t.id == tab).map(|t| t.cwd.clone()) else {
-                return;
+                return false;
             };
             let Some(to) = self.accounts.as_ref().map(|h| {
                 let h = h.borrow();
                 h.store().active_id("claude").to_string()
             }) else {
-                return;
+                return false;
             };
             let mut picks = crate::accounts::picks_of_env(&self.deps.host.tab_env_of(tab));
             picks.retain(|(ai, _)| ai != "claude");
             picks.push(("claude".to_string(), to));
             let env = self.restored_account_env(&picks);
             if !self.deps.host.respawn_with(tab, &cwd, None, env) {
-                return;
+                return false;
             }
             crate::diag_ctl::crumb("account-move", &[("tab", crate::diag_ctl::txt(tab))]);
             if let Some(h) = self.handle_of(tab) {
@@ -529,6 +530,7 @@ mod on {
             self.note_spawn(tab, &cwd, false);
             self.hub.on_chat_shell(tab, &cwd);
             self.refresh();
+            true
         }
 
         fn chat_touch(&mut self, desk: &RefCell<Desk>, tab: &str) {
@@ -729,6 +731,7 @@ mod on {
         /// Waits for them, `max` at most.
         pub(in crate::appctl) fn chats_gone(&self, max: Duration) {
             let runs = self.desk().map(|d| d.borrow().runs());
+            // sync-ok: Flare closes, and it waits `max` at most
             if runs.is_some_and(|r| !r.wait(max)) {
                 log::warn!("an agent of a chat was still there at the end");
             }

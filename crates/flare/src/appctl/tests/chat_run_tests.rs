@@ -74,7 +74,7 @@ fn asks(id: &str, tool: &str, input: &Value) {
 /// Not a test on its own: what the other tests start in the place of the agent. What it does is in the message it gets.
 #[test]
 fn stand_in() {
-    let args: Vec<String> = std::env::args().collect();
+    let args = crate::startup::args();
     if !args.iter().any(|a| a == MARK) {
         return;
     }

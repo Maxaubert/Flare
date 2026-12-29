@@ -65,6 +65,11 @@ pub const INVENTORY: &[(&str, &str)] = &[
     // Mods: the host name a mod's page is served from (a local name, answered by Flare itself: no request) and
     // the rules that keep the page off the network.
     ("flare-surfaces/src/modview.rs", "Web panel"),
+    // The chat's own page: a made-up address that Flare answers itself, never asked of the network.
+    ("flare-surfaces/src/chatview.rs", "Web panel"),
+    // A link in a chat: a string compare. It opens in the browser on a click only.
+    ("flare-chat/src/page.rs", "Links"),
+    ("flare-chat/src/page_tests.rs", "Links"),
     // Issue #97: the networked browsers' filtering proxy (on 127.0.0.1) connects only to a public address it looked up
     // for a page's own CONNECT, and the address check builds an `https://` address from the host to parse it.
     ("flare-surfaces/src/netproxy.rs", "Web panel"),

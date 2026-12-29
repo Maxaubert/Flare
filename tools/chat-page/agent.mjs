@@ -60,9 +60,10 @@ function hear(m) {
       out({ type: "result", subtype: "success", is_error: true, result: words, api_error_status: 429 });
     } else if (text === "used") {
       event({ type: "message_start", message: { id: randomUUID(), model: "stand-in", usage: { input_tokens: 40 } } });
+      event({ type: "content_block_start", index: 0, content_block: { type: "text", text: "I used 42%" } });
       event({ type: "message_delta", usage: { output_tokens: 2 } });
       const modelUsage = { "stand-in": { contextWindow: 100 } };
-      out({ type: "result", subtype: "success", result: "I used 42%", usage: { input_tokens: 40 }, modelUsage });
+      out({ type: "result", subtype: "success", result: "", usage: { input_tokens: 40 }, modelUsage });
     } else if (text === "account") answer(`My account folder: ${process.env.CLAUDE_CONFIG_DIR || "the default one"}`);
     else if (text === "die") {
       console.error("The stand-in ended as asked");
