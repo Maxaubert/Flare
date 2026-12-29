@@ -13,7 +13,11 @@ async function talk(url, on = () => {}) {
   let n = 0;
   await new Promise((yes, no) => { ws.onopen = yes; ws.onerror = no; });
   ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.id) { wait.get(m.id)?.(m); wait.delete(m.id); } else on(m); };
+  // A page that is gone answers nothing any more.
+  let over = false;
+  ws.onclose = () => { over = true; for (const f of wait.values()) f({ error: { message: 'the page is gone' } }); wait.clear(); };
   const cmd = (method, params = {}) => new Promise((yes, no) => {
+    if (over) return no(new Error(`${method}: the page is gone`));
     wait.set(++n, (m) => (m.error ? no(new Error(`${method}: ${m.error.message}`)) : yes(m.result)));
     ws.send(JSON.stringify({ id: n, method, params }));
   });
@@ -61,9 +65,10 @@ export async function edge() {
   }
 
   async function close() {
-    const v = await (await fetch(`${at}/json/version`)).json(), { ws } = await talk(v.webSocketDebuggerUrl);
-    ws.send('{"id":1,"method":"Browser.close"}');
-    await Promise.race([gone, sleep(5000)]);
+    const ask = async () => { const v = await (await fetch(`${at}/json/version`)).json(), { ws } = await talk(v.webSocketDebuggerUrl); ws.send('{"id":1,"method":"Browser.close"}'); await gone; };
+    await Promise.race([ask().catch(() => {}), sleep(5000)]);
+    // One that did not hear it.
+    child.kill();
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
   }
   return { page, close };

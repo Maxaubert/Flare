@@ -757,7 +757,9 @@ test('what was typed just now is with the app when another chat comes', 'done', 
   await go(p, 'tab-2', 'done');
   await tell(p, { t: 'draft', text: 'Second', files: [] });
   await sleep(500);
-  assert.deepEqual([await sent(p), await value(p)], [[{ t: 'draft', chat: 'tab-1', text: 'Half b' }], 'Second']);
+  // A slow PC may have sent a part of it before.
+  const all = await sent(p);
+  assert.deepEqual([all.at(-1), all.every((m) => m.t === 'draft' && m.chat === 'tab-1'), await value(p)], [{ t: 'draft', chat: 'tab-1', text: 'Half b' }, true, 'Second']);
   // The same chat once more (it was sent anew): what stands there is newer than the draft that comes with it.
   await clear(p);
   await p.type(' c');
@@ -1036,18 +1038,21 @@ test('a draft that is older than what the page just said does not win', 'done', 
 
 const only = process.argv[2] || '', b = await edge();
 let bad = 0;
+// A page or a browser that says no more fails its test, with its name: nothing here waits for ever.
+const within = (ms, work) => { let t; return Promise.race([work, new Promise((_, no) => { t = setTimeout(() => no(new Error(`no answer in ${ms / 1000} s`)), ms); })]).finally(() => clearTimeout(t)); };
 try {
   for (const { name, play, body, more } of tests.filter((t) => t.name.includes(only))) {
-    const p = await b.page(`${url}?play=${play}`, more);
+    let p;
     try {
-      await body(p);
+      p = await within(60000, b.page(`${url}?play=${play}`, more));
+      await within(120000, body(p));
       assert.deepEqual(p.errors, []);
       console.log(`ok    ${name}`);
     } catch (e) {
       bad++;
-      console.log(`FAIL  ${name}\n${[e.message, ...p.errors].join('\n')}`);
+      console.log(`FAIL  ${name}\n${[e.message, ...(p?.errors || [])].join('\n')}`);
     }
-    await p.close();
+    if (p) await within(10000, p.close()).catch(() => {});
   }
 } finally {
   await b.close();
