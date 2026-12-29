@@ -312,9 +312,6 @@ impl Dict {
             // The reason goes to the log only; the toast stays short (spec 4.1).
             self.host.crumb("dictate-held", &[("why", json!(r))]);
         }
-        if how == Delivered::Sent {
-            self.note_far(tab, &h.text);
-        }
         let now = self.host.now_ms();
         let steps = self.holds.answered(tab, round, how, now);
         match &decision {

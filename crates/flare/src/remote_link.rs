@@ -2454,11 +2454,19 @@ impl Worker {
             }));
         }
         if press && let Some((cols, rows)) = self.size {
-            link.call(
+            match link.call(
                 Method::RemoteResize,
                 json!({"tab": tab, "cols": cols, "rows": rows}),
                 self.t.call,
-            )?;
+            ) {
+                // An extra the host may refuse: a click never costs the link.
+                Err(LinkError::Refused(e)) if e.code != code::NO_TAB => {
+                    log::info!("remote.resize after a dropped press refused: {}", e.message);
+                }
+                r => {
+                    r?;
+                }
+            }
         }
         Ok(())
     }

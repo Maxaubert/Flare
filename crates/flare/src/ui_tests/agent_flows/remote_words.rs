@@ -49,10 +49,7 @@ struct Far {
 impl Far {
     fn new() -> Far {
         let f = Fx::new();
-        let id = f
-            .ctl
-            .borrow_mut()
-            .open_remote("mac", "/work/p", None, true);
+        let id = f.ctl.borrow_mut().open_remote("mac", "/work/p", None, true);
         f.pump_until("the remote tab", |f| f.remote.made().len() == 1);
         f.pump_until("its handle", |f| f.ctl.borrow().handle_of(&id).is_some());
         let live = f

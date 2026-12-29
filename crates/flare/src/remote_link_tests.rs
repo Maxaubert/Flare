@@ -103,6 +103,8 @@ struct HostState {
     input_refusals: Vec<&'static str>,
     /// The host's grid when another viewer sized it: a mouse event below it is dropped, as the real host drops it.
     grid: Option<(u64, u64)>,
+    /// The next `remote.resize` is refused.
+    refuse_size: bool,
 }
 
 #[derive(Clone, Default)]
@@ -293,6 +295,9 @@ impl FakeHost {
                 Ok(json!({"typed": n}))
             }
             Method::RemoteResize => {
+                if std::mem::take(&mut st.refuse_size) {
+                    return Err(CtlError::new(code::UNAVAILABLE, "not now"));
+                }
                 let (c, r) = (p["cols"].as_u64().unwrap(), p["rows"].as_u64().unwrap());
                 st.tabs.get_mut(&tab).ok_or_else(no_tab)?.sizes.push((c, r));
                 if st.grid.is_some() {
@@ -883,6 +888,24 @@ fn a_paste_kept_too_long_is_told_while_the_link_is_still_down() {
     });
     assert_eq!(*told.borrow(), ["blue"]);
     assert!(r.host.typed("h1").is_empty());
+}
+
+/// A host that refuses the size a dropped press sends keeps its link: a click never costs a reconnect.
+#[test]
+fn a_refused_size_after_a_dropped_press_keeps_the_link() {
+    let mut r = rig();
+    r.live_on();
+    {
+        let mut st = lk(&r.host);
+        st.grid = Some((80, 10));
+        st.refuse_size = true;
+    }
+    r.writer.write_all(b"\x1b[<0;5;20M").unwrap();
+    wait_for("the size again", || !lk(&r.host).refuse_size);
+    r.writer.write_all(framed("blue").as_bytes()).unwrap();
+    let blue = Intent::Paste("blue".into());
+    wait_for("the paste", || r.host.typed("h1").contains(&blue));
+    assert_eq!(lk(&r.host).connects, 1, "the link never dropped");
 }
 
 /// Another viewer of the session gave the host's tab a smaller grid: the host drops a press below it without an error.

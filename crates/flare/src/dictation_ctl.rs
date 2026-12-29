@@ -582,6 +582,12 @@ struct Bridge {
     placing: bool,
 }
 
+/// The words of a paste as `route::paste_of` frames it; `None` for an Enter.
+fn words_of(data: &str) -> Option<&str> {
+    data.strip_prefix("\u{1b}[200~")?
+        .strip_suffix("\u{1b}[201~")
+}
+
 /// How long words written into a remote tab are remembered: longer than its link keeps typing (30 s) and tries a call.
 const FAR_WORDS_MS: f64 = 180_000.0;
 const FAR_WORDS_MAX: usize = 16;
@@ -705,8 +711,15 @@ impl ClientHost for Bridge {
         let (id, data) = (id.to_string(), data.to_string());
         // All that comes here is a checked send, whose Enter is dictation's own, or held words, which come later than
         // they were spoken. The person may be typing in the second shell: the keyboard stays.
-        self.call(move |d| d.host.write_tab(&id, &data, false))
-            .unwrap_or(false)
+        self.call(move |d| {
+            let wrote = d.host.write_tab(&id, &data, false);
+            // Noted in the same turn as the write: the word that a link gave them up comes in a later one (rule 224).
+            if wrote && let Some(words) = words_of(&data) {
+                d.note_far(&id, words);
+            }
+            wrote
+        })
+        .unwrap_or(false)
     }
 
     fn prompt_draft(&self, id: &str) -> Option<bool> {
