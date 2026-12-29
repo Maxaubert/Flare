@@ -22,9 +22,9 @@ static STILL_RUNNING: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)·\s*[0-9]+\s+(?:background\s+)?(?:shells?|tasks?|commands?)\s+still running\b")
         .expect("STILL_RUNNING")
 });
-/// A running workflow's progress row: "7/8 · 11m03s".
+/// A running workflow's progress row: "7/8 · 11m03s", and "101/105 · 23h08m" after the first hour (rule 2044).
 static FOOTER_WORKFLOW: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\b[0-9]+/[0-9]+\s+·\s+(?:[0-9]+h)?(?:[0-9]+m)?[0-9]+s\b").expect("FOOTER_WORKFLOW")
+    Regex::new(r"\b[0-9]+/[0-9]+\s+·\s+(?:[0-9]+[dhm]\s?)*[0-9]+[dhms]\b").expect("FOOTER_WORKFLOW")
 });
 
 /// The same row in parts: a workflow's name, its bar, and how far it is.
@@ -110,6 +110,37 @@ mod tests {
             .iter()
             .map(|v| v.as_str().expect("row is a string").to_string())
             .collect()
+    }
+
+    /// Rule 2044: Claude leaves the seconds out after the first hour.
+    #[test]
+    fn a_workflow_is_seen_however_long_it_runs() {
+        let rule = "\u{2500}".repeat(40);
+        let with = |time: &str| {
+            looks_like_background_work(&[
+                "  \u{273b} Waiting for 1 dynamic workflow to finish".to_string(),
+                rule.clone(),
+                "\u{276f}".to_string(),
+                rule.clone(),
+                "  \u{23f5}\u{23f5} auto mode on \u{b7} 3 background tasks".to_string(),
+                format!("  \u{25cb} improve-mockups \u{25b0}\u{25b1}  101/105 \u{b7} {time}"),
+            ])
+        };
+        for time in [
+            "9s",
+            "11m03s",
+            "11m 03s",
+            "1h02m",
+            "2h",
+            "1d 3h",
+            "1h02m03s",
+            "23h08m \u{b7} \u{2193} 19.6m tokens \u{b7} \u{26a0} Large workflow",
+        ] {
+            assert!(with(time), "{time}");
+        }
+        for no in ["", "main", "19.6m tokens", "5 days"] {
+            assert!(!with(no), "{no}");
+        }
     }
 
     #[test]
