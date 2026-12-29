@@ -40,7 +40,8 @@ job; here `flare_proc` holds it. Its app puts the secrets in Codex's settings it
   message said after the stop is the next turn's and stays.
 - A tool may take one after all: `Took` comes late, and the mark goes. A copy for another tool leaves unsent messages out.
 - **A stop has 10 s.** A tool that has not ended its turn by then is ended, and `Closed` says why. The next message
-  resumes the session. That is also so while the tool still starts. A second stop gives no more time.
+  resumes the session. That is also so while the tool still starts: with no session saved yet the resume fails with
+  `Lost::Unknown`, and the app starts a new one. A second stop gives no more time.
 - With nothing to stop, `stop` does nothing: a failure of the next turn never reads as a stop.
 
 ## A start

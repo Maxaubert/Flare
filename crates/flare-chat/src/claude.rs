@@ -669,6 +669,10 @@ impl Claude {
         if m["usage"].is_object() {
             out.extend(self.usage(Some(tokens(&m["usage"]))));
         }
+        // A command that it works on comes back only when it is done: stopped before that, it was taken all the same.
+        if stopped && self.began.as_ref().is_some_and(|b| self.given.contains(b)) {
+            out.extend(self.took_early());
+        }
         self.turn = false;
         let mut drops = std::mem::take(&mut self.drops);
         drops.retain(|d| self.given.contains(d));

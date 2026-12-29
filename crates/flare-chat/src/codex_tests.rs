@@ -339,6 +339,24 @@ fn a_model_that_codex_refuses_is_not_sent_again() {
 }
 
 #[test]
+fn a_chat_with_the_default_model_goes_back_to_it_by_name() {
+    let mut c = codex(None);
+    (c.model, c.good) = (None, None);
+    c.open();
+    ok(
+        &mut c,
+        &json!({"thread": {"id": T}, "model": "the-default"}),
+    );
+    c.lines();
+    c.model("nope");
+    c.say("a", "Hi");
+    assert_eq!(one(&mut c).1["model"], "nope");
+    no(&mut c, "The 'nope' model is not supported.");
+    c.say("b", "Hi");
+    assert_eq!(one(&mut c).1["model"], "the-default");
+}
+
+#[test]
 fn a_look_at_the_page_is_no_step() {
     let mut c = in_turn();
     let call = |tool: &str| json!({"item": {"type": "mcpToolCall", "id": "i", "server": "flare-browser", "tool": tool, "arguments": {}}});

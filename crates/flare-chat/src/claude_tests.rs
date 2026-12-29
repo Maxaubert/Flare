@@ -310,6 +310,22 @@ fn a_commands_answer_stands_under_it_though_another_message_waits() {
 }
 
 #[test]
+fn a_command_that_was_stopped_at_its_work_was_taken() {
+    let mut c = Claude::default();
+    c.say("a", "/compact");
+    c.say("b", "Hi");
+    feed(&mut c, &[began("a")]);
+    c.stop();
+    let broke = json!({"type": "result", "subtype": "error_during_execution", "is_error": true});
+    let got = feed(&mut c, &[broke]);
+    let (took, not) = (Event::Took("a".into()), Event::NotTaken("b".into()));
+    assert_eq!(got, [took, not, Event::TurnEnd(End::Stopped)]);
+    // What it says next is not said to be an answer to that one again.
+    let own = json!({"type": "assistant", "message": {"id": "x", "model": "<synthetic>", "content": [{"type": "text", "text": "Hi"}]}});
+    assert_eq!(feed(&mut c, &[own]), [Event::Text("Hi".into())]);
+}
+
+#[test]
 fn a_command_that_only_prints_has_an_answer() {
     let mut c = Claude::default();
     let mut out = sent_back(

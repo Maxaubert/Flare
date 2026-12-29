@@ -267,6 +267,10 @@ impl Codex {
             (Asked::Open, None) => {
                 let session = text(&r["thread"]["id"]);
                 self.thread = Some(session.clone());
+                // Codex keeps the model of a turn for those that come: to go back from a refused one, it needs a name.
+                if self.good.is_none() {
+                    self.good = r["model"].as_str().map(String::from);
+                }
                 let mut out = vec![Event::Ready {
                     session,
                     model: text(&r["model"]),
