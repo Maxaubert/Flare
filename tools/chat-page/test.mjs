@@ -290,6 +290,50 @@ test('without words for a no the field stays a message', 'asks', async (p) => {
   assert.deepEqual([(await sent(p, 'say')).length, (await sent(p, 'reply')).length], [1, 0]);
 });
 
+// The card goes with the click, and the focus with it: the next Enter must reach the field.
+for (const [name, play, sel] of [
+  ['Decline', 'asks', '.ask [data-do=deny]'], ['Approve', 'asks', '.ask [data-do=allow]'], ['the menu of a permission', 'asks', '[data-do=more]'],
+  ['Decline of a plan', 'plan', '.plan [data-do=deny]'], ['Implement', 'plan', '.plan [data-do=allow]'], ['the menu of a plan', 'plan', '[data-do=modes]'],
+]) test(`the field has the keyboard after ${name}`, play, async (p) => {
+  await sleep(HOLD);
+  await clear(p);
+  await press(p, sel);
+  if (/more|modes/.test(sel)) await p.key('Enter');
+  assert.equal((await sent(p, 'reply')).length, 1);
+  await head(p, { asks: [], state: 'failed', error: 'Claude was not started' });
+  // The message that was not sent comes back, and Enter sends it again.
+  await p.run(() => app.tell({ t: 'unsent', all: [{ id: 'm9', text: 'Hello again', files: [] }] }));
+  await p.key('Enter');
+  assert.deepEqual((await sent(p, 'say')).map((m) => m.text), ['Hello again']);
+});
+
+test('the field has the keyboard when a card with the focus goes by itself', 'asks', async (p) => {
+  await sleep(HOLD);
+  await p.run(() => document.querySelector('.ask .main').focus());
+  await head(p, { asks: [], state: 'idle' });
+  assert.equal(await p.run('document.activeElement.id'), 'field');
+});
+
+test('the field has the keyboard after the last answer', 'questions', async (p) => {
+  const [q] = await p.run('app.chat.asks');
+  await head(p, { asks: [{ ...q, id: 'one', questions: [q.questions[0]] }] });
+  await sleep(HOLD);
+  await press(p, '.pick', 0);
+  await p.run(() => document.querySelector('.pill').focus());
+  await p.key('Enter');
+  await head(p, { asks: [], state: 'idle' });
+  assert.equal(await p.run('document.activeElement.id'), 'field');
+});
+
+test('a pick in a menu leaves the keyboard in the field', 'done', async (p) => {
+  for (const sel of ['.model', '.mode']) {
+    await press(p, sel);
+    await p.key('ArrowDown');
+    await p.key('Enter');
+    assert.equal(await p.run('document.activeElement.id'), 'field', sel);
+  }
+});
+
 test('questions are answered one by one', 'questions', async (p) => {
   await clear(p);
   await p.key('2', 'Digit2', 1);

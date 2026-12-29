@@ -389,12 +389,13 @@
       });
       post('answers', { id: a.id, answers: all });
       hold(HOLD);
-      return drawAnswers();
+      drawAnswers();
+      return field.focus();
     }
     q.at = Math.min(last, Math.max(0, q.at + by));
     if (S.target && S.target.id === a.id) setField(q.text[q.at]);
     hold(by > 0 ? 250 : 0);
-    drawDock();
+    drawAnswers();
   }
   function drawQuiz(a) {
     const q = quiz(a), one = a.questions[q.at], n = a.questions.length, open = !S.ui.shut.has('q' + a.id);
@@ -405,7 +406,9 @@
         h('button.pick', answer({ 'data-do': 'pick', 'data-n': i, role: one.many ? 'checkbox' : 'radio', 'aria-checked': String(q.picks[q.at].has(i)) }),
           h('span.dot'), h('div', null, label, about ? h('small', null, about) : null), i < 9 ? h('kbd', null, `${mac ? '\u2325' : 'Alt+'}${i + 1}`) : null))) : null);
   }
-  function drawAnswers() { drawTail(); drawDock(); }
+  function drawAnswers() { const at = document.activeElement; drawTail(); drawDock(); caught(at); }
+  // A button that goes takes the focus with it, and no key reaches the page's field then: the field takes it.
+  function caught(had) { if (had && had !== document.body && !had.isConnected && document.activeElement === document.body) field.focus(); }
 
   // ---- The field and what stands on it ----
 
@@ -571,8 +574,9 @@
     const r = shown()[n];
     if (!r || (menu.answers && held())) return;
     const act = menu.pick;
-    closeMenu();
+    closeMenu(false);
     act(r.id);
+    field.focus();
   }
 
   // ---- The scroll ----
@@ -919,6 +923,8 @@
     post('reply', { id, ...set });
     hold(HOLD);
     drawAnswers();
+    // The card goes now. The next thing that is typed is for the field.
+    field.focus();
   }
   const row = (r) => `| ${[...r.children].map((c) => c.textContent.replace(/\|/g, '\\|')).join(' | ')} |`;
   const DO = {
