@@ -127,6 +127,7 @@ mod remote_timing;
 mod remote_tunnel;
 mod remote_wheel;
 mod review_notes;
+mod scale_guard;
 mod scrollbar;
 mod serve_remote;
 mod session_list;

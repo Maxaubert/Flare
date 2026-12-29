@@ -12468,3 +12468,12 @@ behind the person's words. Held by `the_first_prompt_after_early_typing_is_not_a
 remote tab that resumes on its host or is brought back drop what is typed before their session exists: the agent can
 open with a question, and a key from before it was on the screen must not answer it. Held by
 `typing_never_waits_for_a_tab_that_starts_an_agent`.
+
+2200. **A window whose scale changes and whose pixels do not keeps its layout inside the window.** Slint 1.18.1 takes the
+new scale and keeps the old logical size until a new size comes, and none has to come (a maximised window, a screen that
+wakes at another scale). With the software renderer the next frame at a larger scale ends the app. So
+`scale_guard::follow` tells the main window and the dictation widget their size at the new scale before Slint hears of
+the event, also when the GPU does not draw them. In the main window it comes after the saved size is set again. It does
+nothing when `SLINT_SCALE_FACTOR` is set, since Slint does not follow the system then. Held by
+`a_window_whose_scale_alone_changes_is_drawn_at_its_size`. `slint_alone_keeps_the_old_layout` shows the fault in Slint:
+when it fails after an update of Slint, the guard may go.
