@@ -65,6 +65,8 @@ impl AppCtl {
                 typed: self.hub.typed_count(id),
             };
             self.left.tabs.insert(id.to_string(), left);
+            // A look that missed the agent is put right in this time also when no shell prints anything.
+            self.hub.ask_look(id);
             session_crumb("session-kept", id, had, session.as_deref(), "ended-itself");
             return;
         };
@@ -132,7 +134,9 @@ impl AppCtl {
                     session.as_deref(),
                     "ended-itself",
                 );
-            } else if self.model.state.tabs.iter().any(|t| t.id == id) {
+            } else if self.model.agent_kind(&id).is_none()
+                && self.model.state.tabs.iter().any(|t| t.id == id)
+            {
                 // Another tab came to be in the session, which took it from this one then.
                 let txt = crate::diag_ctl::txt;
                 crate::diag_ctl::crumb(

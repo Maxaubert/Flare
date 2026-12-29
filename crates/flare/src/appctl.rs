@@ -657,8 +657,8 @@ pub struct AppCtl {
     /// Agents that are mid-answer: tab id to the clock time they started (M6 fills this).
     working: HashMap<String, u64>,
     ended: bool,
-    /// A shell ended with the session (rule 1239): the tabs stay as they stood and no smaller list is saved again.
-    /// Unlike `ended` it leaves the quit's own end of life armed.
+    /// A shell ended with the session (rule 1239): the tabs stay as they stood and no smaller list is saved again,
+    /// until no end has come for a while ([`AppCtl::left_step`]). Unlike `ended` it leaves the quit's own end of life armed.
     session_hold: bool,
     /// The agents that left by themselves and are still saved, and the end of the hold.
     left: left_glue::LeftAgents,
@@ -2738,8 +2738,8 @@ impl AppCtl {
     /// hooks off (also a tab started before they were switched on) nothing is known: None.
     /// A session id the tab already saves is never turned into `new` while its Claude stays: a session once named
     /// was used, and a hub that holds none for a moment (it lost it, or it has not heard it again) is no proof that
-    /// nothing was sent. The kept id goes with the agent (a tab whose agent left saves no session, so a Claude
-    /// started there later starts from nothing).
+    /// nothing was sent. The kept id goes with the agent (a Claude started there later starts from nothing); what
+    /// `tabs.json` still says of an agent that left by itself is the model's `agent_left`.
     fn session_to_save(&self, id: &str, agent: Option<AgentKind>) -> Option<String> {
         if agent != Some(AgentKind::Claude) {
             return None;

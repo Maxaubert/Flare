@@ -126,6 +126,27 @@ fn a_prompt_sent_just_before_is_no_end() {
     assert_eq!(on_disk(&f, "C:\\a"), Some(claude(SID)));
 }
 
+/// A tool's report that was on its way when the person ended Claude does not make the end look like none; one that comes
+/// later (a question was answered with that key) does.
+#[test]
+fn a_late_report_does_not_hide_the_persons_end() {
+    for (key, wait, kept) in [
+        ("\x03", 0, false),
+        ("/exit\r", 0, false),
+        ("\r", 3_000, true),
+    ] {
+        let f = hooks_fx();
+        let a = used_claude(&f, "C:\\a");
+        types(&f, "C:\\a", key);
+        later(&f, wait);
+        working(&f, "C:\\a");
+        killed(&f, &a, "C:\\a");
+        settle(&f);
+        let want = if kept { claude(SID) } else { (None, None) };
+        assert_eq!(on_disk(&f, "C:\\a"), Some(want), "{key:?}");
+    }
+}
+
 /// What the person ended stays ended, also when the poll says so 20 s later and the session ends right after.
 #[test]
 fn what_the_person_ended_stays_ended() {
