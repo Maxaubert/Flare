@@ -322,9 +322,12 @@ impl AppCtl {
             })
             .map(|id| (id.to_string(), self.hub.prompt_hooks(id)))
             .collect();
+        // Whether a usage reading may come soon enough to judge a refused call.
+        let mut ask = false;
         let fresh: Vec<Turn> = limited.difference(&self.limit_tabs).cloned().collect();
         if !fresh.is_empty() {
             self.quick.api.poke();
+            ask = (self.quick.api.next_in()).is_some_and(|s| s < crate::auto_switch::JUDGE_S);
             let why = match (several, on) {
                 (false, _) => "one-account",
                 (true, false) => "off",
@@ -332,7 +335,6 @@ impl AppCtl {
             };
             auto_switch_crumb(why, &[("tabs", fresh.len()), ("stopped", limited.len())]);
         }
-        let ask = (self.quick.api.next_in()).is_some_and(|s| s < crate::auto_switch::JUDGE_S);
         for turn in fresh {
             // With the relay a new turn too can end on the old login, until its settle time is over.
             let ours = !relay && !self.limit_turns.contains(&turn);
@@ -365,7 +367,7 @@ impl AppCtl {
                         fable: None,
                     },
                     // One call's own numbers judge no other call that was refused.
-                    false,
+                    None,
                 );
             }
             if seen.at_limit() {

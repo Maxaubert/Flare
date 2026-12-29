@@ -430,7 +430,13 @@ fn hidden_box(f: &Fx, id: &str, text: &str) {
 }
 
 fn hidden_written(f: &Fx) -> String {
-    std::thread::sleep(Duration::from_millis(50));
+    let mgr = f.ctl.borrow().deps.host.manager();
+    let id = f.ctl.borrow().model.hidden()[0].tab.id.clone();
+    let end = std::time::Instant::now() + Duration::from_secs(5);
+    while mgr.queued_bytes(&id) > 0 {
+        assert!(std::time::Instant::now() < end, "never written");
+        std::thread::sleep(Duration::from_millis(1));
+    }
     String::from_utf8_lossy(&f.made_with("C:\\hid")[0].written()).into_owned()
 }
 

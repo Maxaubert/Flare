@@ -260,6 +260,9 @@ struct AutoState {
     /// `rate_limit` stop, or the relay's 429 when it runs).
     live_reading: Option<Reading>,
     refused: Option<Refusal>,
+    /// A refused call of a tab on Fable was dropped for a reading with room, and the tab is still stopped: that reading
+    /// can lag, and Fable's limit alone switches nothing, so the next reading that shows it spent brings the call back.
+    fable_later: bool,
     /// The accounts left on a refused call, when, and whether only their Fable limit was meant: they count as spent
     /// until a reading shows room again, so no two accounts are switched back and forth.
     left: HashMap<String, (i64, bool)>,
@@ -708,8 +711,8 @@ impl AccountsHub {
 
     /// The account in use's use, from the quick view's usage call (rule 1666). `room`: the answer proves room in the
     /// 5-hour and the weekly limit ([`crate::usage_api::shows_room`]). It judges a refused call seen before it: with
-    /// room that was a short limit of the server, and nothing is switched for it.
-    pub fn usage_seen(&mut self, r: Reading, room: bool) {
+    /// room that was a short limit of the server, and nothing is switched for it. None: these numbers judge no call.
+    pub fn usage_seen(&mut self, r: Reading, room: Option<bool>) {
         if self.readings_stale() {
             return;
         }
@@ -717,8 +720,15 @@ impl AccountsHub {
         if !r.spent() {
             self.auto.said_full = false;
         }
+        let Some(room) = room else {
+            return;
+        };
+        if self.auto.fable_later && self.auto.refused.is_none() && r.fable_spent() {
+            self.limit_seen(true, true, false);
+        }
         if let Some(x) = &mut self.auto.refused {
             if room && !r.spent_for(x.fable) {
+                self.auto.fable_later = x.fable;
                 self.auto.refused = None;
                 self.auto.note("short-limit");
             } else {
@@ -756,12 +766,14 @@ impl AccountsHub {
         x.fable |= fable;
         x.other |= !fable;
         x.judged |= !ask;
+        self.auto.fable_later = false;
         true
     }
 
     /// No tab is stopped on the refused calls any more (used again, or closed): they switch nothing.
     pub fn limit_gone(&mut self) {
         self.auto.refused = None;
+        self.auto.fable_later = false;
     }
 
     /// Account `id` has room for a tab on Fable, as far as is known.
@@ -808,6 +820,7 @@ impl AccountsHub {
     /// A reading after the reset showed room again: the refused call of before the reset switches nothing any more.
     pub fn limit_over(&mut self) {
         self.auto.refused = None;
+        self.auto.fable_later = false;
         self.auto.live_reading = self.auto.live_reading.filter(|r| !r.spent());
     }
 
@@ -1111,6 +1124,7 @@ impl AccountsHub {
     pub fn auto_step(&mut self, on: bool) -> Effect {
         if !on || !self.live_mode() || !self.loaded {
             self.auto.refused = None;
+            self.auto.fable_later = false;
             self.auto.said = None;
             return Effect::Nothing;
         }
@@ -2196,6 +2210,7 @@ impl AccountsHub {
                         }
                         if moved {
                             self.auto.live_reading = None;
+                            self.auto.fable_later = false;
                             if let Some(x) = self.auto.refused.take()
                                 && auto
                             {
@@ -3655,7 +3670,7 @@ mod tests {
                 weekly: Some(100),
                 ..Reading::default()
             },
-            false,
+            Some(false),
         );
         h.auto_step(true);
         settle(&mut h, &seen);
@@ -3767,7 +3782,7 @@ mod tests {
                 weekly: Some(40),
                 ..Reading::default()
             },
-            false,
+            Some(false),
         );
         assert_eq!(h.auto_step(false), Effect::Nothing);
         assert!(
@@ -3833,7 +3848,7 @@ mod tests {
         steps(&mut h, &seen);
         assert_eq!(h.store().active_id(CLAUDE), DEFAULT_ID, "it waits");
         assert!(h.auto_wake_in().is_some_and(|s| s > 0 && s <= 60));
-        h.usage_seen(half, true);
+        h.usage_seen(half, Some(true));
         assert!(!h.limit_rejected());
         assert_eq!(h.auto_wake_in(), None);
         now.fetch_add(crate::auto_switch::JUDGE_S, Ordering::SeqCst);
@@ -3873,6 +3888,47 @@ mod tests {
         crate::accounts::set_active_dir(CLAUDE, None);
     }
 
+    /// The first reading after a Fable stop can lag: the next one that shows Fable spent still switches.
+    #[test]
+    fn a_fable_stop_is_not_lost_to_a_reading_that_lags() {
+        let with = |fable: u8| Reading {
+            five_hour: Some(10),
+            weekly: Some(10),
+            fable: Some(fable),
+        };
+        for gone in [false, true] {
+            let (mut h, _io, seen, _) = timed_hub(true);
+            h.limit_seen(true, true, true);
+            h.usage_seen(with(99), Some(true));
+            steps(&mut h, &seen);
+            assert!(!h.limit_rejected());
+            if gone {
+                // The tab was used again meanwhile.
+                h.limit_gone();
+            }
+            h.usage_seen(with(100), Some(true));
+            steps(&mut h, &seen);
+            let want = if gone { DEFAULT_ID } else { WORK };
+            assert_eq!(h.store().active_id(CLAUDE), want);
+            crate::accounts::set_active_dir(CLAUDE, None);
+        }
+    }
+
+    /// The relay's numbers of one call do not judge another call that was refused.
+    #[test]
+    fn a_relay_reading_judges_no_refused_call() {
+        let (mut h, _io, seen, _) = timed_hub(true);
+        h.limit_seen(false, true, true);
+        let r = Reading {
+            five_hour: Some(50),
+            ..Reading::default()
+        };
+        h.usage_seen(r, None);
+        steps(&mut h, &seen);
+        assert!(h.limit_rejected());
+        assert_eq!(h.store().active_id(CLAUDE), DEFAULT_ID, "still not judged");
+    }
+
     /// A tab stopped on Fable's own limit switches to an account with room there, and nowhere when there is none.
     #[test]
     fn a_fable_stop_looks_for_room_for_fable() {
@@ -3890,11 +3946,11 @@ mod tests {
                     .unwrap()
                     .push((id.to_string(), with(fable)));
             }
-            h.usage_seen(with(100), true);
+            h.usage_seen(with(100), Some(true));
             steps(&mut h, &seen);
             assert_eq!(h.store().active_id(CLAUDE), DEFAULT_ID, "no tab stopped");
             h.limit_seen(true, true, true);
-            h.usage_seen(with(100), true);
+            h.usage_seen(with(100), Some(true));
             steps(&mut h, &seen);
             assert_eq!(h.store().active_id(CLAUDE), want);
             assert_eq!(h.fable_room(WORK), work < 100);
@@ -4525,7 +4581,7 @@ mod tests {
                 weekly: Some(100),
                 ..Reading::default()
             },
-            false,
+            Some(false),
         );
         now.fetch_add(
             crate::auto_switch::COOL_DOWN_S,

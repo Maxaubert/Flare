@@ -1083,7 +1083,7 @@ impl AppCtl {
                 if let Some(h) = &self.accounts {
                     let used = AccountUse::Claude(r.report.clone());
                     let mut h = h.borrow_mut();
-                    h.usage_seen(used.reading(), r.room);
+                    h.usage_seen(used.reading(), Some(r.room));
                     h.limits_seen("claude", used, a.at_unix);
                 }
                 self.auto_msg_reading(&r.report, r.room, a.at_unix);
