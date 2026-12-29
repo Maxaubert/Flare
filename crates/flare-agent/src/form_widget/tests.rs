@@ -72,6 +72,7 @@ fn apply(s: &FormScreen, input: &FormInput, text_row: u8) -> FormScreen {
         FormInput::Key(FormKey::Right | FormKey::Enter) => {
             s.page = FormPage::Question("The next question?".into());
         }
+        FormInput::Key(FormKey::BackTab) => panic!("no form answer presses Shift+Tab"),
     }
     s
 }
