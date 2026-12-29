@@ -1446,10 +1446,14 @@ impl Worker {
                 Step::Ended | Step::Gone => break,
                 Step::Down => {
                     // A link that was up starts the back-off again from its shortest wait.
-                    if live.link() == LinkState::Live {
+                    let was_live = live.link() == LinkState::Live;
+                    if was_live {
                         backoff = self.t.backoff_min;
                     }
                     live.set_link(LinkState::Down);
+                    if was_live {
+                        self.wake_window();
+                    }
                     if !self.wait(backoff) {
                         // sync-ok: the tab's link worker waits out its back-off
                         break;
@@ -1461,6 +1465,15 @@ impl Worker {
         for e in live.end_errands() {
             e.fail(ErrandFail::Failed("this tab's session has ended".into()));
         }
+        self.wake_window();
+    }
+
+    /// The window looks at the link again: it went live, broke or ended (the "Reconnecting" chip follows it). Not told
+    /// at each try of a link that is down: nothing on the screen changes then.
+    fn wake_window(&self) {
+        if let Some(w) = &self.wake {
+            w();
+        }
     }
 
     /// Pastes this tab will not send go to the window, which copies the dictated ones (rule 224).
@@ -1469,9 +1482,7 @@ impl Worker {
             return;
         }
         self.spec.live.add_unsent(pastes);
-        if let Some(w) = &self.wake {
-            w();
-        }
+        self.wake_window();
     }
 
     fn tell_gone(&mut self) {
@@ -1758,6 +1769,7 @@ impl Worker {
             self.restart_line_at = Some(Instant::now() + RESTART_LINE_QUIET);
         }
         live.set_link(LinkState::Live);
+        self.wake_window();
         // The host's status is asked at once on every attach, and its first answer is always news (rule 294).
         self.status.attached();
         if let Err(e) = self.send_kept(link, tab) {

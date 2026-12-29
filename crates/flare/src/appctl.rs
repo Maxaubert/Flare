@@ -748,6 +748,8 @@ pub struct AppCtl {
     /// Asks the shell again after it refused the number or its removal, and how many times in a row it did.
     badge_retry: slint::Timer,
     badge_refused: u32,
+    /// The "Reconnecting" chip over the tab in front, and the remote tabs whose link is gone.
+    reconnecting: remote_glue::Reconnecting,
     /// Tabs restored with an agent to resume: the kind and when they were spawned. They wear the
     /// agent's icon from the first frame and are saved as that agent until the hub takes over.
     restoring: HashMap<String, (AgentKind, u64)>,
@@ -1456,6 +1458,7 @@ impl AppCtl {
             badge_seen: None,
             badge_retry: slint::Timer::default(),
             badge_refused: 0,
+            reconnecting: remote_glue::Reconnecting::default(),
             restoring: HashMap::new(),
             closed: Vec::new(),
             agent_panel_seen: HashSet::new(),
@@ -2583,6 +2586,8 @@ impl AppCtl {
         self.push_term();
         self.update_skeleton(now);
         self.past_rows_step();
+        // After the skeleton, which wins over it, and before the clock, which turns its ring.
+        self.sync_reconnecting();
         // The panel launcher and "Open in" follow the panel of the tab in front (2026-11-24), after the skeleton (the
         // launcher hides under it).
         self.sync_launcher(&app);
@@ -3158,7 +3163,9 @@ impl AppCtl {
             .collect();
         let loading = self.view.rows.iter().any(|r| r.loading) || self.skeleton.get();
         let sw = switches_of(&self.prefs);
-        needs_clock(&states, sw.indicator, sw.rainbow, loading) || self.past_rows_move()
+        needs_clock(&states, sw.indicator, sw.rainbow, loading)
+            || self.past_rows_move()
+            || self.reconnecting.shown
     }
 
     /// Rule 1528: the watchdog runs while a mark would move (one beat every `WATCHDOG_MS`), and not at all
@@ -6111,6 +6118,7 @@ impl AppCtl {
             self.hub.next_due(),
             self.skeleton_due(),
             self.surf7_next_due(),
+            self.reconnecting.due,
             reveal,
             self.host_convo_due(),
             self.claude_next_due(),
@@ -6201,6 +6209,9 @@ impl AppCtl {
         }
         if matches!(self.skel, Skel::Leaving(t) if now >= t) {
             changed = true;
+        }
+        if self.reconnecting.due.is_some_and(|t| now >= t) {
+            changed |= self.sync_reconnecting();
         }
         if changed {
             self.refresh();
@@ -7314,6 +7325,7 @@ impl AppCtl {
         // A remote machine stopped answering (rule 1613): its tabs' old marks go before the line they show is heard.
         self.sync_remote_silence();
         changed |= self.offline_changed();
+        changed |= self.sync_reconnecting();
         self.hub.on_host_events(&events);
         // A remote tab's link brought the host's status of it (remote sessions PR 4, rule 294), or its conversation
         // (PR 7's fitted view).
