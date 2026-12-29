@@ -325,9 +325,21 @@ impl AppCtl {
                 self.sync_keep_awake();
                 Ok(json!({"tab": tab, "cols": cols, "rows": rows, "seq": seq}))
             }
-            CtlOp::RemoteInput { tab, intents } => {
+            CtlOp::RemoteInput {
+                tab,
+                intents,
+                question,
+            } => {
                 if !self.model.is_hidden(&tab) {
                     return Err(closed());
+                }
+                if let Some((id, kind)) = question
+                    && !self.still_asks(&tab, &id, &kind)
+                {
+                    return Err(CtlError::new(
+                        code::NOT_FOUND,
+                        "the tab there no longer shows that question, so nothing was typed",
+                    ));
                 }
                 let handle = self.handle_of(&tab).ok_or_else(not_running)?;
                 let typed = handle.remote_input(&intents);

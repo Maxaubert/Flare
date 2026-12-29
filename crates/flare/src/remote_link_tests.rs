@@ -91,6 +91,9 @@ struct HostState {
     full_pieces: u32,
     /// Rule 1581: the word `remote.compact` answers, or None for an older host that does not know it.
     compact_says: Option<&'static str>,
+    /// Rule 2096: the question the last `remote.input` named, and a host whose tab no longer asks it.
+    question: Option<Value>,
+    question_gone: bool,
     /// Rule 1613: the host's Flare is paused: its serve process answers every call `unavailable`.
     paused: bool,
     /// Rule 1616: the system the host's hello names (None: an older host), and the agent its status names in every
@@ -245,6 +248,10 @@ impl FakeHost {
             }
             Method::RemoteInput => {
                 st.input_at.push(Instant::now());
+                st.question = p.get("question").cloned();
+                if st.question.is_some() && st.question_gone {
+                    return Err(CtlError::new(code::NOT_FOUND, "no longer asked"));
+                }
                 if st.no_mouse
                     && p["intents"]
                         .as_array()
@@ -2014,6 +2021,48 @@ fn a_compact_errand_asks_the_host_and_types_nothing() {
     lk(&r.host).compact_says = Some("busy");
     r.live.send_errand(Errand::Compact { done });
     assert_eq!(answer(&slot), Ok("busy".to_string()), "the link stayed up");
+}
+
+/// Rule 2096: a key of a plugin's answer goes as one call that names its question; the host's refusal is told and the link
+/// stays up; one that is late, or that the link never gets to, is dropped and never typed later.
+#[test]
+fn an_answer_key_is_sent_once_or_not_at_all() {
+    let r = rig();
+    r.live_on();
+    let send = |after: Duration, late: bool| {
+        let (slot, done) = caught();
+        let now = Instant::now();
+        r.live.send_errand(Errand::Answer {
+            id: "q1".into(),
+            kind: "choice".into(),
+            key: RemoteIntent::Text("2".into()),
+            until: if late {
+                now.checked_sub(after).unwrap()
+            } else {
+                now + after
+            },
+            done,
+        });
+        answer(&slot)
+    };
+    assert_eq!(send(Duration::from_secs(5), false), Ok(()));
+    assert_eq!(r.host.calls("remote.input"), 1);
+    assert_eq!(
+        lk(&r.host).question.take(),
+        Some(json!({"id": "q1", "kind": "choice"}))
+    );
+    assert!(matches!(
+        send(Duration::from_millis(1), true),
+        Err(ErrandFail::Failed(_))
+    ));
+    assert_eq!(r.host.calls("remote.input"), 1, "a late key is dropped");
+    lk(&r.host).question_gone = true;
+    assert!(matches!(
+        send(Duration::from_secs(5), false),
+        Err(ErrandFail::Failed(_))
+    ));
+    assert_eq!(r.host.calls("remote.input"), 2);
+    assert_eq!(r.host.calls("remote.attach"), 1, "the link stayed up");
 }
 
 /// Rule 304: files go to the host in chunks under the name it keeps, then their host paths, as the host quoted them,

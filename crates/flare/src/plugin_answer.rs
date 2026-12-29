@@ -46,6 +46,8 @@ pub const FORM_RUN_MS: u64 = 12_000;
 pub const REMOTE_QUIET_MS: u64 = 2000;
 pub const REMOTE_FORM_WAITS: u32 = 30;
 pub const REMOTE_FORM_RUN_MS: u64 = 17_000;
+/// How long a key may wait for its link before it is dropped.
+pub const REMOTE_KEY_MS: u64 = 2000;
 
 /// A form answer being typed into a tab (several ticks, a typed answer, the review): its plan, made from one reading of
 /// the screen and logged before its first key, and how far it got. While one runs, the tab takes no other answer,
@@ -66,6 +68,21 @@ pub struct FormRun {
     /// When this run's last key was written: typing after it is someone else's, and stops the run.
     pub last_key: std::time::Instant,
     pub deadline: std::time::Instant,
+    /// A tab on a linked machine (rule 2096): what its keys need and what became of the last one.
+    pub far: Option<FarKeys>,
+}
+
+/// What became of a key sent to a linked machine: None until its host answered.
+pub type KeyFate = std::sync::Arc<std::sync::Mutex<Option<Result<(), String>>>>;
+
+/// The keys of an answer in a tab on a linked machine (rule 2096).
+pub struct FarKeys {
+    /// The question's id and kind as its host reported them: the host types a key only while it still shows.
+    pub id: String,
+    pub kind: String,
+    pub fate: KeyFate,
+    /// An answer of one digit: the reply once the host typed it. Its plan has no steps.
+    pub digit: Option<serde_json::Value>,
 }
 
 /// Whether `s` is Claude Code's stand-in for a long paste in its prompt box: `[Pasted text #<n> ...]`, alone.

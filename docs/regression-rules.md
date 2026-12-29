@@ -12556,10 +12556,13 @@ each hidden session to `remote.status` as `asks`, what its own `tabs.list` gives
 the hooks run there. The viewer reads it again from known fields only, cleaned and capped, its options whole or not at all
 (`pending_question::from_host`). The digest, the plan and every key's result are read off this window's own copy of the
 screen, so a host's word that is a poll behind gives no digest and nothing is pressed. Every check of a local answer stays,
-with a trip's time added: 2 s quiet, about 3.6 s for a key's result, 17 s in all (under the bridge's 20 s a call). No key is
-written unless the link is live and not silent, checked before each one: a link that is down keeps what is typed and
-would press it later. `unavailable`, with no digest listed: a permission prompt there, and a host whose older Flare sends
+with a trip's time added: 2 s quiet, about 3.6 s for a key's result, 17 s in all (under the bridge's 20 s a call). The link
+must be live and not silent before each key, and a key never waits for a link that comes back: it goes as
+`Errand::Answer`, one `remote.input` with the question's id and kind, dropped after 2 s. The host types it only while its
+own pending question and its screen still show that question, so a late digit never lands on a permission prompt. The
+answer is told only once the host typed it. `unavailable`, with no digest listed: a permission prompt there, and a host whose older Flare sends
 no `asks`. Held by `a_form_on_a_linked_machine_is_answered_page_by_page`,
 `an_answer_to_a_linked_machine_is_refused_when_it_cannot_be_checked` (`mods_tests/plugin_answer.rs`),
 `a_hosts_question_is_read_again_from_known_fields_only` (`pending_question.rs`) and
-`remote_status_says_the_windows_own_marks_as_words` (`remote_flows.rs`). Source: Max, 2026-12-29.
+`remote_status_says_the_windows_own_marks_as_words` (`remote_flows.rs`), `an_answer_key_is_sent_once_or_not_at_all`
+(`remote_link_tests.rs`) and the e2e scenario `remoteAnswer`. Source: Max, 2026-12-29.

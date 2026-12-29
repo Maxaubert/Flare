@@ -1303,7 +1303,8 @@ shell tab of the host. Shared limits are in `crates/flare-ctl/src/remote.rs`.
   and the viewer asks again on the same link, rule 1210).
 - `remote.detach {tab}` -> `{tab, detached: true}`. Stops following; never ends the session (rule 280). When the
   last follower of a tab detaches, or its link drops (the connection closes), the tab's size goes back to the window.
-- `remote.input {tab, intents}` -> `{tab, typed}`. Typing as typed intents, never bytes (rule 279): a list of 1 to 1024
+- `remote.input {tab, intents, question?}` -> `{tab, typed}`. With `question` (`{id, kind}`, a plugin's answer, rule 2096)
+  nothing is typed unless the tab still shows that question (`not_found`). Typing as typed intents, never bytes (rule 279): a list of 1 to 1024
   objects, each one of `{"key": {key, code, text?, ctrl?, shift?, alt?, meta?}}` (encoded on the host by the encoder a
   local key goes through), `{"text": "..."}` (committed text, no control character) and `{"paste": "..."}`
   (sanitised on the host as a local paste, rule 1, bracketed when the program asked). At most 64 KB of text a call,

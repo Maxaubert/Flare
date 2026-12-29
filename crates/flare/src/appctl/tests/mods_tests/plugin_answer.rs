@@ -1469,6 +1469,7 @@ fn a_form_answer_is_refused_or_stopped_on_any_mismatch() {
                 waits: 0,
                 last_key: std::time::Instant::now(),
                 deadline: std::time::Instant::now() + Duration::from_secs(30),
+                far: None,
             },
         );
     }
@@ -1585,6 +1586,7 @@ fn insert_run(
             waits: 0,
             last_key: now - ago,
             deadline: now + left,
+            far: None,
         },
     );
 }
@@ -1914,6 +1916,9 @@ struct FarForm {
     sim: std::cell::RefCell<FormSim>,
     live: flare_term::remote_pty::RemoteLive,
     n: std::cell::Cell<u64>,
+    /// The keys the link was given, as their bytes, and whether the host refuses them.
+    sent: std::cell::RefCell<Vec<u8>>,
+    refuses: std::cell::Cell<bool>,
 }
 
 impl FarForm {
@@ -1952,8 +1957,9 @@ impl FarForm {
             }),
             live,
             n: std::cell::Cell::new(1000),
+            sent: std::cell::RefCell::default(),
+            refuses: std::cell::Cell::new(false),
         };
-        far.sim.borrow_mut().seen = written(&far.f, "/srv/p").len();
         far.show(&far.sim.borrow().rows());
         far
     }
@@ -2022,8 +2028,9 @@ impl FarForm {
             &json!({"t": "call", "id": n, "method": "tabs.answer", "params": p}).to_string(),
         );
         let mut got = None;
-        self.f.pump_until("the answer's reply", |f| {
-            let all = written(f, "/srv/p");
+        self.f.pump_until("the answer's reply", |_| {
+            self.host_types(q);
+            let all = self.keys();
             if self.sim.borrow_mut().take(&all) {
                 let rows = self.sim.borrow().rows();
                 self.show(&rows);
@@ -2037,8 +2044,47 @@ impl FarForm {
         got.unwrap()
     }
 
+    /// The link and its host take the keys asked so far, each one naming the question `q`.
+    fn host_types(&self, q: &Value) {
+        use flare_term::handle::RemoteIntent;
+        use flare_term::remote_pty::{Errand, ErrandFail};
+        for e in self.live.take_errands() {
+            let Errand::Answer {
+                id,
+                kind,
+                key,
+                done,
+                ..
+            } = e
+            else {
+                panic!("only answer keys go to the link");
+            };
+            assert_eq!(
+                (json!(id), json!(kind)),
+                (q["id"].clone(), q["kind"].clone())
+            );
+            if self.refuses.get() {
+                done(Err(ErrandFail::Failed(
+                    "no longer shows that question".into(),
+                )));
+                continue;
+            }
+            let bytes: Vec<u8> = match key {
+                RemoteIntent::Text(t) => t.into_bytes(),
+                RemoteIntent::Key(k) => flare_term::key_encode::encode_key(&k, false).unwrap(),
+                _ => panic!("a paste or a mouse event is no answer key"),
+            };
+            self.sent.borrow_mut().extend(bytes);
+            done(Ok(()));
+        }
+    }
+
     fn keys(&self) -> Vec<u8> {
-        written(&self.f, "/srv/p")
+        assert!(
+            written(&self.f, "/srv/p").is_empty(),
+            "nothing by the typing path, which keeps keys"
+        );
+        self.sent.borrow().clone()
     }
 }
 
@@ -2054,12 +2100,8 @@ fn a_form_on_a_linked_machine_is_answered_page_by_page() {
     assert_eq!(q["options"], json!([{"label": "Red"}, {"label": "Blue"}]));
     let v = far.answer(&q, json!({"label": "Blue"}), |_| ());
     assert_eq!(v["result"]["key"], 2, "{v}");
-    far.f
-        .pump_until("the digit", |_| far.keys().ends_with(b"2"));
     let all = far.keys();
-    far.sim.borrow_mut().take(&all);
-    let rows = far.sim.borrow().rows();
-    far.show(&rows);
+    assert_eq!(all, b"2");
     // The host's word is a poll behind the screen: the old question has no digest, and answering it presses nothing.
     let behind = far.listed();
     assert!(behind["digest"].is_null(), "{behind}");
@@ -2158,6 +2200,25 @@ fn an_answer_to_a_linked_machine_is_refused_when_it_cannot_be_checked() {
     assert_eq!(code_of_reply(&v), "not_found", "{v}");
     let pressed = far.keys();
     assert_eq!(pressed.len(), start.len() + 1);
+    // The host's tab moved on while the key was on its way: it types nothing, and that is the answer.
+    far.sim.borrow_mut().page = 2;
+    far.sim.borrow_mut().cursor = 1;
+    let rows = far.sim.borrow().rows();
+    far.show(&rows);
+    far.host_asks(3, Screen::Choice(Q_NAME));
+    let q = far.listed();
+    far.refuses.set(true);
+    let v = far.answer(&q, json!({"label": "Form test"}), |_| ());
+    assert_eq!(code_of_reply(&v), "not_found", "{v}");
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("stopped after 0 of 1 keys: no longer shows"),
+        "{v}"
+    );
+    far.refuses.set(false);
+    assert_eq!(far.keys(), pressed);
     // The machine falls silent after the first key of a form answer.
     {
         let mut s = far.sim.borrow_mut();

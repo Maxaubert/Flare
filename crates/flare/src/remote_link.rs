@@ -2064,6 +2064,48 @@ impl Worker {
                     Err(err)
                 }
             },
+            // Rule 2096: one call, never sent again, and nothing at all once it is late.
+            Errand::Answer {
+                id,
+                kind,
+                key,
+                until,
+                done,
+            } => {
+                if Instant::now() > until {
+                    done(Err(ErrandFail::Failed("the link was too slow".into())));
+                    return Ok(());
+                }
+                let intents: Vec<Intent> = input_batches(&[key]).into_iter().flatten().collect();
+                match link.call(
+                    Method::RemoteInput,
+                    json!({"tab": tab, "intents": intents_json(&intents), "question": {"id": id, "kind": kind}}),
+                    self.t.call,
+                ) {
+                    Ok(v) if v["typed"].as_u64() == Some(intents.len() as u64) => {
+                        done(Ok(()));
+                        Ok(())
+                    }
+                    Ok(_) => {
+                        done(Err(ErrandFail::Failed("the other machine did not type it".into())));
+                        Ok(())
+                    }
+                    Err(LinkError::Refused(r)) => {
+                        done(Err(ErrandFail::Failed(r.message.clone())));
+                        if r.code == code::NO_TAB {
+                            Err(LinkError::Refused(r))
+                        } else {
+                            Ok(())
+                        }
+                    }
+                    Err(err) => {
+                        done(Err(ErrandFail::Failed(
+                            "the link broke, so it is unknown whether the last key was typed".into(),
+                        )));
+                        Err(err)
+                    }
+                }
+            }
             // Rule 1581: the host's own runner compacts; this end only asks and hears its word.
             Errand::Compact { done } => {
                 match link.call(Method::RemoteCompact, json!({"tab": tab}), self.t.call) {

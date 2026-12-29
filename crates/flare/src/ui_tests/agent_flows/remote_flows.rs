@@ -267,6 +267,7 @@ fn every_remote_op_refuses_a_tab_that_is_not_hidden() {
             CtlOp::RemoteInput {
                 tab: tab.into(),
                 intents: vec![flare_term::handle::RemoteIntent::Text("x".into())],
+                question: None,
             },
             CtlOp::RemoteResize {
                 tab: tab.into(),
@@ -295,6 +296,7 @@ fn every_remote_op_refuses_a_tab_that_is_not_hidden() {
         CtlOp::RemoteInput {
             tab: id.clone(),
             intents: vec![flare_term::handle::RemoteIntent::Text("x".into())],
+            question: None,
         },
     )
     .expect("input");
@@ -526,6 +528,28 @@ fn remote_status_says_the_windows_own_marks_as_words() {
         asks["options"],
         serde_json::json!([{"label": "Red"}, {"label": "Blue"}])
     );
+    // An answer's key is typed only while that question shows here: never at another one, nor at a permission prompt
+    // that came up on the way.
+    let key = |id: &str, kind: &str| {
+        ask(
+            &f,
+            CtlOp::RemoteInput {
+                tab: v["tabs"][0]["tab"].as_str().unwrap().into(),
+                intents: vec![flare_term::handle::RemoteIntent::Text("1".into())],
+                question: Some((id.into(), kind.into())),
+            },
+        )
+    };
+    let qid = asks["id"].as_str().unwrap();
+    let typed = || f.shell("C:\\there").written();
+    let before = typed();
+    assert!(key("q0", "choice").is_err() && key(qid, "review").is_err());
+    f.say("C:\\there", &paint(&PERMISSION_BOX));
+    assert!(key(qid, "choice").is_err(), "a permission prompt shows now");
+    assert_eq!(typed(), before);
+    f.say("C:\\there", &paint_owned(&screens("run2-01-question-1")));
+    until(&f, "the digit", |_| key(qid, "choice").is_ok());
+    until(&f, "the digit in the shell", |_| typed().ends_with(b"1"));
     // The words go to the opener only: nothing is said to Sonara on this machine (rule 1304).
     for _ in 0..10 {
         f.step(100);
@@ -1496,6 +1520,7 @@ fn a_click_from_the_opener_picks_an_option_in_the_hidden_sessions_menu() {
             CtlOp::RemoteInput {
                 tab: id.clone(),
                 intents: vec![click(RemoteMouseAct::Press), click(RemoteMouseAct::Release)],
+                question: None,
             },
         )
         .expect("the input")
