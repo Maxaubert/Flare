@@ -110,6 +110,8 @@ A kind that the page does not know is drawn as nothing.
 - `{id, kind: "permission", tool, title, detail: [[name, value]], for_chat: [line], words}`. `for_chat` empty: no
   "Always allow this session". `words`: a no can carry words. The command is shown whole.
 - `{id, kind: "questions", questions: [{header, text, options: [[label, about]], many, free, secret}]}`
+- Flare's own question about a folder is a `permission` too: `tool` is `folder`, `for_chat` is empty and the id begins with
+  `flare-folder-`. The app answers it itself.
 - `{id, kind: "plan", plan, detail, modes: [{id, name}]}`: Markdown, and the modes a yes can start.
 
 ## In Rust: `flare_chat::page`
@@ -127,7 +129,7 @@ there (the names are in `tools/chat-page/chats.js`). Its tests, in a headless Ed
 | `t` | Fields | Limit |
 |---|---|---|
 | `ready` | | The page is loaded: the app sends `theme`, then `chat` with `all` |
-| `say` | `text`, `files` (ids) | 200,000 characters. While a turn runs it goes into that turn. The app forgets the chat's draft and its attached files: no empty `draft` follows |
+| `say` | `text`, `files` (ids) | 200,000 characters. While a turn runs it goes into that turn. The app forgets the chat's draft and its attached files: no empty `draft` follows. An empty text is dropped |
 | `stop` | | |
 | `reply` | `id`, `how`: `allow`, `chat`, `deny`; `words` with `deny`; `mode` with `allow` of a plan. When the question is gone by now, `words` must not be lost: the chat in front gets them as `insert`, one behind in its stored draft | `words` 20,000 characters |
 | `answers` | `id`, `answers`: a list of picks for each question | 20 questions |

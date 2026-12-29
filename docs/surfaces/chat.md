@@ -1,7 +1,7 @@
 # The chat's engine: `crates/flare-chat` (2026-12-28)
 
-A chat with Claude Code or Codex with no terminal between them. The crate has no window and no web engine, and nothing in
-the app uses it yet. It is the crate `fb-agents` of Flare Browser at its commit 63088c6, under a new name, plus what Flare
+A chat with Claude Code or Codex with no terminal between them. The crate has no window and no web engine. The app's side is
+"In the app" below. The crate is the crate `fb-agents` of Flare Browser at its commit 63088c6, under a new name, plus what Flare
 needs. Names and shapes are the same on purpose: carry later changes over by hand, in both directions.
 
 | Part | What it does |
@@ -19,7 +19,7 @@ needs. Names and shapes are the same on purpose: carry later changes over by han
 | `writer` | Who writes to a session now: the terminal, the chat, or nobody |
 
 `fb-agents` has no `attach`, `input` and `writer`. There, `Run::start` takes an `adopt` that puts the process in the app's
-job; here `flare_proc` holds it. Its app puts the secrets in Codex's settings itself, and its question ids have no talk in them. Since 2026-12-29 it also has no `Event::NotTaken`, `Model`, `Refused` and `Gone`, and its
+job; here `flare_proc` holds it. Its app puts the secrets in Codex's settings itself, and its question ids have no talk in them. Since 2026-12-29 it also has no `Event::NotTaken`, `Model`, `Refused`, `Gone` and `Behind`, and its
 `offers` are in its app.
 
 ## What the app calls
@@ -31,7 +31,8 @@ job; here `flare_proc` holds it. Its app puts the secrets in Codex's settings it
 | The person stops | `Run::stop`. False: nothing runs, so nothing will end |
 | The person picks a model | `Run::model` and `Chat::pick_model`. `Head::model` stays the one of the start |
 | The person picks a mode | `Run::mode`. The chat shows it once the tool says so. False: this tool has none |
-| Each event | `Chat::apply`, `Writers::heard`, and after `TurnEnd` and `Closed` also `Chat::take_unsent` |
+| Each event | `Chat::apply`, and after `TurnEnd` and `Closed` also `Chat::take_unsent` |
+| `Closed`, while messages wait for the next process | `Chat::closed_before` with their ids: they stay as they are |
 | The page says `commands` | See "The '/' menu". Set `Head::offers` to `Asked`, then to `Ready` or `Failed`: the page asks again only for a new "/" |
 
 ## A stop, and what was not taken
@@ -71,7 +72,12 @@ job; here `flare_proc` holds it. Its app puts the secrets in Codex's settings it
 - Two processes on one Claude session lose messages with no word about it. `Writers` has one writer per session:
   1. The chat calls `take` and gets `Wait`, because the terminal has the session. The app ends the terminal's process.
   2. When that process is gone, `gone` (for the chat's own process `heard`, with each of its events) gives the chat's ticket back. Only now the chat starts. The way back is the same.
-- `Event::Session` can name another session later (`/clear`). Call `Writers::moved` then.
+- `Event::Session` can name another session later (`/clear`). The process may still write to the one before, and nothing says
+  when it has stopped. So the app takes a second ticket for the new one and keeps both until `Gone`. `Writers::moved`
+  frees the old one at once: do not call it while the process runs.
+- `Event::Behind(true)`: work goes on after the turn (a background task, a planned wake-up, a watch). Do not end a quiet
+  process then. `false` comes when its tasks are over. A wake-up or a watch has no end that we hear: it holds until the
+  process ends.
 - `Writers` does not know a tool that runs outside this Flare. Codex refuses a second process by itself, Claude does not.
 
 ## Claude Code: JSON lines over pipes
@@ -125,6 +131,7 @@ job; here `flare_proc` holds it. Its app puts the secrets in Codex's settings it
 - A Claude that runs says its commands itself (`Event::Commands`). Before that, `run::claude_commands` and
   `run::codex_skills` ask in a short process of their own, in the tab's folder, with no message. Give the answer to the chat as
   `Event::Commands`. Codex never says its skills by itself.
+- The third argument of `claude_commands` says that nobody waits any more. It is asked each 100 ms, and the process ends then.
 - **Ask Claude only in a folder that the person trusts.** `-p` runs the folder's hooks and MCP servers without a question.
   Give `environment` no tab and no control channel for it, or its start hooks speak for the tab.
 - Commands that need a terminal are left out (`HIDDEN` in `offers.rs`). `/clear` and `/init` stay: `/clear` is Claude's own
@@ -135,6 +142,45 @@ job; here `flare_proc` holds it. Its app puts the secrets in Codex's settings it
 - Pictures: PNG, JPEG, GIF, WebP, known by their first bytes. For Claude 3.75 MB each and 15 MB together go in the message,
   a bigger one goes by its path. Codex reads pictures from their paths. Other files are named under the person's words, and
   the tool opens them under its own permissions. 20 files at most.
+
+## In the app: `chat_ctl.rs` and `appctl/chat_glue.rs`
+
+`Desk` holds every chat of the window: its `Chat`, its process, its sessions and its draft. It knows no window. It says what
+is to be done (`Act`), and `chat_glue.rs` does that. Everything from a thread or the page comes as a `ChatMsg`.
+
+**What is a chat.** `flare open --claude` with the setting "New agent tabs open in: Chat" (and "Chat" on). With Remote Control it
+stays a terminal. A new tab from the plus button is a terminal, as it is no agent's. The tab has its shell all the same,
+hidden behind the page, and nothing that is typed or sent goes there.
+
+**A start** comes with the first message only: Off, Shell (the tab's shell gives the variables, 20 s at most), Look (is
+Claude there, is the folder trusted), Folder (the question), Start, On, End, and Off again at `Gone`.
+
+- Each start has a number. An event of an older one changes nothing, but its `Gone` still frees its sessions.
+- `Runs` knows every process from before its start until `Gone`. So a tab or Flare that closes in the middle of a start leaves
+  none behind. When Flare closes, all of them are ended first, and the wait for them is a part of the wait for the shells.
+- **The folder question** is a permission card of Flare's own (`flare-folder-<n>`). It never goes to Claude, and no feature can
+  answer it. Trusted is: a yes here before (`flare.chat.folders`), or in Claude (`.claude.json` of the tab's account,
+  exactly this folder). The setting is not read from a parent folder, so Flare can ask once more than Claude would.
+- "/" in a folder with no yes starts nothing and asks nothing: `offers` is `failed`.
+- A start that fails says why in the chat, and gives the messages back. It is not tried again by itself.
+- The mode is not given: the person's own Claude settings decide.
+
+**An end.** 10 minutes with no event and no message, no turn, no question and nothing behind (`Behind`): the input closes, and
+10 s later the process is ended. The next message resumes. A message in between waits for the next process. A process that
+dies in a turn is not started again by itself.
+
+**The session** goes to the tab once a message was taken in it. Before that there is nothing to resume. One that another tab
+has open, as a chat or in its terminal, is refused with a line. When Claude does not know it any more, the tab forgets it.
+
+**What Flare's other parts give a chat** (`ChatPort`) is queued. A draft goes in the field and is never sent. A message is
+refused while a turn or a question is open. "Compact" and "end" wait for the turn. Files, and answers of plugins, are
+refused.
+
+**Not kept:** a draft lives as long as its tab. A resumed chat shows nothing from before (the plan's part 9).
+
+**By hand:** set `FLARE_CHAT_TEST=1` in a build with the feature. Then each new tab is a chat.
+
+Tests: `appctl/tests/chat_run_tests.rs`, with this test program itself as the agent.
 
 ## Traps
 
