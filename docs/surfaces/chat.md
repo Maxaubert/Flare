@@ -27,11 +27,12 @@ job; here `flare_proc` holds it. Its app puts the secrets in Codex's settings it
 | When | Call |
 |---|---|
 | The person sends | `offers::said(agent, &chat.commands, text)`, then `Chat::sent_with` with the person's own words and `Run::say_with` with those of `said`. `alone`: put nothing before it |
-| The person answers | `Sent::takes`, `Run::reply`, and when that says yes `Chat::replied`. `Chat::answered` alone would lose the answer |
+| The person answers | `Head::takes` (of the chat that the message names), `Run::reply`, and when that says yes `Chat::replied`. `Chat::answered` alone would lose the answer |
 | The person stops | `Run::stop`. False: nothing runs, so nothing will end |
 | The person picks a model | `Run::model` and `Chat::pick_model`. `Head::model` stays the one of the start |
 | The person picks a mode | `Run::mode`. The chat shows it once the tool says so. False: this tool has none |
 | Each event | `Chat::apply`, `Writers::heard`, and after `TurnEnd` and `Closed` also `Chat::take_unsent` |
+| The page says `commands` | See "The '/' menu". Set `Head::offers` to `Asked`, then to `Ready` or `Failed`: the page asks again only for a new "/" |
 
 ## A stop, and what was not taken
 

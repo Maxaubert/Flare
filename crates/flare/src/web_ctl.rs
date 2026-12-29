@@ -160,6 +160,9 @@ pub enum WebMsg {
     /// The chat's page had its time to start.
     #[cfg(any(test, feature = "chat"))]
     ChatStartOver,
+    /// The chat's page ended, and it is time for a new one.
+    #[cfg(any(test, feature = "chat"))]
+    ChatBack,
     /// The clipboard of a paste into the chat was read on a worker.
     #[cfg(any(test, feature = "chat"))]
     ChatPaste {
@@ -189,6 +192,8 @@ impl std::fmt::Debug for WebMsgBox {
             WebMsg::ChatStill { .. } => f.write_str("WebMsg::ChatStill"),
             #[cfg(any(test, feature = "chat"))]
             WebMsg::ChatStartOver => f.write_str("WebMsg::ChatStartOver"),
+            #[cfg(any(test, feature = "chat"))]
+            WebMsg::ChatBack => f.write_str("WebMsg::ChatBack"),
             #[cfg(any(test, feature = "chat"))]
             WebMsg::ChatPaste { .. } => f.write_str("WebMsg::ChatPaste"),
             #[cfg(any(test, feature = "chat"))]
@@ -3684,6 +3689,11 @@ impl WebCtl {
             #[cfg(any(test, feature = "chat"))]
             WebMsg::ChatStartOver => {
                 self.on_chat_start_over();
+                vec![]
+            }
+            #[cfg(any(test, feature = "chat"))]
+            WebMsg::ChatBack => {
+                self.on_chat_back();
                 vec![]
             }
             #[cfg(any(test, feature = "chat"))]

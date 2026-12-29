@@ -8,8 +8,13 @@ out. A build with it also needs the setting "Chat" to be on.
 
 ## Rules
 
-- Every message is one JSON object with `t` (what it is) and `chat` (the tab's id). The app drops a message for a tab
-  that is not the one in front. The page drops one for a chat that it does not show.
+- Every message is one JSON object with `t` (what it is) and `chat` (the tab's id). The page drops one for a chat that it
+  does not show.
+- **The app acts on the chat that a message names**, also when another one is in front by now: a `say`, a `draft`, a `stop`
+  or an answer may have been on its way at a tab switch. Only what acts on the window counts from the front chat alone:
+  `key`, `pick_files`, `side` and `changes` (`Req::for_window`).
+- **The page sends nothing but `ready` before its first `chat`.** What is in its field then stays there, and goes to that
+  chat's draft. The app never guesses a chat for a message that names none.
 - An answer names its question (`id`). The app takes it only while that question is open, and not in the first 500 ms.
   The page's own buttons wait 600 ms.
 - Text is data. The page makes text nodes, never HTML from it. No network, no frames, one script with a nonce.
@@ -26,10 +31,15 @@ The window has one view for every chat (`Slot::chat`, `crates/flare/src/web_ctl/
 - **Both ways.** The page sends `chrome.webview.postMessage(JSON.stringify(message))`, a string, never an object. It
   hears `chrome.webview` `message` events whose `data` is the object. The app sends with `WebCtl::chat_post` and hears
   the raw text through `WebCtl::set_chat_hear`.
-- **`ready` comes again** after a crash and Try again. The page is then new and empty.
-- **The app tells the view when the page draws another tab's chat:** it sends `chat` with `all` and then calls
-  `WebCtl::chat_drawn(tab)`. Until then the page gets no keyboard, and what the person types is held. `WebCtl::chat_wants`
-  says which chat the page should draw and does not.
+- **A page that ended comes back once by itself**, after half a second, and `ready` comes again. The page is then new and
+  empty. When it ends once more, its place says so with Try again. Only that click gives it one more time by itself, so it
+  cannot go round and round. A page that could not start (no Runtime, a failed load, no `ready` in 30 s) waits for the click.
+- **One call fills the page:** `WebCtl::chat_show(tab, theme, chat, draft)` sends `theme`, `chat` with `all`, `draft` (with
+  its files), and then what was typed meanwhile. In another order the draft would take letters away. `focus` comes last, by
+  itself. Until then the page gets no keyboard, and what the person types is held. `WebCtl::chat_wants` says which chat the
+  page should draw and does not.
+- **The page is on screen only while it draws a chat.** Before the first `chat`, also after a crash, its place says that it
+  starts. So nobody types in a page that could not say whose text it is.
 - **Held keys** arrive as `insert` and `edit`, in order, before or after `focus`. Enter among them is a new line and never sends.
   The page has to take both while it is hidden. Undo, redo, copy and cut are not sent: they work only with the keyboard
   in the page.
@@ -43,14 +53,14 @@ The window has one view for every chat (`Slot::chat`, `crates/flare/src/web_ctl/
 | `chat` | `all`, `from`, `len`, `set`, and the head fields below | The chat's state. `all`: forget what you had. `from`: the first item the page has (200 at once, 200 more for each `older`). `set`: `[index, item]` for each item that is new or changed. An index counts from the chat's start, also with `older`. An answer can come in above a message that waits: both are in `set` then, each with its new index, and the message keeps its `id`. `len`: how many there are |
 | `append` | `item`, `part`, `text` | More text at the end of a text part, so a long answer is not sent again. A `part` one past the last is a new text |
 | `steps` | `item`, `part`, `set`: `[index, step]` | Steps of an answer that is being written, new or changed. A `part` one past the last is a new group. So a turn with hundreds of steps does not send them all again for each one. Both come after the `chat` of the same news, in the order of the parts |
-| `draft` | `text`, `files` | The draft of this chat, sent when the page changes to it |
-| `insert` | `text` | Put text in the field at the caret (dictation, notes). Never sends |
+| `draft` | `text`, `files` | The draft of this chat, sent when the page changes to it. The page takes the text once for each change: what was typed before it came stands right behind it, and the page sends the whole as `draft`. When the same chat is sent anew (`all`), the page's own text stays |
+| `insert` | `text` | Put text in the field at the caret (dictation, notes). Never sends. While a question takes no words, the text goes to the end of the message that was put away |
 | `edit` | `key`, `shift`, `word` | A key that the window got in the page's place, for the field: `Backspace`, `Delete`, `ArrowLeft`, `ArrowRight`, `Home`, `End`, `ArrowUp`, `ArrowDown`, `PageUp`, `PageDown` or `SelectAll`. `shift: true`: it selects. `word: true`: by words, and with `Home` and `End` the start or end of the whole text |
 | `files` | `files` | The attached files now: `{id, name, kind: "image" or "file", bytes, thumb}`; `thumb` is a small `data:image/png` |
 | `focus` | | The field takes the keys |
 | `hold` | `ms` | Answer buttons wait this long before they take a click |
 | `copied` | `ok` | The answer to `copy` |
-| `unsent` | `all`: `[{id, text, files: [name]}]` | Messages that the agent never took, because a stop or its end came first. Each comes once. The page puts the texts in an **empty** field, with an empty line between two. If there is text in the field, that text stays and the messages only keep their mark in the chat. The app sends `files` too when it still has them. If another chat is in front, the app adds the texts to this chat's draft and sends no `unsent` |
+| `unsent` | `all`: `[{id, text, files: [name]}]` | Messages that the agent never took, because a stop or its end came first. Each comes once, after the `chat` that marks them. The page puts the texts in an **empty** field, with an empty line between two. If there is text in the field, that text stays and the messages only keep their mark in the chat. The app sends `files` too when it still has them. If another chat is in front, the app adds the texts to this chat's draft and sends no `unsent` |
 
 Head fields of `chat`: `agent` (`claude`, `codex`), `title`, `folder` (its last part), `state` (`idle`, `working`,
 `needs`, `starting`, `failed`), `since` (ms the turn has run, while it works), `error` (a line, for `failed`), `model`
@@ -78,8 +88,18 @@ no control for it.** There are no dead buttons.
   `ai` item of its own, and the time of the turn stands at the last one.
 - `{k: "note", text}`: a line of Flare's own. Also what was refused: a form that no chat can show, a model, a mode.
 
-**Not in the page yet (2026-12-29):** `asked`, `unsent` (both the mark and the message), `offers` and `commands`. `drawItem` in
-`chat.js` takes a kind that it does not know for `me` and fails on `item.files`, so `asked` comes first.
+A kind that the page does not know is drawn as nothing.
+
+### The field
+
+- One message for each chat. A question takes the field and the message waits. Words for a permission or a plan that goes
+  away unanswered become a part of the message, after an empty line. Words for a question of the agent do not: they may be
+  secret.
+- "/" as the first word opens the menu. `offers` says what stands there while the list is empty: "Looking for commands" or
+  "The commands could not be read." With `ready` and no command there is no menu. A command that is typed in full is sent
+  with Enter; Tab completes one.
+- The field and the open menu name the row that the keys are on (`aria-activedescendant`). A mode is said when it is on, a
+  new note when it comes.
 
 ### Questions (`asks`)
 
@@ -92,7 +112,7 @@ no control for it.** There are no dead buttons.
 
 `document` makes the page, `parse` reads its messages, `Theme::message` and `Sent` make those above. One `Sent` for each
 page: `show(chat)` when it changes to a chat or was loaded anew, then `news(&chat, &head)` after each change, and `older`
-for the message of that name. `page::unsent` makes that one from `Chat::take_unsent`. `takes(&chat, id, &reply)` says if an answer may go to the tool. `Chat::tick(now)` comes
+for the message of that name. `page::unsent` makes that one from `Chat::take_unsent`. `Head::takes(&chat, id, &reply)`, with the head of the chat that the message names, says if an answer may go to the tool. `Chat::tick(now)` comes
 before each of them. `draft`, `insert`, `files`, `focus`, `hold` and `copied` are plain: the app makes them itself.
 
 The page in a browser, with a fake app: `node tools/chat-page/build.mjs <folder>`, then open `chat.html?play=done&t=dark`
@@ -105,10 +125,10 @@ there (the names are in `tools/chat-page/chats.js`). Its tests, in a headless Ed
 | `ready` | | The page is loaded: the app sends `theme`, then `chat` with `all` |
 | `say` | `text`, `files` (ids) | 200,000 characters. While a turn runs it goes into that turn. The app forgets the chat's draft and its attached files: no empty `draft` follows |
 | `stop` | | |
-| `reply` | `id`, `how`: `allow`, `chat`, `deny`; `words` with `deny`; `mode` with `allow` of a plan | `words` 20,000 characters |
+| `reply` | `id`, `how`: `allow`, `chat`, `deny`; `words` with `deny`; `mode` with `allow` of a plan. When the question is gone by now, the app puts `words` in the chat's draft | `words` 20,000 characters |
 | `answers` | `id`, `answers`: a list of picks for each question | 20 questions |
 | `model`, `mode` | `id` | One of the ids in the head. Shift+Tab in the field asks for the next mode, but never for `bypassPermissions` |
-| `draft` | `text` | What is typed and not sent, at most every 300 ms |
+| `draft` | `text` | What is typed and not sent, at most every 300 ms, and at once before another chat takes the field. While a question has the field it is the message that was put away, never the answer. A crash can take the last 300 ms |
 | `paste` | | The clipboard holds no text: the app looks for a picture and answers with `files` |
 | `drop_file` | `id` | Take an attached file away |
 | `pick_files` | | The app opens its file window |
@@ -116,7 +136,7 @@ there (the names are in `tools/chat-page/chats.js`). Its tests, in a headless Ed
 | `open` | `path`, `line` | A file link. The app checks the path |
 | `copy` | `text` | |
 | `older` | | The items before the first one |
-| `commands` | | The person typed "/" and `offers` is `none` or `failed`: the app reads the list |
+| `commands` | | The person typed "/" and `offers` is `none` or `failed`: the app reads the list. Once for each "/", also when it fails |
 | `side` | `to`: `terminal` | The switch. `stop: true`: stop the turn and switch. `cancel: true`: stay |
 | `changes` | | Open the Changes panel |
 | `key` | `code`, `mods` | A key the page does not use, for the app's shortcuts |

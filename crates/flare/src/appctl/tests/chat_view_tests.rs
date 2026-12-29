@@ -14,7 +14,10 @@ use slint::winit_030::EventResult;
 use super::key_release_tests::{key_path_with, type_text};
 use super::*;
 use crate::shell_drawer::{DrawerView, Typing};
-use crate::web_ctl::chat::{ENDED_LINE, FAILED_LINE, HOLD_MAX, NONE_LINE, STARTING_LINE};
+use crate::web_ctl::chat::{
+    CHAT_BACK_MS, ENDED_LINE, FAILED_LINE, HOLD_MAX, NONE_LINE, RUNTIME_LINE, STARTING_LINE,
+    STILL_DRAWN_MS,
+};
 use crate::window::{KeyPath, ime_text, typing_now};
 
 type Made = Rc<RefCell<Vec<FakeWeb>>>;
@@ -89,6 +92,31 @@ impl World {
         if self.has_keys() {
             self.focus(true);
         }
+    }
+
+    /// The page's process ends.
+    fn page_ends(&self) {
+        self.fake().chat_event(|tab| WebEvent::Gone {
+            tab,
+            why: flare_web::PAGE_ENDED.into(),
+        });
+        self.turn();
+    }
+
+    /// The time passes, and what it brings is done.
+    fn wait(&self, ms: u64) {
+        self.f.h.advance(ms);
+        self.turn();
+    }
+
+    /// How many times a page was opened.
+    fn opened(&self) -> usize {
+        self.made
+            .borrow()
+            .iter()
+            .flat_map(FakeWeb::calls)
+            .filter(|c| matches!(c, Call::OpenChat { .. }))
+            .count()
     }
 
     fn focus(&self, has: bool) {
@@ -274,13 +302,88 @@ fn what_is_typed_while_the_engine_starts_goes_in_when_the_page_is_there() {
 }
 
 #[test]
-fn a_page_that_stops_says_so_and_what_is_typed_waits_for_try_again() {
+fn a_page_that_stops_comes_back_once_by_itself_and_no_letter_is_lost() {
     let w = world();
-    w.fake().chat_event(|tab| WebEvent::Gone {
-        tab,
-        why: flare_web::PAGE_ENDED.into(),
-    });
-    w.turn();
+    w.page_ends();
+    assert_eq!(w.line(), STARTING_LINE);
+    assert!(!w.f.h.comp.get_chat_again());
+    assert!(!w.has_keys(), "a dead page keeps no keyboard");
+    assert!(w.fake().view(&Slot::chat()).is_none());
+    w.typed("still ");
+    w.wait(CHAT_BACK_MS);
+    assert_eq!(w.opened(), 2);
+    w.typed("here");
+    w.page_ready();
+    assert_eq!(w.put_in(&w.id), "still here");
+    assert!(w.visible() && w.has_keys());
+    assert_eq!(w.line(), "");
+    w.shells_heard_nothing();
+}
+
+#[test]
+fn a_page_that_stops_again_and_again_starts_only_when_the_person_says_so() {
+    let w = world();
+    for round in 1..=3 {
+        // It ends right after it said that it is there: once it comes back, then never by itself.
+        for _ in 0..4 {
+            w.page_ends();
+            w.wait(CHAT_BACK_MS);
+            if w.line() == STARTING_LINE {
+                w.page_ready();
+            }
+            w.wait(120_000);
+        }
+        assert_eq!(w.opened(), 2 * round);
+        assert_eq!(w.line(), ENDED_LINE);
+        w.f.ctl.borrow_mut().chat_again();
+        w.turn();
+        w.page_ready();
+        assert_eq!(w.opened(), 2 * round + 1);
+    }
+}
+
+#[test]
+fn a_page_that_ends_while_its_tab_is_behind_or_goes_opens_nothing() {
+    let w = world();
+    w.second_tab();
+    w.page_ends();
+    w.wait(CHAT_BACK_MS);
+    assert_eq!(w.opened(), 1, "nobody looks at it");
+    w.bring(&w.id);
+    assert_eq!(w.opened(), 2);
+    w.page_ready();
+    // The last chat tab closes while a page is on its way back.
+    let w = world();
+    w.page_ends();
+    let id = w.id.clone();
+    w.f.ctl.borrow_mut().set_chat_tab(&id, false);
+    w.wait(CHAT_BACK_MS);
+    assert_eq!((w.opened(), w.line()), (1, String::new()));
+}
+
+#[test]
+fn a_page_that_cannot_start_does_not_try_by_itself() {
+    for (missing_runtime, line) in [(true, RUNTIME_LINE), (false, FAILED_LINE)] {
+        let w = world_with(Opts::default(), |_| {});
+        w.fake().chat_event(move |tab| WebEvent::Failed {
+            tab,
+            why: String::new(),
+            missing_runtime,
+        });
+        w.turn();
+        w.wait(120_000);
+        assert_eq!((w.opened(), w.line()), (1, line.to_string()));
+        assert!(w.f.h.comp.get_chat_again());
+    }
+}
+
+#[test]
+fn a_page_that_stops_twice_says_so_and_what_is_typed_waits_for_try_again() {
+    let w = world();
+    w.page_ends();
+    w.wait(CHAT_BACK_MS);
+    w.page_ready();
+    w.page_ends();
     assert_eq!(w.line(), ENDED_LINE);
     assert!(w.f.h.comp.get_chat_again());
     assert!(!w.has_keys(), "a dead page keeps no keyboard");
@@ -288,6 +391,7 @@ fn a_page_that_stops_says_so_and_what_is_typed_waits_for_try_again() {
     w.typed("still here");
     w.shells_heard_nothing();
     // It does not start again by itself.
+    w.wait(CHAT_BACK_MS);
     assert!(w.fake().view(&Slot::chat()).is_none());
     let (x, y) = (
         w.f.h.comp.get_chat_again_mx(),
@@ -438,7 +542,46 @@ fn a_page_that_stops_behind_a_dialog_leaves_its_line_and_no_picture() {
     w.f.h.comp.set_dialog_open(false);
     w.turn();
     assert!(!w.f.h.comp.get_chat_has_still());
-    assert_eq!(w.line(), ENDED_LINE);
+    assert_eq!(w.line(), STARTING_LINE);
+}
+
+fn a_picture() -> Vec<u8> {
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(4, 4, image::Rgba([9, 9, 9, 255]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    png.into_inner()
+}
+
+#[test]
+fn the_page_goes_only_when_its_picture_is_in_place() {
+    let w = world();
+    w.fake().state.borrow_mut().still = Some(a_picture());
+    w.f.h.comp.set_dialog_open(true);
+    w.turn();
+    assert!(!w.has_keys(), "the dialog has them at once");
+    w.f.pump_until("the picture", |f| {
+        let there = f.h.comp.get_chat_has_still();
+        assert!(w.visible(), "empty ground would show");
+        there
+    });
+    // One frame more, so that it is drawn.
+    w.wait(STILL_DRAWN_MS);
+    assert!(!w.visible() && w.f.h.comp.get_chat_has_still());
+    w.f.h.comp.set_dialog_open(false);
+    w.turn();
+    assert!(w.visible() && !w.f.h.comp.get_chat_has_still());
+}
+
+#[test]
+fn a_picture_that_cannot_be_read_does_not_keep_the_page_over_a_menu() {
+    let w = world();
+    w.fake().state.borrow_mut().still = Some(b"no picture".to_vec());
+    w.f.h.comp.set_dialog_open(true);
+    w.turn();
+    // No time passes: the word of the decoder is enough.
+    w.f.pump_until("the page to go", |_| !w.visible());
+    assert!(!w.f.h.comp.get_chat_has_still());
 }
 
 #[test]
@@ -729,19 +872,35 @@ fn the_page_is_heard_word_for_word_and_filled_by_whoever_hears_it() {
         *said.lock().unwrap(),
         [r#"{"t":"ready"}"#, r#"{"t":"stop","chat":"x"}"#]
     );
-    // The page draws no chat yet: the keys are held until it does.
-    assert!(!w.has_keys());
+    // The page draws no chat yet: nobody can type in it, as it could not say whose text that is. The keys are held.
+    assert!(!w.has_keys() && !w.visible());
+    assert_eq!(w.line(), STARTING_LINE);
     w.typed("a");
     assert_eq!(w.put_in(&id), "");
     {
         let mut c = w.f.ctl.borrow_mut();
         assert_eq!(c.web.chat_wants(), Some(id.as_str()));
-        assert!(c.web.chat_post(r#"{"t":"chat"}"#));
-        c.web.chat_drawn(&id);
-        c.chat_settle();
+        let part = |t: &str| format!(r#"{{"t":"{t}","chat":"{id}"}}"#);
+        let (theme, chat, draft) = (part("theme"), part("chat"), part("draft"));
+        assert!(
+            c.web
+                .chat_show(&id, Some(theme.as_str()), &chat, Some(draft.as_str()))
+        );
     }
+    w.turn();
+    // The stored draft comes before the letters: it takes the whole field.
+    let order: Vec<String> = w
+        .posts()
+        .iter()
+        .map(|m| m["t"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(order, ["theme", "chat", "draft", "insert", "focus"]);
     assert_eq!(w.put_in(&id), "a");
-    assert!(w.has_keys());
+    assert!(w.visible() && w.has_keys());
+    // Loaded anew, it knows no chat again.
+    w.fake().chat_says(r#"{"t":"ready"}"#);
+    w.turn();
+    assert!(!w.has_keys() && !w.visible());
 }
 
 #[test]

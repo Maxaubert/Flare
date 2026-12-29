@@ -162,11 +162,8 @@ mod on {
             if !self.web.chat_is_heard()
                 && let Some(tab) = self.web.chat_wants().map(str::to_string)
             {
-                self.web.chat_post(
-                    &json!({ "t": "chat", "chat": tab, "all": true, "len": 0, "set": [] })
-                        .to_string(),
-                );
-                self.web.chat_drawn(&tab);
+                let empty = json!({ "t": "chat", "chat": tab, "all": true, "len": 0, "set": [] });
+                self.web.chat_show(&tab, None, &empty.to_string(), None);
             }
             self.chat_settle();
         }

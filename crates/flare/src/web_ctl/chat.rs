@@ -3,7 +3,10 @@
 //! did, as text both ways ([`WebCtl::chat_post`], [`WebCtl::set_chat_hear`]; the words are `docs/surfaces/chat-page.md`).
 //!
 //! - **Life.** The browser starts when a chat is shown first, and the view is closed when no chat tab is left. A page
-//!   whose process ended is closed at once and its place says so, with Try again.
+//!   whose process ended is closed at once and comes back once by itself. When it ends again its place says so, with
+//!   Try again: only a click of the person's gives it one more time, so it cannot go round and round.
+//! - **One certain chat.** The page is on screen only while it draws a chat, so nobody types in one that could not say
+//!   whose text it is.
 //! - **On screen.** The page is a window of its own over everything Slint draws, so a menu or a dialog hides it and a
 //!   picture of it stands in its place (the web panel's machine, `flare_surfaces::web::step`). The small notices do not:
 //!   the page's top edge goes under them instead (`chat-y` in `ui/app.slint`).
@@ -21,6 +24,12 @@ use super::*;
 const CHAT_CAPTURE_TIMER: &str = "web.chat-capture";
 /// The timer that ends a start the page never answers (`timer_registry` name).
 const CHAT_START_TIMER: &str = "web.chat-start";
+/// The timer that brings a page back whose process ended (`timer_registry` name).
+const CHAT_BACK_TIMER: &str = "web.chat-back";
+/// How long a page that ended stays away before it comes back by itself.
+pub const CHAT_BACK_MS: u64 = 500;
+/// The picture is on the screen this long after the window was given it: only then the page over it goes.
+pub const STILL_DRAWN_MS: u64 = 40;
 /// How long the page has from its start to its first `ready`.
 pub const CHAT_START_MS: u64 = 30_000;
 /// The most characters held for one tab: what one message may carry (`docs/surfaces/chat-page.md`).
@@ -72,6 +81,8 @@ enum Life {
     Starting,
     /// The page said `ready`.
     Up,
+    /// It ended and comes back by itself in a moment ([`CHAT_BACK_MS`]).
+    Back,
     /// It ended or could not start: the line in its place, and whether Try again is offered.
     Down(&'static str, bool),
 }
@@ -80,7 +91,9 @@ pub struct ChatView {
     /// The page's document.
     doc: Arc<str>,
     life: Life,
-    /// The chat the page draws now (the tab's id), told by [`WebCtl::chat_drawn`].
+    /// It came back by itself already, and the person did not click Try again since.
+    came_back: bool,
+    /// The chat the page draws now (the tab's id), told by [`WebCtl::chat_show`].
     drawn: Option<String>,
     /// The chat tab in front.
     front: Option<String>,
@@ -111,6 +124,7 @@ impl Default for ChatView {
         Self {
             doc: Arc::from(TEST_PAGE),
             life: Life::None,
+            came_back: false,
             drawn: None,
             front: None,
             phase: Phase::Hidden,
@@ -253,13 +267,28 @@ impl WebCtl {
         }
     }
 
-    /// The page was just sent the chat of `tab` (`chat` with `all`): from now on it draws that one. What was typed for
-    /// it meanwhile goes in, and it may take the keyboard. Until this is called for the tab in front, the keys are held.
-    pub fn chat_drawn(&mut self, tab: &str) {
-        if self.chat.life == Life::Up {
-            self.chat.drawn = Some(tab.to_string());
-            self.chat_flush();
+    /// The one way to fill the page with the chat of `tab`: how it looks, its chat (`chat` with `all`), its stored draft,
+    /// and only then what was typed for it meanwhile, so the draft takes no letter away. From now on the page draws that
+    /// chat and may take the keyboard. Until this is called for the tab in front, the keys are held. False: no page is
+    /// there.
+    pub fn chat_show(
+        &mut self,
+        tab: &str,
+        theme: Option<&str>,
+        chat: &str,
+        draft: Option<&str>,
+    ) -> bool {
+        if self.chat.life != Life::Up {
+            return false;
         }
+        for json in theme.into_iter().chain([chat]).chain(draft) {
+            self.chat_post(json);
+        }
+        self.chat.drawn = Some(tab.to_string());
+        self.chat_flush();
+        // The next sync brings a page that knew no chat on screen.
+        (self.post)(UiMsg::Web(WebMsgBox(WebMsg::ChatSettle)));
+        true
     }
 
     /// The page is up and still draws another chat than the front tab's (or none): it wants the front tab's.
@@ -473,8 +502,8 @@ impl WebCtl {
         if on_screen && self.chat.life == Life::None && !self.closed {
             self.open_chat(rect);
         }
-        // Nothing to show before the page has drawn itself: its place says that it starts.
-        let up = on_screen && self.chat.life == Life::Up;
+        // Nothing to show before the page draws a chat: its place says that it starts.
+        let up = on_screen && self.chat.life == Life::Up && self.chat.drawn.is_some();
         let want = web::web_show(up, true, app.get_chat_covered());
         self.chat.token += 1;
         let (phase, acts) = web::step(self.chat.phase, want, self.chat.token);
@@ -495,7 +524,8 @@ impl WebCtl {
         }
         let (line, again) = match self.chat.life {
             Life::Down(line, again) => (line, again),
-            Life::Starting => (STARTING_LINE, false),
+            Life::Starting | Life::Back => (STARTING_LINE, false),
+            Life::Up if self.chat.drawn.is_none() => (STARTING_LINE, false),
             Life::None | Life::Up => ("", false),
         };
         app.set_chat_line(line.into());
@@ -530,18 +560,7 @@ impl WebCtl {
             }
             Act::Capture(token) => {
                 // A page that hangs never answers: the timeout stands in for it (a still of nothing).
-                let post = Arc::clone(&self.post);
-                crate::timer_registry::set(
-                    CHAT_CAPTURE_TIMER,
-                    CAPTURE_TIMEOUT_MS,
-                    false,
-                    move || {
-                        post(UiMsg::Web(WebMsgBox(WebMsg::ChatStill {
-                            token,
-                            image: None,
-                        })));
-                    },
-                );
+                self.chat_hides_in(CAPTURE_TIMEOUT_MS, token);
                 if let Some(b) = self.backend.as_mut() {
                     b.capture_view(&Slot::chat(), token);
                 }
@@ -553,10 +572,21 @@ impl WebCtl {
         }
     }
 
-    /// The picture's answer: the page is hidden now, and the picture (once decoded) stands in its place.
-    fn chat_captured(&mut self, app: &AppWindow, token: u64) -> bool {
+    /// The page of the capture `token` is hidden after `ms`, whatever came by then.
+    fn chat_hides_in(&self, ms: u64, token: u64) {
+        let post = Arc::clone(&self.post);
+        crate::timer_registry::set(CHAT_CAPTURE_TIMER, ms, false, move || {
+            post(UiMsg::Web(WebMsgBox(WebMsg::ChatStill {
+                token,
+                image: None,
+            })));
+        });
+    }
+
+    /// The page is hidden now: its picture stands in its place, or there is none yet.
+    fn chat_captured(&mut self, app: &AppWindow, token: u64) {
         let Some((phase, acts)) = web::captured(self.chat.phase, token) else {
-            return false;
+            return;
         };
         crate::timer_registry::clear(CHAT_CAPTURE_TIMER);
         self.chat.phase = phase;
@@ -564,9 +594,9 @@ impl WebCtl {
         for a in acts {
             self.chat_act(app, a);
         }
-        true
     }
 
+    /// The picture, decoded; none: the time for it is up, or there is none.
     pub(super) fn on_chat_still(
         &mut self,
         app: &AppWindow,
@@ -577,9 +607,14 @@ impl WebCtl {
             self.chat_captured(app, token);
             return;
         };
-        if self.chat.phase == Phase::Still && token == self.chat.still_token {
+        let covers = self.chat.phase == Phase::Capturing(token);
+        if covers || (self.chat.phase == Phase::Still && token == self.chat.still_token) {
             app.set_chat_still(Image::from_rgba8(buf));
             app.set_chat_has_still(true);
+        }
+        if covers {
+            // The page is still over it, and goes when the window has drawn it: no empty ground between the two.
+            self.chat_hides_in(STILL_DRAWN_MS, token);
         }
     }
 
@@ -587,6 +622,35 @@ impl WebCtl {
     pub(super) fn on_chat_start_over(&mut self) {
         if self.chat.life == Life::Starting {
             self.chat_down(FAILED_LINE, true);
+        }
+    }
+
+    /// The page's process ended. Once it comes back by itself.
+    fn chat_ended(&mut self) {
+        if !matches!(self.chat.life, Life::Starting | Life::Up) {
+            return;
+        }
+        let again = self.chat.came_back;
+        log::warn!(
+            "the chat's page ended (it comes back by itself: {})",
+            !again
+        );
+        self.chat_down(ENDED_LINE, true);
+        if again {
+            return;
+        }
+        self.chat.came_back = true;
+        self.chat.life = Life::Back;
+        let post = Arc::clone(&self.post);
+        crate::timer_registry::set(CHAT_BACK_TIMER, CHAT_BACK_MS, false, move || {
+            post(UiMsg::Web(WebMsgBox(WebMsg::ChatBack)));
+        });
+    }
+
+    /// The page that ended may come back: the sync after this opens it when a chat is in front.
+    pub(super) fn on_chat_back(&mut self) {
+        if self.chat.life == Life::Back {
+            self.chat.life = Life::None;
         }
     }
 
@@ -604,6 +668,7 @@ impl WebCtl {
 
     fn chat_view_closed(&mut self) {
         crate::timer_registry::clear(CHAT_START_TIMER);
+        crate::timer_registry::clear(CHAT_BACK_TIMER);
         crate::timer_registry::clear(CHAT_CAPTURE_TIMER);
         if self.chat.life != Life::None
             && let Some(b) = self.backend.as_mut()
@@ -621,12 +686,14 @@ impl WebCtl {
     pub fn chat_again(&mut self) {
         if matches!(self.chat.life, Life::Down(_, true)) {
             self.chat.life = Life::None;
+            self.chat.came_back = false;
         }
     }
 
     /// No chat tab is left: the page and what it holds go, and the browser with them when nothing else uses it.
     fn close_chat(&mut self, app: &AppWindow) {
         self.chat.held.clear();
+        self.chat.came_back = false;
         if self.chat.life == Life::None {
             return;
         }
@@ -650,6 +717,7 @@ impl WebCtl {
     /// The window is ending.
     pub(super) fn chat_ends(&mut self) {
         crate::timer_registry::clear(CHAT_START_TIMER);
+        crate::timer_registry::clear(CHAT_BACK_TIMER);
         crate::timer_registry::clear(CHAT_CAPTURE_TIMER);
         let (doc, hear) = (Arc::clone(&self.chat.doc), self.chat.hear.take());
         self.chat = ChatView {
@@ -661,7 +729,7 @@ impl WebCtl {
 
     /// No chat is made or being made.
     pub(super) fn chat_idle(&self) -> bool {
-        matches!(self.chat.life, Life::None | Life::Down(..))
+        matches!(self.chat.life, Life::None | Life::Back | Life::Down(..))
     }
 
     /// What the chat's view said.
@@ -701,19 +769,23 @@ impl WebCtl {
                 out.push(WebOut::PageFocus(has));
             }
             WebEvent::Still { token, png, .. } => {
-                let first = self.chat_captured(app, token);
+                let first = self.chat.phase == Phase::Capturing(token);
                 // A busy PC takes longer than the page may stay over a menu: the page went without its picture, and the
                 // picture takes the empty place when it comes.
                 let late = self.chat.phase == Phase::Still && self.chat.still_token == token;
-                if (first || late)
-                    && let Some(bytes) = png
-                {
-                    let post = Arc::clone(&self.post);
-                    decode_png("flare-chat-still", bytes, move |image| {
-                        if image.is_some() {
-                            post(UiMsg::Web(WebMsgBox(WebMsg::ChatStill { token, image })));
+                match png {
+                    Some(bytes) if first || late => {
+                        if first {
+                            // The page answered, so it does not hang: the picture gets its own time to be read.
+                            self.chat_hides_in(CAPTURE_TIMEOUT_MS, token);
                         }
-                    });
+                        let post = Arc::clone(&self.post);
+                        decode_png("flare-chat-still", bytes, move |image| {
+                            post(UiMsg::Web(WebMsgBox(WebMsg::ChatStill { token, image })));
+                        });
+                    }
+                    Some(_) => {}
+                    None => self.chat_captured(app, token),
                 }
             }
             WebEvent::Loading { nav, .. } => self.chat.started_nav = Some(nav),
@@ -730,7 +802,7 @@ impl WebCtl {
                 };
                 self.chat_down(line, true);
             }
-            WebEvent::Gone { .. } => self.chat_down(ENDED_LINE, true),
+            WebEvent::Gone { .. } => self.chat_ended(),
             _ => {}
         }
     }
