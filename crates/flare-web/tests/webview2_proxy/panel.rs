@@ -605,6 +605,41 @@ fn a_page_that_waited_has_the_file_picker_only_as_the_window_says_now() {
     p.end();
 }
 
+/// The computer's page cannot act over the public page that it led to: no pop-up of it, no other page, no question and
+/// no title of it shows while it waits.
+#[test]
+fn a_page_that_waits_does_nothing_over_the_one_in_front() {
+    let (host, site) = (Site::start("host"), Site::start("public"));
+    let w = walls(vec![(host.plain, host.plain)]);
+    let mut p = Panels::new();
+    let own = format!("http://localhost:{}", host.plain);
+    let public = format!("http://public.example.com:{}", site.plain);
+    let r = remote(Computer::new("studio", "key"), &w);
+    p.host
+        .open_remote("t", &r, &format!("{own}/blank"), AT, true);
+    p.is_at("t", &format!("{own}/blank"));
+    // The click is still fresh when it does all this.
+    p.click(
+        "t",
+        &format!(
+            "setTimeout(() => {{ window.w = window.open('{own}/blank?over', 'x', 'width=300,height=200'); \
+               document.title = 'over'; alert('over'); fetch('/hit/ran'); location = '{public}/hit/over'; }}, 3000); \
+             location = '{public}/blank'"
+        ),
+    );
+    p.is_at("t", &format!("{public}/blank"));
+    p.told();
+    assert!(p.turn(SOON, |_| host.seen.hit("ran")), "the instrument");
+    p.wait();
+    p.is_at("t", &format!("{public}/blank"));
+    assert!(p.probe("t").popups.is_empty() && !site.seen.hit("over"));
+    let told: Vec<_> = p.told().iter().map(|e| e.kind()).collect();
+    for kind in ["Popups", "Dialog", "Title", "Url", "Refused"] {
+        assert!(!told.contains(&kind), "{kind}: {told:?}");
+    }
+    p.end();
+}
+
 /// The computer's page and a public one that send the person to each other are stopped, and the person is told.
 #[test]
 fn two_pages_that_send_each_other_the_person_are_stopped() {
