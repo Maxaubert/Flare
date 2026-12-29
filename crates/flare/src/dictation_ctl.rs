@@ -246,6 +246,8 @@ pub enum DictMsg {
     LinkState(bool),
     /// Words to paste into the front tab (another copy routed them back).
     PasteFront(String),
+    /// Pastes a remote tab's link gave up on, by tab: this copy's own words among them are copied.
+    Unsent(Vec<(String, Vec<String>)>),
     /// A paste that found the window busy, to try again.
     Paste { session: String, text: String },
     /// A row clicked in the widget (Task 26).
@@ -391,6 +393,27 @@ pub enum PasteOutcome {
     Gone,
     /// The window was busy: try again on the next turn.
     Busy,
+    /// The tab runs on another machine and its link is not up: nothing was written.
+    Away,
+}
+
+/// The link of a tab that runs on another machine, as far as words for it go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FarLink {
+    /// What is written now goes over.
+    Up,
+    /// It is coming up, broke, or its machine does not answer: the screen here is old.
+    Away,
+    /// The session ended; nothing goes over any more.
+    Ended,
+}
+
+/// A tab that runs on another machine: no process here is its agent, so its host's word stands in for the system's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FarTab {
+    pub link: FarLink,
+    /// The agent its host last named (`claude`, `codex`, `agy`), never the one saved with the tab.
+    pub agent: Option<String>,
 }
 
 /// The window, as dictation needs it. UI thread only.
@@ -419,6 +442,10 @@ pub trait DictHost {
     }
     /// This copy's tabs, as the send rules see them.
     fn send_tabs(&self) -> Vec<SendTab>;
+    /// The tab's other machine. `None`: the tab runs here.
+    fn far_tab(&self, _tab: &str) -> Option<FarTab> {
+        None
+    }
     /// A later failure of held words: the taskbar button flashes if the window is not in front (no widget, Max Q6).
     fn flash(&self) {}
     /// Puts words on the clipboard now, on this thread, within a short bound (the quit path: no worker outlives it).
@@ -550,7 +577,14 @@ struct Bridge {
     probe: Arc<dyn AgentProbe>,
     gate: Arc<AtomicBool>,
     wait: Duration,
+    /// This bridge only places held words: one paste, no Enter. For a tab on another machine the host's word for its
+    /// agent then does; a send with an Enter never goes by it, since that word can be seconds old (rule 182).
+    placing: bool,
 }
+
+/// How long words written into a remote tab are remembered: longer than its link keeps typing (30 s) and tries a call.
+const FAR_WORDS_MS: f64 = 180_000.0;
+const FAR_WORDS_MAX: usize = 16;
 
 /// How long a link thread waits for the UI thread before it gives up and answers nothing.
 /// What a failed copy of kept words says when nothing else is on screen.
@@ -573,7 +607,14 @@ impl Bridge {
             probe,
             gate,
             wait: Duration::from_millis(UI_CALL_MS),
+            placing: false,
         }
+    }
+
+    /// For words that are placed with no Enter.
+    fn placing(mut self) -> Self {
+        self.placing = true;
+        self
     }
 
     fn call<T: Send + 'static>(
@@ -636,7 +677,15 @@ impl ClientHost for Bridge {
     }
 
     fn agent_under(&self, id: &str) -> Option<String> {
-        self.probe.agent_under(id)
+        let here = self.probe.agent_under(id);
+        if here.is_some() || !self.placing {
+            return here;
+        }
+        let tab = id.to_string();
+        self.call(move |d| d.host.far_tab(&tab))
+            .flatten()
+            .filter(|f| f.link == FarLink::Up)
+            .and_then(|f| f.agent)
     }
 
     fn pause(&self, ms: u64) {
@@ -774,6 +823,9 @@ pub struct Dict {
     stopped: bool,
     /// The tab in front when the outside recording began: its words are pasted there (`SvcEffect::NoteFront`).
     rec_session: Option<String>,
+    /// The words written into tabs on other machines a short while ago: (tab, words, when). A link can still give them
+    /// up; they are then copied (`DictMsg::Unsent`).
+    far_words: Vec<(String, String, f64)>,
     /// The last paste found its tab gone.
     paste_gone: bool,
     /// The chip's level filter (tape.rs): fast attack, slow release, and the heard total that turns the blob.
@@ -869,6 +921,7 @@ impl Dict {
             widget: None,
             stopped: false,
             rec_session: None,
+            far_words: Vec::new(),
             paste_gone: false,
             blob: BlobLevel::new(),
             chip_end: None,
@@ -1355,6 +1408,7 @@ impl Dict {
                 }
             }
             DictMsg::Paste { session, text } => self.paste(&session, &text),
+            DictMsg::Unsent(news) => self.on_unsent(&news),
             DictMsg::Pick(id) => self.svc_on(SvcEvent::Pick(id)),
             DictMsg::Away => self.svc_on(SvcEvent::Away),
             DictMsg::Copied {
@@ -1811,7 +1865,12 @@ impl Dict {
             return;
         }
         match self.host.paste(session, &clean) {
-            PasteOutcome::Done => {}
+            PasteOutcome::Done => self.note_far(session, &clean),
+            PasteOutcome::Away => {
+                self.keep_words(clean);
+                self.flash_held(flare_dictation::held::toast::NO_LINK.into(), true);
+                self.paste_end = Some(EndKind::Kept);
+            }
             PasteOutcome::Gone => {
                 self.paste_gone = true;
                 // The tab closed under the paste: the words are kept, not dropped.
@@ -1824,6 +1883,54 @@ impl Dict {
                 text: text.to_string(),
             }),
         }
+    }
+
+    /// Words that just went into a tab on another machine: remembered until its link cannot give them up any more.
+    fn note_far(&mut self, tab: &str, words: &str) {
+        if self.host.far_tab(tab).is_none() {
+            return;
+        }
+        let now = self.host.now_ms();
+        self.far_words.retain(|w| now - w.2 < FAR_WORDS_MS);
+        if self.far_words.len() >= FAR_WORDS_MAX {
+            self.far_words.remove(0);
+        }
+        self.far_words.push((tab.into(), words.into(), now));
+    }
+
+    /// The links gave pastes up: this copy's own words among them are copied once, with a toast (rule 224).
+    fn on_unsent(&mut self, news: &[(String, Vec<String>)]) {
+        let bare = |s: &str| s.split_whitespace().collect::<String>();
+        let mut mine: Vec<(String, String, f64)> = Vec::new();
+        for (tab, lost) in news {
+            for l in lost.iter().map(|l| bare(l)).filter(|l| !l.is_empty()) {
+                // A very long text crosses in pieces: a long piece of it stands for the whole.
+                let same = |w: &(String, String, f64)| {
+                    let words = bare(&w.1);
+                    w.0 == *tab && (words == l || (l.len() > 4096 && words.contains(&l)))
+                };
+                if let Some(i) = self.far_words.iter().position(same) {
+                    mine.push(self.far_words.remove(i));
+                }
+            }
+        }
+        let Some(tab) = mine.last().map(|w| w.0.clone()) else {
+            return;
+        };
+        self.host
+            .crumb("dictate-held", &[("unsent", json!(mine.len()))]);
+        let label = self
+            .host
+            .send_tabs()
+            .into_iter()
+            .find(|t| t.id == tab)
+            .map_or_else(|| "the tab".to_string(), |t| t.label);
+        let words: Vec<&str> = mine.iter().map(|w| w.1.as_str()).collect();
+        self.keep_words(words.join(flare_dictation::held::WAITING_JOIN));
+        let (message, warn) =
+            flare_dictation::held::toast::copied(flare_dictation::held::Why::Refused, &label);
+        self.flash_held(message, warn);
+        self.host.flash();
     }
 
     // ---- media ----
@@ -2341,6 +2448,14 @@ pub fn tab_gone(id: &str) {
         return;
     }
     with_dict(|d| d.on_tab_gone(id));
+}
+
+/// The remote tabs' links gave these pastes up: dictation looks for its own words among them, on the next turn of the
+/// event loop.
+pub fn words_unsent(news: Vec<(String, Vec<String>)>) {
+    if armed() {
+        make_post()(DictMsg::Unsent(news));
+    }
 }
 
 /// The window lost the keyboard focus.
@@ -3443,6 +3558,9 @@ impl AppHost {
             let Some(h) = c.handle_of(tab) else {
                 return PasteOutcome::Gone;
             };
+            if away(&c, tab) {
+                return PasteOutcome::Away;
+            }
             write(&h);
             return PasteOutcome::Done;
         }
@@ -3453,12 +3571,20 @@ impl AppHost {
         let Some(h) = c.handle_of(tab) else {
             return PasteOutcome::Gone;
         };
+        if away(&c, tab) {
+            return PasteOutcome::Away;
+        }
         write(&h);
         if h.shell_id().is_some() {
             c.dictated_into(tab);
         }
         PasteOutcome::Done
     }
+}
+
+/// The tab runs on another machine and what is written now would wait for its link, or go nowhere.
+fn away(c: &AppCtl, tab: &str) -> bool {
+    c.dictation_far(tab).is_some_and(|f| f.link != FarLink::Up)
 }
 
 /// The window as dictation gets it.
@@ -3514,6 +3640,12 @@ impl DictHost for AppHost {
             Ok(c) => c.dictation_tabs(),
             Err(_) => Vec::new(),
         }
+    }
+
+    fn far_tab(&self, tab: &str) -> Option<FarTab> {
+        let rc = self.ctl.upgrade()?;
+        let c = rc.try_borrow().ok()?;
+        c.dictation_far(tab)
     }
 
     fn prompt_box(&self, tab: &str, kind: &str) -> PromptBox {
@@ -6584,6 +6716,7 @@ mod tests {
                 probe: Arc::new(FakeProbe),
                 gate: Arc::clone(gate),
                 wait: Duration::from_millis(wait_ms),
+                placing: false,
             },
             q,
         )
@@ -7493,6 +7626,70 @@ pub(crate) mod fixture {
     use super::*;
     use flare_dictation::store::{Failure, Fetch, Item, Kind, StoreConfig};
     use std::sync::atomic::AtomicUsize;
+
+    /// The dictation of a test's window: the real window host and the real look at a tab's process, with no machinery
+    /// of its own (no microphone, no engine).
+    pub(crate) struct WindowDict {
+        d: Dict,
+        inbox: Arc<Mutex<std::collections::VecDeque<DictMsg>>>,
+    }
+
+    impl WindowDict {
+        pub(crate) fn new(ctl: &Rc<RefCell<AppCtl>>, app: &AppWindow) -> Self {
+            let inbox: Arc<Mutex<std::collections::VecDeque<DictMsg>>> = Arc::default();
+            let q = Arc::clone(&inbox);
+            let mgr = ctl.borrow().dictation_inputs().mgr;
+            let d = Dict::new(DictDeps {
+                host: window_host(ctl, app),
+                post: Arc::new(move |m| q.lock().unwrap().push_back(m)),
+                make_parts: Box::new(|| unreachable!("dictation stays off")),
+                kv: Rc::new(|_| None),
+                probe: Arc::new(MgrProbe(mgr)),
+                opts: DictOpts {
+                    e2e: true,
+                    self_pid: 4242,
+                    me_name: "Flare (Dev)".into(),
+                },
+            });
+            WindowDict { d, inbox }
+        }
+
+        /// Words heard with tab `tab` in front.
+        pub(crate) fn dictate(&mut self, tab: &str, text: &str) {
+            self.d.paste(tab, text);
+        }
+
+        /// Words picked for tab `tab` from another app while it asks: they go with an Enter once it is answered.
+        pub(crate) fn pick(&mut self, tab: &str, text: &str) {
+            let t = self.d.host.send_tabs().into_iter().find(|t| t.id == tab);
+            let t = t.expect("a tab of the list");
+            let who = t.session.clone();
+            let mode = flare_dictation::held::HoldMode::Send;
+            assert!(self.d.hold_words(&t, text.into(), who, mode));
+        }
+
+        pub(crate) fn unsent(&mut self, news: Vec<(String, Vec<String>)>) {
+            self.d.on_msg(DictMsg::Unsent(news));
+        }
+
+        /// What the workers posted, then one look at the held tabs.
+        pub(crate) fn turn(&mut self) {
+            loop {
+                let m = self.inbox.lock().unwrap().pop_front();
+                let Some(m) = m else { break };
+                self.d.on_msg(m);
+            }
+            self.d.on_timer(TimerKey::Held);
+        }
+
+        pub(crate) fn held(&self) -> usize {
+            self.d.held_now().len()
+        }
+
+        pub(crate) fn note(&self) -> String {
+            self.d.view.held_note.clone()
+        }
+    }
 
     /// The SHA-256 of "hello".
     const HELLO: &str = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";

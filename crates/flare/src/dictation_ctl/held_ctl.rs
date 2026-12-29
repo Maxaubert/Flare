@@ -12,7 +12,7 @@ use flare_dictation::held::{self, Delivered, Held, HoldMode, Holding, Look, Step
 use flare_dictation::route::{self, Deliver, PromptBox, SendDecision, SendTab};
 use serde_json::json;
 
-use super::{Bridge, Dict, DictHost, DictMsg, TimerKey};
+use super::{Bridge, Dict, DictHost, DictMsg, FarLink, TimerKey};
 use flare_dictation::tape::EndKind;
 
 /// How a held tab looks now: the hub's mark, its agent and session, and the agent's prompt box.
@@ -20,6 +20,12 @@ fn look(tabs: &[SendTab], h: &Held, host: &dyn DictHost) -> Look {
     let Some(t) = tabs.iter().find(|t| t.id == h.tab) else {
         return Look::Gone;
     };
+    // What a remote tab shows without its link is old, and what is written then is dropped after a while: wait.
+    match host.far_tab(&h.tab).map(|f| f.link) {
+        Some(FarLink::Ended) => return Look::Ended,
+        Some(FarLink::Away) => return Look::Asking,
+        Some(FarLink::Up) | None => {}
+    }
     if t.agent.as_deref() != Some(h.agent.as_str()) {
         return Look::Ended;
     }
@@ -230,6 +236,10 @@ impl Dict {
             Arc::clone(&self.probe),
             Arc::clone(&self.held_gate),
         );
+        let bridge = match h.mode {
+            HoldMode::Send => bridge,
+            HoldMode::Place => bridge.placing(),
+        };
         let post = Arc::clone(&self.post);
         let how = match h.mode {
             HoldMode::Send => Deliver::Send,
@@ -277,7 +287,12 @@ impl Dict {
         let how = match &decision {
             SendDecision::Ok(_) | SendDecision::Typed(_) => Delivered::Sent,
             SendDecision::Wait(_) | SendDecision::Held(_) => Delivered::Again,
-            SendDecision::No(r) if r.ends_with(&route::ended("")) => Delivered::Ended,
+            // No process of a tab on another machine can be looked at from here: not found is not ended.
+            SendDecision::No(r)
+                if r.ends_with(&route::ended("")) && self.host.far_tab(tab).is_none() =>
+            {
+                Delivered::Ended
+            }
             SendDecision::No(r) if r == "that tab has closed" => Delivered::Closed,
             SendDecision::No(_) => Delivered::Refused,
         };
@@ -296,6 +311,9 @@ impl Dict {
         if let SendDecision::No(r) = &decision {
             // The reason goes to the log only; the toast stays short (spec 4.1).
             self.host.crumb("dictate-held", &[("why", json!(r))]);
+        }
+        if how == Delivered::Sent {
+            self.note_far(tab, &h.text);
         }
         let now = self.host.now_ms();
         let steps = self.holds.answered(tab, round, how, now);
@@ -358,7 +376,7 @@ impl Dict {
     }
 
     /// A short toast in the window, then the held one again (or nothing).
-    fn flash_held(&mut self, message: String, warn: bool) {
+    pub(super) fn flash_held(&mut self, message: String, warn: bool) {
         let ms = if warn {
             toast::WARN_MS
         } else if message.starts_with("Sent to ") {
