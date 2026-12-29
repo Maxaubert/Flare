@@ -25,6 +25,11 @@ pub fn start_folder(folder: &Path) -> Result<PathBuf, Bad> {
     if !plain.is_absolute() || !plain.is_dir() {
         return Err(Bad::Missing);
     }
+    // Without that prefix Windows drops a dot or a space at a name's end: that is another folder, and nobody said yes to it.
+    #[cfg(windows)]
+    if plain != folder && std::fs::canonicalize(&plain).ok() != std::fs::canonicalize(folder).ok() {
+        return Err(Bad::Missing);
+    }
     #[cfg(windows)]
     if std::os::windows::ffi::OsStrExt::encode_wide(plain.as_os_str()).count() > LONGEST {
         return Err(Bad::TooLong);
@@ -87,6 +92,22 @@ mod tests {
             // As text: two paths that are written differently can be equal.
             let got = got.map(|p| p.to_string_lossy().into_owned());
             assert_eq!(got.as_deref(), Ok(is), "{said}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_never_turns_into_another_one() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let long = dir.path().to_string_lossy();
+        let own = |name: &str| PathBuf::from(format!(r"\\?\{long}\{name}"));
+        for name in ["a", "a ", "a."] {
+            std::fs::create_dir(own(name)).expect("a folder");
+        }
+        assert_eq!(start_folder(&own("a")), Ok(dir.path().join("a")));
+        for name in ["a ", "a."] {
+            assert_eq!(start_folder(&own(name)), Err(Bad::Missing), "{name:?}");
+            std::fs::remove_dir(own(name)).expect("it goes");
         }
     }
 

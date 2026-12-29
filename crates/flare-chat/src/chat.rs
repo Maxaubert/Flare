@@ -113,6 +113,9 @@ fn refusal(r: &Refusal) -> String {
             let who = if of.is_empty() { "A tool" } else { of };
             format!("{who} sent a form. The chat cannot show forms, so it got no answer.")
         }
+        Refusal::Answers => {
+            "A command needed an answer that the chat cannot give, so it got a no.".into()
+        }
         Refusal::Model { id, why } => {
             format!(
                 "The model {id} was refused, so the one before stays{}",

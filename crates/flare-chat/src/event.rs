@@ -74,6 +74,8 @@ pub enum Event {
 pub enum Refusal {
     /// A form or a page of this server ("" when it has no name): nobody here can show it, so it got no answer.
     Form(String),
+    /// A question that takes none of the answers that a chat can give. It got a no.
+    Answers,
     /// The model that was picked, and why not.
     Model {
         id: String,

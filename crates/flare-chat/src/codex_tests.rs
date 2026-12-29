@@ -956,6 +956,56 @@ fn a_used_up_limit_is_said_with_the_time_that_codex_gave() {
 }
 
 #[test]
+fn a_yes_for_the_chat_is_offered_only_when_codex_takes_it() {
+    let mut c = in_turn();
+    let how = "item/commandExecution/requestApproval";
+    let with = |all: Value| json!({"command": "dir", "availableDecisions": all});
+    for (n, all, offered) in [
+        (1, Value::Null, true),
+        (2, json!(["accept", "acceptForSession", "decline"]), true),
+        (3, json!(["accept", "cancel"]), false),
+    ] {
+        let e = ask(&mut c, &json!(n), how, with(all));
+        assert_eq!(!permission(&e).3.is_empty(), offered, "{n}");
+        let id = c.ask_id(&json!(n));
+        assert_eq!(c.reply(&id, &Reply::AllowForChat), offered, "{n}");
+    }
+}
+
+#[test]
+fn a_no_and_a_yes_are_ones_that_codex_takes() {
+    let mut c = in_turn();
+    let how = "item/commandExecution/requestApproval";
+    let amend = json!({"acceptWithExecpolicyAmendment": {"execpolicy_amendment": ["dir"]}});
+    for (n, all, no) in [
+        (1, Value::Null, "decline"),
+        (2, json!(["accept", "decline", "cancel"]), "decline"),
+        (3, json!(["accept", amend, "cancel"]), "cancel"),
+        // It has to hear a no all the same.
+        (4, json!(["accept"]), "decline"),
+    ] {
+        let p = json!({"command": "dir", "availableDecisions": all});
+        permission(&ask(&mut c, &json!(n), how, p));
+        let id = c.ask_id(&json!(n));
+        assert!(c.reply(&id, &Reply::Deny));
+        let is = json!({"id": n, "result": {"decision": no}});
+        assert_eq!(sent(&mut c), [is], "{n}");
+    }
+    // With no plain yes nothing is asked, and nothing waits.
+    for (n, all, no) in [
+        (5, json!([amend, "cancel"]), "cancel"),
+        (6, json!(["acceptForSession", "decline"]), "decline"),
+        (7, json!([]), "decline"),
+    ] {
+        let p = json!({"command": "dir", "availableDecisions": all});
+        let e = ask(&mut c, &json!(n), how, p);
+        assert_eq!(e, [Event::Refused(Refusal::Answers)], "{n}");
+        let is = json!({"id": n, "result": {"decision": no}});
+        assert_eq!(sent(&mut c), [is], "{n}");
+    }
+}
+
+#[test]
 fn no_instructions_leave_the_persons_own_alone() {
     for (says, sent) in [("", None), ("Be brief", Some("Be brief"))] {
         let mut c = Codex::new(Start {

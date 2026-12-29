@@ -444,6 +444,18 @@ fn a_codex_tab_that_closes_leaves_nothing_behind_also_in_a_start() {
 }
 
 #[test]
+fn each_agent_is_looked_for_by_its_own_name() {
+    let out = Outside {
+        find: Arc::new(|_| Some("claude".into())),
+        find_codex: Arc::new(|_| Some("codex".into())),
+        ..Outside::real()
+    };
+    for (codex, name) in [(false, "claude"), (true, "codex")] {
+        assert_eq!(out.finds(codex, Path::new("home")), Some(name.into()));
+    }
+}
+
+#[test]
 fn the_test_switch_can_open_codex() {
     let r = window_with_chats();
     {

@@ -193,7 +193,7 @@ impl Outside {
         }
     }
 
-    fn finds(&self, codex: bool, home: &Path) -> Option<PathBuf> {
+    pub fn finds(&self, codex: bool, home: &Path) -> Option<PathBuf> {
         let find = if codex { &self.find_codex } else { &self.find };
         find(home)
     }

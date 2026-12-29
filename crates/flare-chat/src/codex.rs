@@ -604,14 +604,21 @@ impl Codex {
     fn asks(&mut self, id: &Value, method: &str, p: &Value) -> Vec<Event> {
         let pick = |s: &str| json!({"decision": s});
         let (kind, how) = match method {
-            "item/commandExecution/requestApproval" => (
-                command(p),
-                How::Pick(
-                    pick("accept"),
-                    Some(pick("acceptForSession")),
-                    pick("decline"),
-                ),
-            ),
+            "item/commandExecution/requestApproval" => {
+                // A no is always possible. This one ends the turn too, and Codex may offer no other.
+                let no = if !takes(p, "decline") && takes(p, "cancel") {
+                    pick("cancel")
+                } else {
+                    pick("decline")
+                };
+                if !takes(p, "accept") {
+                    self.reply_raw(id, &no);
+                    return vec![Event::Refused(Refusal::Answers)];
+                }
+                let session = takes(p, "acceptForSession").then(|| pick("acceptForSession"));
+                let kind = command(p, session.is_some());
+                (kind, How::Pick(pick("accept"), session, no))
+            }
             "item/fileChange/requestApproval" => {
                 // Of the same thread, and with something in it: a yes for more than once is only for what the person can
                 // read.
@@ -985,7 +992,18 @@ const KNOWN: [&str; 10] = [
     "reason",
 ];
 
-fn command(p: &Value) -> AskKind {
+/// Codex names the decisions "the client may present for this prompt" (its schema, 0.180.0). With no list it takes each
+/// one, as an older Codex does.
+fn takes(p: &Value, decision: &str) -> bool {
+    match &p["availableDecisions"] {
+        Value::Null => true,
+        all => all
+            .as_array()
+            .is_some_and(|a| a.iter().any(|d| d == decision)),
+    }
+}
+
+fn command(p: &Value, session: bool) -> AskKind {
     let mut detail = Vec::new();
     let mut put = |k: &str, v: &Value| {
         if let Some(v) = v.as_str().filter(|v| !v.is_empty()) {
@@ -1026,11 +1044,14 @@ fn command(p: &Value) -> AskKind {
         }
         .into(),
         detail,
-        for_chat: vec![match host {
-            Some(h) => format!("Connections to {}", shown(h)),
-            None if p["additionalPermissions"].is_null() => "This same command, again".into(),
-            None => "This same command, again, with the rights shown here".into(),
-        }],
+        for_chat: session
+            .then(|| match host {
+                Some(h) => format!("Connections to {}", shown(h)),
+                None if p["additionalPermissions"].is_null() => "This same command, again".into(),
+                None => "This same command, again, with the rights shown here".into(),
+            })
+            .into_iter()
+            .collect(),
     }
 }
 
