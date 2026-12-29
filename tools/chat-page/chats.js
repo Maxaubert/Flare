@@ -2,10 +2,10 @@
 // Recorded chats for the dev page: what the app sends for each state (docs/surfaces/chat-page.md).
 const CHATS = (() => {
   const models = [['opus', 'Opus 5.6', 'For the hard work'], ['fable', 'Fable 5.2', ''], ['sonnet', 'Sonnet 5.6', ''], ['haiku', 'Haiku 5.5', 'Quick']].map(([id, name, about]) => ({ id, name, about }));
-  const modes = [['default', 'Supervised'], ['acceptEdits', 'Auto-accept edits'], ['auto', 'Auto'], ['bypassPermissions', 'Full access']].map(([id, name]) => ({ id, name }));
+  const modes = [['default', 'Supervised', 'Ask before commands and file changes.'], ['acceptEdits', 'Auto-accept edits', 'Auto-approve edits, ask before other actions.'], ['auto', 'Auto', 'Approve routine actions, ask about others.'], ['bypassPermissions', 'Full access', 'Allow commands and edits without prompts.']].map(([id, name, about]) => ({ id, name, about }));
   const commands = [['compact', 'Make the history shorter', ''], ['context', 'Show what fills the context', ''], ['init', 'Write a file with what the project is', ''], ['review', 'Look at the changes', '[branch]']].map(([name, about, args]) => ({ name, about, args }));
   const head = {
-    agent: 'claude', title: 'Smooth tide chart', folder: 'tidemark', state: 'idle', since: null, error: '', model: 'opus', models, mode: 'default', modes,
+    agent: 'claude', title: 'Smooth tide chart', folder: 'tidemark', state: 'idle', since: null, error: '', model: 'opus', model_name: 'Opus 5.6', models, mode: 'default', modes,
     context: { used: 62000, max: 200000 }, commands, asks: [], switch: 'ready', older: false, from: 0, plan: null,
   };
   const step = (id, kind, title, input = [], more = {}) => ({ id, kind, title, input, cut: false, ok: true, diffs: [], ...more });
@@ -84,7 +84,7 @@ I also switched between all 14 harbours by hand. Want me to open a pull request?
       questions: () => make([me, live()], { state: 'needs', since: 101000, asks: [three] }),
       menu: () => make([me, done]),
       changes: () => make([me, done]),
-      plan: () => make([me, live(text('Here is what I would do.'))], { state: 'needs', since: 41000, mode: 'plan', modes: [...modes, { id: 'plan', name: 'Plan' }], asks: [plan] }),
+      plan: () => make([me, live(text('Here is what I would do.'))], { state: 'needs', since: 41000, mode: 'plan', modes: [...modes, { id: 'plan', name: 'Plan', about: 'Make a plan first and change nothing.' }], asks: [plan] }),
       slash: () => make([me, done]),
       files: () => make([me, done]),
       waits: () => make([me, live(), { ...me, id: 'm2', text: 'Also test the archive.', files: ['tides.csv'], waits: true }], { state: 'working', since: 12000, switch: 'waits', plan: { steps: [{ text: 'Read the chart code', state: 'done' }, { text: 'Keep the last scale', state: 'doing' }, { text: 'Test the switch', state: 'todo' }] } }),

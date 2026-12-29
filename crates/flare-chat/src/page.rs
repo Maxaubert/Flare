@@ -15,7 +15,8 @@ use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
 
 use crate::chat::{Chat, Item, Part, State, Step, Unsent};
-use crate::event::{Ask, AskKind, End, Mode, Question, Reply};
+use crate::event::{Ask, AskKind, End, Mode, ModelOffer, Question, Reply};
+use crate::offers::model_name;
 use crate::step::Diff;
 
 /// The longest message of the person's, in characters.
@@ -339,6 +340,7 @@ pub enum Todo {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Head {
     pub agent: Agent,
+    /// The name that the person gave the chat. Empty: the first message is its title ([`title_of`]).
     pub title: String,
     /// The folder's last part.
     pub folder: String,
@@ -350,6 +352,8 @@ pub struct Head {
     /// chat's ([`Chat::pick_model`]) and goes over it.
     pub model: String,
     pub models: Vec<Model>,
+    /// For the id of a row of `models`: the id of the model that answers then ([`Head::set_models`]).
+    pub resolves: Vec<(String, String)>,
     /// The modes to pick from. The one that is on comes from the chat.
     pub modes: Vec<Mode>,
     /// The modes a yes to a plan can start.
@@ -384,6 +388,69 @@ impl Head {
         }
     }
 
+    /// The models that the tool says it has, by the names that people know.
+    pub fn set_models(&mut self, all: &[ModelOffer]) {
+        let row = |m: &ModelOffer| {
+            let known = m.resolves.contains("claude-") || m.id.contains("claude-");
+            Model {
+                id: m.id.clone(),
+                name: match m.id.as_str() {
+                    // Which one that is stands in its line below.
+                    "default" => "Default".to_string(),
+                    id if known && m.resolves.is_empty() => model_name(id),
+                    _ if known => model_name(&m.resolves),
+                    id if m.name.is_empty() => model_name(id),
+                    _ => m.name.clone(),
+                },
+                about: m.about.clone(),
+            }
+        };
+        self.models = all.iter().map(row).collect();
+        let known = all.iter().filter(|m| !m.resolves.is_empty());
+        self.resolves = known.map(|m| (m.id.clone(), m.resolves.clone())).collect();
+    }
+
+    /// The id of the model that answers for the id `said`: a pick, or what the tool said it runs.
+    fn runs<'a>(&'a self, said: &'a str) -> &'a str {
+        let of = self.resolves.iter().find(|(id, _)| id == said);
+        of.map_or(said, |(_, r)| r)
+    }
+
+    /// The row of `models` that is on. A tool names what it runs by another id than the rows do.
+    fn row(&self, said: &str) -> Option<&Model> {
+        if said.is_empty() {
+            return None;
+        }
+        let of = |want: &str| self.models.iter().find(|m| m.id == want);
+        let is = |default: bool| {
+            let mut all = self.resolves.iter();
+            all.find(|(id, r)| r == said && (id == "default") == default)
+        };
+        // With nothing picked it is the person's own default.
+        let named = is(true).or_else(|| is(false));
+        of(said)
+            .or_else(|| of(&named?.0))
+            // An alias whose model is not known: "opus" for "claude-opus-5-6".
+            .or_else(|| {
+                let family = |m: &&Model| {
+                    self.runs(&m.id) == m.id && said.split('-').skip(1).any(|w| w == m.id)
+                };
+                self.models.iter().find(family)
+            })
+    }
+
+    /// The model `said` by the name that people know.
+    pub fn name_of_model(&self, said: &str) -> String {
+        let runs = self.runs(said);
+        if runs == said
+            && !said.contains("claude-")
+            && let Some(m) = self.models.iter().find(|m| m.id == said)
+        {
+            return m.name.clone();
+        }
+        model_name(runs)
+    }
+
     /// The person may pick only what the chat offers.
     pub fn offers_model(&self, id: &str) -> bool {
         self.models.iter().any(|m| m.id == id)
@@ -393,6 +460,38 @@ impl Head {
         let all = &self.modes;
         all.iter().find(|m| m.name() == id).cloned()
     }
+}
+
+/// What Claude Code takes before it said its own list: its names for the newest of each family.
+pub fn claude_models() -> Vec<Model> {
+    let row = |id: &str| Model {
+        id: id.to_string(),
+        name: model_name(id),
+        about: String::new(),
+    };
+    ["opus", "sonnet", "haiku"].map(row).to_vec()
+}
+
+/// The longest title made of a message, in characters.
+const TITLE_MAX: usize = 60;
+
+/// A chat without a name of its own is called by its first message.
+pub fn title_of(chat: &Chat) -> String {
+    let first = chat.items.iter().find_map(|i| match i {
+        Item::Mine {
+            text,
+            unsent: false,
+            ..
+        } if !text.trim().is_empty() => Some(text),
+        _ => None,
+    });
+    let Some(text) = first else {
+        return String::new();
+    };
+    // A message can be very long, and this is asked for again and again.
+    let start: String = text.trim_start().chars().take(TITLE_MAX * 4).collect();
+    let one: Vec<&str> = start.split_whitespace().collect();
+    crate::claude::cut(&one.join(" "), TITLE_MAX)
 }
 
 /// A mode in the words of the page.
@@ -408,9 +507,22 @@ pub fn mode_name(m: &Mode) -> &str {
     }
 }
 
+/// What a mode does, in a line.
+fn mode_about(m: &Mode) -> &str {
+    match m {
+        Mode::Ask => "Ask before commands and file changes.",
+        Mode::AcceptEdits => "Auto-approve edits, ask before other actions.",
+        Mode::Plan => "Make a plan first and change nothing.",
+        Mode::Auto => "Approve routine actions, ask about others.",
+        Mode::DontAsk => "Refuse what your settings do not allow.",
+        Mode::Bypass => "Allow commands and edits without prompts.",
+        Mode::Other(_) => "",
+    }
+}
+
 fn modes(all: &[Mode]) -> Value {
     all.iter()
-        .map(|m| json!({"id": m.name(), "name": mode_name(m)}))
+        .map(|m| json!({"id": m.name(), "name": mode_name(m), "about": mode_about(m)}))
         .collect()
 }
 
@@ -739,6 +851,14 @@ fn rest(chat: &Chat, head: &Head) -> Value {
         .iter()
         .map(|m| json!({"id": m.id, "name": m.name, "about": m.about}))
         .collect();
+    let model = chat.model_pick().unwrap_or(&head.model);
+    // The one that is on always has its row, also when nobody can pick it.
+    let mut all = head.modes.clone();
+    all.extend(chat.mode.clone().filter(|m| !all.contains(m)));
+    let title = match head.title.as_str() {
+        "" => title_of(chat),
+        t => t.to_string(),
+    };
     let commands: Vec<Value> = chat
         .commands
         .iter()
@@ -779,10 +899,11 @@ fn rest(chat: &Chat, head: &Head) -> Value {
     };
     json!({
         "agent": agent,
-        "title": head.title, "folder": head.folder, "state": state,
+        "title": title, "folder": head.folder, "state": state,
         "error": head.failed.as_deref().unwrap_or_default(),
-        "model": chat.model_pick().unwrap_or(&head.model), "models": models,
-        "mode": chat.mode.as_ref().map_or("", Mode::name), "modes": modes(&head.modes),
+        "model": head.row(model).map_or(model, |m| &m.id), "models": models,
+        "model_name": head.name_of_model(model),
+        "mode": chat.mode.as_ref().map_or("", Mode::name), "modes": modes(&all),
         "context": context, "commands": commands, "offers": offers, "asks": asks, "plan": plan,
         "switch": match head.switch { Switch::None => "none", Switch::Ready => "ready", Switch::Waits => "waits" },
     })

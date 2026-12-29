@@ -114,6 +114,7 @@ fn refusal(r: &Refusal) -> String {
             format!("{who} sent a form. The chat cannot show forms, so it got no answer.")
         }
         Refusal::Model { id, why } => {
+            let id = crate::offers::model_name(id);
             format!(
                 "The model {id} was refused, so the one before stays{}",
                 short(why)
@@ -297,6 +298,10 @@ impl Chat {
             Event::Mode(m) => self.mode = Some(m),
             Event::Model(id) => {
                 self.wanted.take_if(|w| *w == id);
+                // How much the other one takes comes with its first answer.
+                if self.picked.as_ref() != Some(&id) {
+                    self.usage.window = None;
+                }
                 self.picked = Some(id);
             }
             Event::Refused(r) => {
@@ -312,7 +317,7 @@ impl Chat {
                 }
             }
             // The app reads what it knows of these.
-            Event::Other { .. } => {}
+            Event::Other { .. } | Event::Models(_) => {}
             Event::Commands(c) => self.commands = c,
             Event::Took(id) => {
                 let before = self.sent.len() + self.stopped.len();

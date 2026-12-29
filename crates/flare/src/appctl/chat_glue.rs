@@ -46,8 +46,11 @@ mod on {
 
     use flare_agent::indicator::ChatMark;
     use flare_agent::kinds::AgentKind;
+    use flare_chat::Mode;
     use flare_chat::page::{Req, Theme, document, parse};
-    use flare_settings::chat_prefs::{NewAgentTab, folder_trusted, new_agent_tab, trust_folder};
+    use flare_settings::chat_prefs::{
+        NewAgentTab, chat_mode, folder_trusted, keep_chat_mode, new_agent_tab, trust_folder,
+    };
     use flare_shells::first::FirstStart;
     use flare_tabs::restore::ChatTab;
     use flare_theme::fonts::base_font_px;
@@ -144,7 +147,12 @@ mod on {
                 let folder = all.iter().find(|t| t.id == tab).map(|t| t.cwd.clone());
                 let folder = folder.unwrap_or_default();
                 let session = chat.session.clone();
-                desk.borrow_mut().open(tab, chat.agent, session, &folder);
+                let mode = session.as_deref().and_then(|s| chat_mode(&self.prefs, s));
+                let mut d = desk.borrow_mut();
+                d.open(tab, chat.agent, session, &folder);
+                if let Some(m) = mode {
+                    d.mode_was(tab, Mode::from_name(&m));
+                }
             }
             true
         }
@@ -253,6 +261,8 @@ mod on {
                 Req::Reply(id, how) => desk.borrow_mut().reply(tab, &id, &how, now),
                 Req::Draft(text) => desk.borrow_mut().draft_is(tab, text),
                 Req::Commands => desk.borrow_mut().commands(tab),
+                Req::Model(id) => desk.borrow_mut().pick_model(tab, &id),
+                Req::Mode(id) => desk.borrow_mut().pick_mode(tab, &id, now),
                 Req::Older => {
                     let older = desk.borrow_mut().older(tab);
                     if let Some(m) = older {
@@ -272,12 +282,7 @@ mod on {
                 Req::PickFiles | Req::Paste | Req::Open { .. } => self.ask_note(CHAT_CANNOT),
                 // The view fills a page that is new by itself. The others are for controls that the page has only when the
                 // chat offers them, and the app's shortcuts reach the window by themselves.
-                Req::Ready
-                | Req::DropFile(_)
-                | Req::Model(_)
-                | Req::Mode(_)
-                | Req::Side(_)
-                | Req::Key { .. } => {}
+                Req::Ready | Req::DropFile(_) | Req::Side(_) | Req::Key { .. } => {}
             }
         }
 
@@ -311,6 +316,7 @@ mod on {
                         self.set_tab_chat(&tab, Some(ChatTab { agent, session }));
                     }
                 }
+                Act::Mode(session, mode) => keep_chat_mode(&self.prefs, &session, mode.name()),
                 Act::Trust(folder) => trust_folder(&self.prefs, &folder),
                 Act::Touch(tab) => self.chat_touch(desk, &tab),
                 Act::Insert(tab, words) => {
@@ -363,7 +369,7 @@ mod on {
             let (says, context, model) = {
                 let mut d = desk.borrow_mut();
                 let says = d.says(tab);
-                (says, d.context(tab), d.model(tab).map(str::to_string))
+                (says, d.context(tab), d.model_name(tab))
             };
             if let Some((mark, ask)) = says {
                 let limit = matches!(&mark, ChatMark::Failed { kind: Some(k) } if k == LIMIT);
@@ -377,8 +383,7 @@ mod on {
                 }
             }
             self.set_context(tab, context.map_or(ContextNews::Forget, ContextNews::Used));
-            if let Some(id) = model {
-                let name = flare_ctl::text::name_of_model(&id).unwrap_or(id);
+            if let Some(name) = model {
                 let news = AboutNews {
                     model: WordNews::Is(flare_ctl::text::clean_text(&name, 40)),
                     effort: WordNews::Keep,
@@ -575,6 +580,7 @@ mod on {
                 return;
             }
             let now = self.now();
+            self.chat_title(desk, &tab);
             let all = desk.borrow_mut().news(&tab, now);
             for m in all {
                 self.web.chat_post(&m.to_string());
@@ -648,22 +654,47 @@ mod on {
             }
         }
 
+        /// The chat's title is the name that the person gave the tab. An automatic one is only the folder again, which
+        /// stands beside it. True: it changed.
+        fn chat_title(&self, desk: &RefCell<Desk>, tab: &str) -> bool {
+            let name = self.model.name_of(tab).unwrap_or_default();
+            let mut d = desk.borrow_mut();
+            let Some(t) = d.talk_mut(tab).filter(|t| t.head.title != name) else {
+                return false;
+            };
+            t.head.title = name.to_string();
+            true
+        }
+
+        /// The person may have named the tab whose chat the page draws.
+        pub(in crate::appctl) fn chat_named(&mut self) {
+            let Some(desk) = self.desk() else { return };
+            let tab = desk.borrow().page.chat().to_string();
+            if !tab.is_empty() && self.chat_title(&desk, &tab) {
+                self.chat_touch(&desk, &tab);
+            }
+        }
+
+        /// New tabs of this window are chats: the person chose it, and this computer can show one.
+        pub(in crate::appctl) fn new_tabs_are_chats(&self) -> bool {
+            // The page of a chat has no place in a Mac's window yet.
+            !cfg!(target_os = "macos")
+                && self.chats.is_some()
+                && new_agent_tab(&self.prefs) == NewAgentTab::Chat
+        }
+
         /// The page wants the chat of `tab`: all of it, with its draft.
         pub(in crate::appctl) fn chat_fill(&mut self, tab: &str) {
             let Some(desk) = self.desk() else { return };
             if !self.chat_open(&desk, tab) {
                 return;
             }
-            let at = self.model.state.tabs.iter().position(|t| t.id == tab);
-            let title = at.and_then(|i| self.model.labels().get(i).cloned());
+            self.chat_title(&desk, tab);
             let theme = self.chat_theme();
             let now = self.now();
             let (all, draft) = {
                 let mut d = desk.borrow_mut();
                 d.page.show(tab);
-                if let Some(t) = d.talk_mut(tab) {
-                    t.head.title = title.unwrap_or_default();
-                }
                 let draft = d.draft_shown(tab);
                 (d.news(tab, now), draft)
             };

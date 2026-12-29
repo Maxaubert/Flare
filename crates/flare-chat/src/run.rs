@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use flare_shells::env::{CtlEnv, Env, PluginEnv, pty_env};
 
 use crate::attach::Attachments;
-use crate::event::{Command as Offer, Event, Mode, Reply};
+use crate::event::{Command as Offer, Event, Mode, ModelOffer, Reply};
 use crate::tree::Tree;
 
 /// Longest line taken from a tool (a picture in a step's result is one line). A longer one ends the process.
@@ -356,7 +356,14 @@ pub fn forget_codex(place: &Place, of: &Path, max: Duration) -> Result<usize, St
     })
 }
 
-/// The commands and skills that Claude Code has in the folder of `place`, before a word is said to it. As [`forget_codex`]
+/// What Claude Code offers before a word is said to it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Offered {
+    pub commands: Vec<Offer>,
+    pub models: Vec<ModelOffer>,
+}
+
+/// The commands, skills and models that Claude Code has in the folder of `place`. As [`forget_codex`]
 /// waits. It keeps no session, but `-p` runs the folder's own hooks and MCP servers and asks nobody: only for a folder
 /// that the person trusts, and with an [`environment`] that has no tab in it, or its start hooks speak for that tab.
 /// `enough` is asked again and again: once it says yes, the process is ended.
@@ -364,15 +371,20 @@ pub fn claude_commands(
     place: &Place,
     max: Duration,
     enough: &dyn Fn() -> bool,
-) -> Result<Vec<Offer>, String> {
+) -> Result<Offered, String> {
     let mut talk = crate::claude::ClaudeTalk::default();
+    let mut models = Vec::new();
     talk.hello();
     let first = talk.lines().concat();
     let args = crate::claude::ASK_ARGS.map(String::from);
     small_talk(place, &args, first, max, enough, |l| {
         for e in talk.line(l) {
             match e {
-                Event::Commands(all) => return Err(Ok(all)),
+                Event::Models(all) => models = all,
+                Event::Commands(commands) => {
+                    let models = std::mem::take(&mut models);
+                    return Err(Ok(Offered { commands, models }));
+                }
                 Event::Other { kind, .. } if kind == "control_response/error" => {
                     return Err(Err("it did not say its commands".into()));
                 }

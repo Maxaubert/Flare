@@ -9,6 +9,11 @@ const NEW_TABS: &str = "flare.chat.newTabs";
 const FOLDERS: &str = "flare.chat.folders";
 /// The folders kept of [`trust_folder`]; the oldest goes first, and is asked about again.
 const FOLDERS_MAX: usize = 500;
+/// A line for each session: its id and its mode, the newest last.
+const MODES: &str = "flare.chat.modes";
+const MODES_MAX: usize = 500;
+/// The mode that asks nothing is not among them: it is on again only when the person's own settings or a click say so.
+const KEPT_MODES: [&str; 5] = ["default", "acceptEdits", "plan", "auto", "dontAsk"];
 
 /// Whether the Chat rows are drawn: a build with the chat in it.
 pub const fn rows_drawn() -> bool {
@@ -100,6 +105,29 @@ pub fn trust_folder(s: &PrefStore, folder: &str) {
     write_list(s, FOLDERS, &all[more..]);
 }
 
+/// The mode that the chat with this session had last, by Claude's own name for it. None: not known, or nothing that is
+/// kept.
+pub fn chat_mode(s: &PrefStore, session: &str) -> Option<String> {
+    let all = read_list(s, MODES);
+    let of = all.iter().filter_map(|l| l.split_once(' '));
+    let mut of = of.filter(|(id, m)| *id == session && KEPT_MODES.contains(m));
+    of.next().map(|(_, m)| m.to_string())
+}
+
+/// Keeps it, so that a session that is opened again never asks for less than before.
+pub fn keep_chat_mode(s: &PrefStore, session: &str, mode: &str) {
+    if session.is_empty() || session.contains(' ') {
+        return;
+    }
+    let mut all = read_list(s, MODES);
+    all.retain(|l| l.split_once(' ').is_none_or(|(id, _)| id != session));
+    if KEPT_MODES.contains(&mode) {
+        all.push(format!("{session} {mode}"));
+    }
+    let more = all.len().saturating_sub(MODES_MAX);
+    write_list(s, MODES, &all[more..]);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -133,6 +161,30 @@ mod tests {
         }
         assert_eq!(read_list(&s, FOLDERS).len(), FOLDERS_MAX);
         assert!(!folder_trusted(&s, one) && folder_trusted(&s, "/f0"));
+    }
+
+    #[test]
+    fn a_session_keeps_its_mode_but_never_the_one_that_asks_nothing() {
+        let s = PrefStore::memory();
+        assert_eq!(chat_mode(&s, "a"), None);
+        keep_chat_mode(&s, "a", "plan");
+        keep_chat_mode(&s, "b", "auto");
+        keep_chat_mode(&s, "a", "default");
+        assert_eq!(chat_mode(&s, "a").as_deref(), Some("default"));
+        assert_eq!(chat_mode(&s, "b").as_deref(), Some("auto"));
+        for m in ["bypassPermissions", "new"] {
+            keep_chat_mode(&s, "b", "auto");
+            keep_chat_mode(&s, "b", m);
+            assert_eq!(chat_mode(&s, "b"), None, "{m}");
+        }
+        // Also not from a file that somebody changed.
+        write_list(&s, MODES, &["b bypassPermissions".to_string()]);
+        assert_eq!(chat_mode(&s, "b"), None);
+        for n in 0..=MODES_MAX {
+            keep_chat_mode(&s, &n.to_string(), "plan");
+        }
+        assert_eq!(read_list(&s, MODES).len(), MODES_MAX);
+        assert_eq!(chat_mode(&s, "0"), None);
     }
 
     #[test]

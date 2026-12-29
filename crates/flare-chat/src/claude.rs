@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use crate::attach::Attachments;
 use crate::event::{
-    Ask, AskKind, Command, End, Event, Mode, Question, Refusal, Reply, Tokens, Usage,
+    Ask, AskKind, Command, End, Event, Mode, ModelOffer, Question, Refusal, Reply, Tokens, Usage,
 };
 use crate::input::Input;
 use crate::offers::useful;
@@ -352,6 +352,10 @@ impl Claude {
             _ => return None,
         };
         self.waiting.remove(id);
+        if let Reply::AllowAs(m) = reply {
+            // On from here: whatever it says next about the mode is news again.
+            self.mode = m.name().to_string();
+        }
         let r = json!({"subtype": "success", "request_id": id, "response": answer});
         Some(json!({"type": "control_response", "response": r}).to_string())
     }
@@ -467,14 +471,22 @@ impl Claude {
             };
         }
         match tried {
-            Some(Tried::Model(id)) => vec![Event::Model(id)],
-            // It may have said so itself already.
-            Some(Tried::Mode(mode)) if mode.name() != self.mode => {
+            Some(Tried::Model(id)) => {
+                // One id may stand for a short and a long window.
+                self.windows.clear();
+                vec![Event::Model(id)]
+            }
+            // Said also when the mode was on already: who asked waits for the yes.
+            Some(Tried::Mode(mode)) => {
                 self.mode = mode.name().to_string();
                 vec![Event::Mode(mode)]
             }
-            Some(Tried::Mode(_)) => Vec::new(),
-            None => commands(&r["response"]["commands"]),
+            None => {
+                let r = &r["response"];
+                let mut out = models(&r["models"]);
+                out.extend(commands(&r["commands"]));
+                out
+            }
         }
     }
 
@@ -836,6 +848,30 @@ fn commands(list: &Value) -> Vec<Event> {
     };
     let all = list.iter().map(one).collect();
     vec![Event::Commands(useful(Agent::Claude, all))]
+}
+
+/// The models of its answer to `initialize`. None when it says none: an older one, or a gateway.
+fn models(list: &Value) -> Vec<Event> {
+    let line = |v: &Value, most: usize| {
+        let one: Vec<&str> = v.as_str().unwrap_or_default().split_whitespace().collect();
+        cut(&shown(&one.join(" ")), most)
+    };
+    let all = list.as_array().into_iter().flatten().filter_map(|m| {
+        let id = m["value"].as_str()?;
+        // It goes back to the tool as it is, so nothing of it may be cut.
+        let fine = !id.is_empty() && id.len() <= 200 && !id.chars().any(char::is_control);
+        fine.then(|| ModelOffer {
+            id: id.to_string(),
+            resolves: text(&m["resolvedModel"]),
+            name: line(&m["displayName"], 80),
+            about: line(&m["description"], 160),
+        })
+    });
+    let all: Vec<ModelOffer> = all.take(50).collect();
+    if all.is_empty() {
+        return Vec::new();
+    }
+    vec![Event::Models(all)]
 }
 
 fn question(q: &Value) -> Question {

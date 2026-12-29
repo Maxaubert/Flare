@@ -39,6 +39,7 @@ pub mod writer;
 pub use attach::Attachments;
 pub use chat::Chat;
 pub use event::{
-    Ask, AskKind, Command, End, Event, Lost, Mode, Question, Refusal, Reply, Tokens, Usage, lost,
+    Ask, AskKind, Command, End, Event, Lost, Mode, ModelOffer, Question, Refusal, Reply, Tokens,
+    Usage, lost,
 };
 pub use input::Input;

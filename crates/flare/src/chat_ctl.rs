@@ -8,6 +8,8 @@
 //! - **Every start has a number of its own.** A word of an older one changes nothing, but its end still frees the session:
 //!   only [`Event::Gone`] does, also for a tab that is closed by then.
 //! - **Nothing blocks.** A start, a look at the disk and the wait for an end run on threads of their own.
+//! - **No mode gets looser by itself.** A process that goes on with a session begins in the mode of the person's settings. It
+//!   is told the mode that was on, and hears no message before it said yes ([`Talk::want`]).
 //! - **Nothing leaves its chat.** An answer goes to the process of the chat that the page named, and only when that one's
 //!   own question with this id is open.
 //!
@@ -23,9 +25,11 @@ use flare_agent::kinds::AgentKind;
 use flare_chat::chat::{State, Unsent};
 use flare_chat::claude::{ClaudeTalk, Start};
 use flare_chat::page::{self, Agent, Head, Offers, Sent};
-use flare_chat::run::{Place, Run, claude_commands, environment};
+use flare_chat::run::{Offered, Place, Run, claude_commands, environment};
 use flare_chat::writer::{Side, Take, Ticket, Writers};
-use flare_chat::{Ask, AskKind, Attachments, Chat, Command, End, Event, Lost, Reply, lost, offers};
+use flare_chat::{
+    Ask, AskKind, Attachments, Chat, End, Event, Lost, Mode, Refusal, Reply, lost, offers,
+};
 use flare_shells::env::PluginEnv;
 use flare_shells::resume::ACCOUNT_SWITCH;
 use flare_term::session::AgentEnv;
@@ -40,6 +44,8 @@ pub const QUIET_MS: u64 = 10 * 60 * 1000;
 pub const END_MS: u64 = 10_000;
 /// How long a chat waits for the shell of its tab, whose variables its agent gets.
 pub const SHELL_MS: u64 = 20_000;
+/// How long a new process may take to say yes to the mode of its chat.
+pub const MODE_MS: u64 = 60_000;
 /// How long the "/" list may take.
 #[cfg_attr(not(feature = "chat"), allow(dead_code))] // the tests give a stand-in
 const LIST_MAX: Duration = Duration::from_secs(20);
@@ -52,6 +58,7 @@ pub const NOT_STARTED: &str =
 pub const FOLDER_NO: &str = "Claude was not started, because you said no to this folder.";
 pub const NO_SHELL: &str =
     "The tab did not get ready in time. Send your message again to try once more.";
+pub const MODE_NO: &str = "Claude did not take the mode of this chat, so your message was not sent. Pick another mode and send it again.";
 pub const SESSION_BUSY: &str = "This session is open in another tab. Close it there first.";
 pub const SESSION_LOST: &str =
     "Claude does not have this session any more. Your next message starts a new one.";
@@ -75,7 +82,7 @@ pub enum ChatMsg {
     Looked(String, u64, Look),
     Started(String, u64, bool),
     Event(String, u64, Event),
-    Listed(String, u64, Option<Vec<Command>>),
+    Listed(String, u64, Option<Offered>),
     /// The page gets what changed.
     News,
     /// Some process may have been quiet for long enough.
@@ -122,6 +129,8 @@ pub enum Act {
     List(String),
     /// The tab's session is this one now.
     Save(String, Option<String>),
+    /// The session has this mode now, for the next time that it is opened.
+    Mode(String, Mode),
     /// The person said yes to this folder.
     Trust(String),
     /// Something of this chat changed.
@@ -157,7 +166,7 @@ pub struct Parts {
 type Finds = Arc<dyn Fn(&Path) -> Option<PathBuf> + Send + Sync>;
 type Trusts = Arc<dyn Fn(Option<&Path>, &Path, &str) -> bool + Send + Sync>;
 type Args = Arc<dyn Fn(Vec<String>) -> Vec<String> + Send + Sync>;
-type Lists = Arc<dyn Fn(&Place, &dyn Fn() -> bool) -> Option<Vec<Command>> + Send + Sync>;
+type Lists = Arc<dyn Fn(&Place, &dyn Fn() -> bool) -> Option<Offered> + Send + Sync>;
 
 /// What is outside. Each of these runs on a thread of its own; the tests give a stand-in for the agent.
 #[derive(Clone)]
@@ -168,7 +177,7 @@ pub struct Outside {
     pub trusts: Trusts,
     /// The last word on the program's arguments.
     pub args: Args,
-    /// Asks a short process for the "/" list. The second one says when nobody wants it any more.
+    /// Asks a short process for the "/" list and the models. The second one says when nobody wants it any more.
     pub list: Lists,
 }
 
@@ -371,6 +380,15 @@ pub struct Talk {
     listing: Option<u64>,
     /// The list waits for the tab's shell, since this time.
     list_from: Option<u64>,
+    /// The mode that the process that starts is to have, and since when it was told. Until it says yes it gets no message.
+    want: Option<Mode>,
+    want_at: Option<u64>,
+    /// The mode before the plan mode that is on: a yes to the plan leads back to it.
+    before_plan: Option<Mode>,
+    /// The session and its mode as they were stored last.
+    kept: Option<(String, Mode)>,
+    /// The model that this process was started with, when it was one of the person's picks.
+    began_with: Option<String>,
 }
 
 fn join(had: &mut String, more: &str) {
@@ -379,6 +397,19 @@ fn join(had: &mut String, more: &str) {
         had.push_str(more);
     } else {
         *had = more.to_string();
+    }
+}
+
+/// What the person can pick before the agent said its own. Only for Claude: Codex's settings decide there.
+fn offered(agent: AgentKind) -> Head {
+    if agent != AgentKind::Claude {
+        return Head::default();
+    }
+    Head {
+        models: page::claude_models(),
+        modes: vec![Mode::Ask, Mode::AcceptEdits, Mode::Auto, Mode::Plan],
+        plan_modes: vec![Mode::Ask, Mode::AcceptEdits, Mode::Auto],
+        ..Head::default()
     }
 }
 
@@ -394,9 +425,8 @@ impl Talk {
                     AgentKind::Codex => Agent::Codex,
                     _ => Agent::Claude,
                 },
-                title: last.clone(),
                 folder: last,
-                ..Head::default()
+                ..offered(agent)
             },
             draft: String::new(),
             added: String::new(),
@@ -420,6 +450,36 @@ impl Talk {
             ending: None,
             listing: None,
             list_from: None,
+            want: None,
+            want_at: None,
+            before_plan: None,
+            kept: None,
+            began_with: None,
+        }
+    }
+
+    /// The mode is `m` from here on.
+    fn mode_is(&mut self, m: Mode) {
+        if m == Mode::Plan && self.chat.mode != Some(Mode::Plan) {
+            self.before_plan.clone_from(&self.chat.mode);
+        }
+        // The person has it by their own settings: they can come back to it.
+        if m == Mode::Bypass && !self.head.modes.contains(&m) {
+            self.head.modes.push(m.clone());
+        }
+        self.chat.apply(Event::Mode(m));
+    }
+
+    /// What a yes to a plan leads to when the person names no mode: the one from before the plan, and never one that asks
+    /// for less than that.
+    fn after_plan(&self) -> Mode {
+        let before = match &self.chat.mode {
+            Some(Mode::Plan) => &self.before_plan,
+            other => other,
+        };
+        match before {
+            Some(m @ (Mode::AcceptEdits | Mode::Auto)) => m.clone(),
+            _ => Mode::Ask,
         }
     }
 
@@ -567,6 +627,21 @@ impl Desk {
         c.model_pick().or(Some(&c.model)).filter(|m| !m.is_empty())
     }
 
+    /// The same by the name that people know.
+    pub fn model_name(&self, tab: &str) -> Option<String> {
+        Some(self.talks.get(tab)?.head.name_of_model(self.model(tab)?))
+    }
+
+    /// The chat of `tab` was just opened, and its session had this mode the last time.
+    pub fn mode_was(&mut self, tab: &str, mode: Mode) {
+        if let Some(t) = self.talks.get_mut(tab)
+            && let Some(session) = t.session.clone()
+        {
+            t.kept = Some((session, mode.clone()));
+            t.mode_is(mode);
+        }
+    }
+
     /// The chats that stopped at a limit and did not say yet when it resets.
     pub fn limited(&self) -> Vec<String> {
         let all = self.talks.iter().filter(|(_, t)| t.limited);
@@ -673,11 +748,11 @@ impl Desk {
         t.chat.sent_with(&id, text, Vec::new());
         t.last = now;
         t.then_end = false;
-        if t.step == Step::On && t.give(&self.runs, &id, text) {
+        if t.step == Step::On && t.want.is_none() && t.give(&self.runs, &id, text) {
             self.touch(tab);
             return;
         }
-        if t.step == Step::On {
+        if t.step == Step::On && t.want.is_none() {
             // It ends just now: the message is for the next one.
             t.step = Step::End;
         }
@@ -695,7 +770,8 @@ impl Desk {
         };
         t.chat.tick(now);
         (t.then_compact, t.then_end) = (false, false);
-        if t.step == Step::On {
+        // While it has not said yes to its mode, the messages are still here.
+        if t.step == Step::On && t.waits.is_empty() {
             self.runs.with(t.n, Run::stop);
             return;
         }
@@ -731,11 +807,20 @@ impl Desk {
             self.folder(tab, how, now);
             return;
         }
+        // A yes to a plan with no mode leaves it to Claude, which may take the loosest: Flare names the mode.
+        let plan = |a: &Ask| a.id == id && matches!(a.kind, AskKind::Plan { .. });
+        let named = (*how == Reply::Allow && t.chat.asks.iter().any(plan))
+            .then(|| Reply::AllowAs(t.after_plan()));
+        let how = named.as_ref().unwrap_or(how);
         let went =
             takes && t.step == Step::On && self.runs.with(t.n, |r| r.reply(id, how)) == Some(true);
         if went {
             t.chat.replied(id, how);
             t.last = now;
+            if let Reply::AllowAs(m) = how {
+                t.mode_is(m.clone());
+                self.keep_mode(tab);
+            }
             self.touch(tab);
         } else if let Reply::DenyWith(words) = how {
             // The question is gone, but not what the person wrote.
@@ -758,6 +843,61 @@ impl Desk {
             }
         }
         self.touch(tab);
+    }
+
+    /// The person picked a model. It answers from the next message on, also when no agent runs yet.
+    pub fn pick_model(&mut self, tab: &str, id: &str) {
+        let Some(t) = self.talks.get_mut(tab) else {
+            return;
+        };
+        if !t.head.offers_model(id) {
+            return;
+        }
+        t.chat.pick_model(id);
+        if t.step == Step::On {
+            // One that ends just now hears nothing: the next one starts with the pick.
+            self.runs.with(t.n, |r| r.model(id));
+        }
+        self.touch(tab);
+    }
+
+    /// The person picked a mode. While an agent runs it is on when that one says so; before that, the agent starts with it.
+    pub fn pick_mode(&mut self, tab: &str, id: &str, now: u64) {
+        let Some(t) = self.talks.get_mut(tab) else {
+            return;
+        };
+        let Some(m) = t.head.offers_mode(id) else {
+            return;
+        };
+        let on = t.step == Step::On;
+        if on && self.runs.with(t.n, |r| r.mode(&m)) == Some(true) {
+            t.last = now;
+            if t.want.is_some() {
+                (t.want, t.want_at) = (Some(m), Some(now));
+            }
+        } else {
+            if t.step == Step::Start {
+                t.want = Some(m.clone());
+            }
+            t.mode_is(m);
+            self.keep_mode(tab);
+        }
+        self.touch(tab);
+    }
+
+    /// The session's mode is stored when it changed.
+    fn keep_mode(&mut self, tab: &str) {
+        let Some(t) = self.talks.get_mut(tab) else {
+            return;
+        };
+        let (Some(session), Some(mode)) = (t.session.clone(), t.chat.mode.clone()) else {
+            return;
+        };
+        let now = (session, mode);
+        if t.kept.as_ref() != Some(&now) {
+            t.kept = Some(now.clone());
+            self.acts.push(Act::Mode(now.0, now.1));
+        }
     }
 
     /// The person typed "/" and there is no list yet.
@@ -943,9 +1083,15 @@ impl Desk {
         t.last = now;
         (t.took, t.behind, t.ending) = (false, false, None);
         let switch = parts.plugin.as_ref().is_some_and(|p| p.account_switch);
+        (t.want, t.want_at) = (t.chat.mode.clone(), None);
+        let pick = t.chat.model_pick().map(String::from);
+        // "default" is a word for a running one only.
+        t.began_with = pick.filter(|m| m != "default");
         let start = Start {
             session,
             resume,
+            model: t.began_with.clone(),
+            mode: t.want.clone(),
             // As a resume in a terminal (rule 1543).
             extra: (resume && switch)
                 .then(|| ACCOUNT_SWITCH.to_string())
@@ -1011,7 +1157,87 @@ impl Desk {
         t.step = Step::On;
         t.head.starting = false;
         t.last = now;
-        self.hand_over(tab);
+        if let Some(pick) = t.chat.model_pick().map(String::from) {
+            if t.began_with.as_ref() == Some(&pick) {
+                t.chat.apply(Event::Model(pick));
+            } else {
+                self.runs.with(n, |r| r.model(&pick));
+            }
+        }
+        if let Some(m) = t.want.clone() {
+            t.want_at = Some(now);
+            if self.runs.with(n, |r| r.mode(&m)) != Some(true) {
+                // It died already, and its last word gives the messages back.
+                self.touch(tab);
+                return;
+            }
+        } else {
+            self.hand_over(tab);
+        }
+        self.touch(tab);
+    }
+
+    /// The process that starts says something about its mode.
+    fn mode_said(&mut self, tab: &str, m: Mode) {
+        let Some(t) = self.talks.get_mut(tab) else {
+            return;
+        };
+        // One that is to end has no say in the mode of the next one.
+        if t.step == Step::End {
+            return;
+        }
+        if t.want.is_some() {
+            // What it began with: it was told another one, or is told in a moment.
+            if t.want.as_ref() != Some(&m) || t.want_at.is_none() {
+                return;
+            }
+            (t.want, t.want_at) = (None, None);
+            t.mode_is(m);
+            self.keep_mode(tab);
+            self.hand_over(tab);
+            return;
+        }
+        t.mode_is(m);
+        self.keep_mode(tab);
+    }
+
+    /// The process that starts does not take the mode `m`. True: it was the one that the messages wait for.
+    fn mode_refused(&mut self, tab: &str, m: &Mode, now: u64) -> bool {
+        let Some(t) = self.talks.get_mut(tab) else {
+            return false;
+        };
+        if t.step != Step::On || t.want.as_ref() != Some(m) {
+            return false;
+        }
+        // Asking about everything is never looser than these. Than the others it is.
+        let less = matches!(m, Mode::AcceptEdits | Mode::Auto | Mode::Bypass);
+        if less && self.runs.with(t.n, |r| r.mode(&Mode::Ask)) == Some(true) {
+            (t.want, t.want_at) = (Some(Mode::Ask), Some(now));
+            let (was, is) = (page::mode_name(m), page::mode_name(&Mode::Ask));
+            t.chat.note(&format!(
+                "{was} is not available here. The mode is {is} now."
+            ));
+        } else {
+            self.mode_fails(tab);
+        }
+        true
+    }
+
+    /// Nothing may be said to a process whose mode nobody knows: it ends, and the messages come back.
+    fn mode_fails(&mut self, tab: &str) {
+        let Some(t) = self.talks.get_mut(tab) else {
+            return;
+        };
+        self.runs.kill(t.n);
+        (t.want, t.want_at) = (None, None);
+        (t.then_compact, t.then_end) = (false, false);
+        t.step = Step::End;
+        t.waits.clear();
+        t.ended = Some(ChatMark::Failed { kind: None });
+        t.chat.apply(Event::Closed {
+            error: Some(MODE_NO.to_string()),
+        });
+        self.give_back(tab);
         self.touch(tab);
     }
 
@@ -1095,6 +1321,15 @@ impl Desk {
                 t.head.offers = Offers::Ready;
                 t.chat.apply(Event::Commands(all));
             }
+            Event::Models(all) => t.head.set_models(&all),
+            Event::Mode(m) => self.mode_said(tab, m),
+            Event::Refused(Refusal::Mode { mode, why }) => {
+                if !self.mode_refused(tab, &mode, now)
+                    && let Some(t) = self.talks.get_mut(tab)
+                {
+                    t.chat.apply(Event::Refused(Refusal::Mode { mode, why }));
+                }
+            }
             Event::Why(why) => t.why = Some(why),
             Event::TurnEnd(end) => {
                 let kind = t.why.take();
@@ -1171,6 +1406,7 @@ impl Desk {
             t.session = Some(id.clone());
             self.acts.push(Act::Save(tab.to_string(), Some(id)));
         }
+        self.keep_mode(tab);
     }
 
     fn closed(&mut self, tab: &str, error: Option<String>) {
@@ -1192,6 +1428,7 @@ impl Desk {
         t.step = Step::End;
         t.head.starting = false;
         t.behind = false;
+        (t.want, t.want_at) = (None, None);
         // They were for the turn that is over now, not for one of the next process.
         (t.then_compact, t.then_end) = (false, false);
         let error = match error.as_deref().and_then(lost) {
@@ -1255,7 +1492,9 @@ impl Desk {
         for tab in &tabs {
             let t = &self.talks[tab];
             if t.due(now) == Some(0) {
-                if t.step == Step::On {
+                if t.step == Step::On && t.want.is_some() {
+                    self.mode_fails(tab);
+                } else if t.step == Step::On {
                     self.finish(tab, now);
                 } else {
                     self.runs.kill(t.n);
@@ -1345,7 +1584,7 @@ impl Desk {
         true
     }
 
-    pub fn listed(&mut self, tab: &str, n: u64, list: Option<Vec<Command>>) {
+    pub fn listed(&mut self, tab: &str, n: u64, list: Option<Offered>) {
         let Some(t) = self.talks.get_mut(tab) else {
             return;
         };
@@ -1359,7 +1598,10 @@ impl Desk {
         }
         t.head.offers = match list {
             Some(all) => {
-                t.chat.apply(Event::Commands(all));
+                if !all.models.is_empty() {
+                    t.head.set_models(&all.models);
+                }
+                t.chat.apply(Event::Commands(all.commands));
                 Offers::Ready
             }
             None => Offers::Failed,
@@ -1377,6 +1619,9 @@ impl Talk {
     }
 
     fn due(&self, now: u64) -> Option<u64> {
+        if let (Step::On, Some(at)) = (self.step, self.want_at) {
+            return Some((at + MODE_MS).saturating_sub(now));
+        }
         match (self.step, self.ending) {
             (Step::On, _) if !self.busy() && !self.behind => {
                 Some((self.last + QUIET_MS).saturating_sub(now))

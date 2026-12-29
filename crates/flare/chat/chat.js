@@ -106,7 +106,7 @@
 
   // ---- The state ----
 
-  const EMPTY = { agent: 'claude', title: '', folder: '', state: 'idle', since: null, error: '', model: '', models: [], mode: '', modes: [], context: null, commands: [], offers: 'ready', asks: [], switch: 'none', older: false, plan: null, len: 0, from: 0 };
+  const EMPTY = { agent: 'claude', title: '', folder: '', state: 'idle', since: null, error: '', model: '', model_name: '', models: [], mode: '', modes: [], context: null, commands: [], offers: 'ready', asks: [], switch: 'none', older: false, plan: null, len: 0, from: 0 };
   // What a reader opened, where the reader was, and what is half answered, for each chat: it is there again when the
   // chat is.
   const kept = new Map();
@@ -446,7 +446,7 @@
         : head.commands.length || head.offers !== 'ready' ? 'Ask anything. / commands' : 'Ask anything';
     field.setAttribute('aria-label', one ? one.text : to ? field.placeholder : `Message to ${agentName()}`);
 
-    const model = head.models.find((m) => m.id === head.model), name = model ? model.name : head.model, mode = head.modes.find((m) => m.id === head.mode);
+    const model = head.models.find((m) => m.id === head.model), name = head.model_name || (model ? model.name : head.model), mode = head.modes.find((m) => m.id === head.mode);
     const can = head.models.length > 1 || head.context, open = (k) => ({ 'aria-haspopup': 'menu', 'aria-expanded': String(!!menu && menu.key === k) });
     const end = [];
     if (q) {
@@ -968,7 +968,7 @@
     drop: (b) => post('drop_file', { id: b.dataset.id }),
     slash: (b) => useSlash(Number(b.dataset.n)),
     'modes-menu': (b) => openMenu({ key: 'mode', name: 'Mode', left: true, rows: () => S.head.modes.map((m) => ({ ...m, on: m.id === S.head.mode })), pick: (id) => { if (id !== S.head.mode) post('mode', { id }); } }, b),
-    models: (b) => openMenu({ key: 'model', name: 'Model', models: true, rows: () => S.head.models.length > 1 ? S.head.models.map((m) => ({ ...m, on: m.id === S.head.model })) : [], pick: (id) => { if (id !== S.head.model) post('model', { id }); } }, b),
+    models: (b) => { if (!S.head.commands.length && S.head.offers === 'none') post('commands'); openMenu({ key: 'model', name: 'Model', models: true, rows: () => S.head.models.length > 1 ? S.head.models.map((m) => ({ ...m, on: m.id === S.head.model })) : [], pick: (id) => { if (id !== S.head.model) post('model', { id }); } }, b); },
     choose: (b) => choose(Number(b.dataset.n)),
     terminal: () => { draftNow(); if (S.head.switch === 'ready') post('side', { to: 'terminal' }); },
     'stop-go': () => { draftNow(); post('side', { to: 'terminal', stop: true }); },
@@ -1009,7 +1009,8 @@
   // The next mode, as in the terminal. A key alone never turns every question off: that mode is picked in the menu.
   function nextMode() {
     const all = S.head.modes.filter((m) => m.id !== 'bypassPermissions'), m = all[(all.findIndex((m) => m.id === S.head.mode) + 1) % all.length];
-    if (!m || m.id === S.head.mode) return;
+    // Not known yet: a next one could ask for less than the person's own settings do.
+    if (!S.head.mode || !m || m.id === S.head.mode) return;
     post('mode', { id: m.id });
   }
   document.addEventListener('keydown', (e) => {

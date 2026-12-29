@@ -21,6 +21,8 @@ pub enum Event {
     Refused(Refusal),
     /// The slash commands and skills it offers.
     Commands(Vec<Command>),
+    /// The models it offers.
+    Models(Vec<ModelOffer>),
     /// It took the person's message with this id: what comes next answers it.
     Took(String),
     /// A stop came before it took the person's message with this id, and it dropped it. It may still take it after all
@@ -185,6 +187,18 @@ pub struct Command {
     pub about: String,
     /// What may stand behind it ("[file]"), empty for nothing.
     pub args: String,
+}
+
+/// A model that a tool offers.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModelOffer {
+    /// What the tool takes for it ("default", "opus").
+    pub id: String,
+    /// The id of the model that answers then ("claude-opus-5-6"), empty when the tool does not say it.
+    pub resolves: String,
+    /// The tool's own words for it.
+    pub name: String,
+    pub about: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]

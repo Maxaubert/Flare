@@ -6,6 +6,62 @@ use crate::claude::{cut, shown};
 use crate::event::Command;
 use crate::page::Agent;
 
+/// A model by the name that people know: "claude-opus-5-6" is "Opus 5.6". Also one that came out after this Flare, and one
+/// that a cloud or a gateway serves under a longer id. Anything else keeps its id.
+pub fn model_name(id: &str) -> String {
+    if let Some(name) = flare_ctl::text::name_of_model(id) {
+        return name;
+    }
+    let (own, long) = match id.strip_suffix("[1m]") {
+        Some(own) => (own, " (1M context)"),
+        None => (id, ""),
+    };
+    let big = |w: &str| {
+        let mut c = w.chars();
+        c.next()
+            .map(|f| f.to_uppercase().chain(c).collect::<String>())
+            .unwrap_or_default()
+    };
+    // An alias: "opus".
+    if !own.is_empty() && own.bytes().all(|b| b.is_ascii_lowercase()) {
+        return format!("{}{long}", big(own));
+    }
+    // "us.anthropic.claude-sonnet-4-5-20250929-v1:0", "claude-sonnet-4-5@20250929".
+    let Some(rest) = own.rfind("claude-").map(|at| &own[at + "claude-".len()..]) else {
+        return id.to_string();
+    };
+    let digits = |w: &str| !w.is_empty() && w.bytes().all(|b| b.is_ascii_digit());
+    let date = |w: &str| w.len() == 8 && digits(w);
+    // "v1:0": the cloud's own count.
+    let count = |w: &str| {
+        w.strip_prefix('v')
+            .is_some_and(|n| n.split(':').all(digits))
+    };
+    let (mut words, mut numbers): (Vec<String>, Vec<&str>) = (Vec::new(), Vec::new());
+    let mut after = Vec::new();
+    for w in rest.split(['-', '@']).filter(|w| !w.is_empty()) {
+        if date(w) || count(w) {
+            continue;
+        }
+        if digits(w) {
+            numbers.push(w);
+        } else if words.is_empty() {
+            words.push(big(w));
+        } else {
+            after.push(big(w));
+        }
+    }
+    if words.is_empty() {
+        return id.to_string();
+    }
+    // The number stands behind the family, wherever the id has it ("claude-3-5-haiku").
+    if !numbers.is_empty() {
+        words.push(numbers.join("."));
+    }
+    words.append(&mut after);
+    cut(&shown(&format!("{}{long}", words.join(" "))), NAME_MAX)
+}
+
 const NAME_MAX: usize = 100;
 const ABOUT_MAX: usize = 160;
 
@@ -123,6 +179,29 @@ mod tests {
     fn names(agent: Agent, of: &[&str]) -> Vec<String> {
         let all = useful(agent, all(of));
         all.into_iter().map(|c| c.name).collect()
+    }
+
+    #[test]
+    fn a_model_has_its_good_name_also_one_that_is_new() {
+        for (id, name) in [
+            ("claude-opus-5-6", "Opus 5.6"),
+            ("claude-sonnet-5", "Sonnet 5"),
+            ("claude-sonnet-4-5-20250929", "Sonnet 4.5"),
+            ("claude-opus-5-6[1m]", "Opus 5.6 (1M context)"),
+            ("claude-nova-6-preview", "Nova 6 Preview"),
+            ("claude-3-5-haiku-20241022", "Haiku 3.5"),
+            ("us.anthropic.claude-sonnet-4-5-20250929-v1:0", "Sonnet 4.5"),
+            ("claude-opus-5-6@20260901", "Opus 5.6"),
+            ("opus", "Opus"),
+            ("sonnet[1m]", "Sonnet (1M context)"),
+            // No name to be made of it.
+            ("my-gateway/model", "my-gateway/model"),
+            ("claude-", "claude-"),
+            ("claude-7", "claude-7"),
+            ("", ""),
+        ] {
+            assert_eq!(model_name(id), name, "{id}");
+        }
     }
 
     #[test]

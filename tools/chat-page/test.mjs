@@ -762,6 +762,42 @@ test('Shift+Tab is the next mode, never the one that asks nothing', 'done', asyn
   assert.deepEqual((await sent(p)).map(without), [{ t: 'mode', id: 'acceptEdits' }, { t: 'mode', id: 'default' }]);
 });
 
+test('Shift+Tab does nothing while nobody knows the mode', 'empty', async (p) => {
+  await head(p, { mode: '' });
+  assert.equal(await p.run('document.querySelector(".mode").textContent'), 'Mode', 'no guess');
+  await p.run(`${FIELD}.focus()`);
+  await clear(p);
+  await p.key('Tab', 'Tab', 8);
+  assert.deepEqual(await sent(p), []);
+  assert.equal(await p.run('document.activeElement.id'), 'field');
+});
+
+test('the model by the field has its good name, whatever its row says', 'done', async (p) => {
+  const name = () => p.run('document.querySelector(".model").textContent');
+  await head(p, { model: 'default', model_name: 'Opus 5.6', models: [{ id: 'default', name: 'Default', about: 'Opus 5.6' }, { id: 'sonnet', name: 'Sonnet 5', about: '' }] });
+  assert.equal(await name(), 'Opus 5.6');
+  // One of no row.
+  await head(p, { model: 'claude-lyra-7', model_name: 'Lyra 7' });
+  assert.equal(await name(), 'Lyra 7');
+  // Before the first start.
+  await head(p, { model: '', model_name: '', context: null });
+  assert.equal(await name(), 'Model');
+});
+
+test('the model menu asks once for the list', 'done', async (p) => {
+  await head(p, { commands: [], offers: 'none', models: [{ id: 'opus', name: 'Opus', about: '' }, { id: 'sonnet', name: 'Sonnet', about: '' }] });
+  await clear(p);
+  await press(p, '.model');
+  await head(p, { offers: 'asked' });
+  assert.deepEqual((await sent(p)).map(without), [{ t: 'commands' }]);
+  // It comes into the open menu.
+  await head(p, { offers: 'ready', models: [{ id: 'opus', name: 'Opus 5.6', about: '' }, { id: 'sonnet', name: 'Sonnet 5', about: '' }, { id: 'haiku', name: 'Haiku 5.5', about: '' }] });
+  assert.deepEqual(await p.run('[...document.querySelectorAll("#menu [role=option]")].map((e) => e.textContent)'), ['Opus 5.6', 'Sonnet 5', 'Haiku 5.5']);
+  await p.key('Escape');
+  await press(p, '.model');
+  assert.equal((await sent(p)).length, 1);
+});
+
 test('no control for what the app does not have', 'codex', async (p) => {
   assert.deepEqual(await p.run(() => [document.querySelectorAll('.seg, button.mode, button.model').length, document.getElementById('field').placeholder]), [0, 'Ask anything']);
 });
@@ -942,11 +978,11 @@ test('answered questions stay as quiet rows', 'asked', async (p) => {
 });
 
 test('a refused choice: the one that is on is shown, and the note is said', 'done', async (p) => {
-  await head(p, { model: 'fable' });
+  await head(p, { model: 'fable', model_name: 'Fable 5.2' });
   await press(p, '.model');
   const on = () => p.run('[...document.querySelectorAll("#menu [aria-selected=true]")].map((e) => e.textContent).join()');
   assert.match(await on(), /Fable/);
-  await head(p, { model: 'opus', len: 3 }, [[2, { k: 'note', text: 'Claude did not take the model Fable 5.2.' }]]);
+  await head(p, { model: 'opus', model_name: 'Opus 5.6', len: 3 }, [[2, { k: 'note', text: 'Claude did not take the model Fable 5.2.' }]]);
   assert.match(await on(), /Opus/);
   assert.deepEqual(await p.run('[document.querySelector(".model").textContent, document.getElementById("said").textContent]'), ['Opus 5.6', 'Claude did not take the model Fable 5.2.']);
   // A mode is said when it is on, not when it was asked for.
@@ -1006,9 +1042,9 @@ test('a screen reader hears which row the keys are on', 'done', async (p) => {
   assert.deepEqual(await on(), ['combobox', null, null, null]);
   await p.key('Escape');
   await press(p, '.mode');
-  assert.deepEqual(await on(), ['menu', 'menuitemradio', 'Supervised', 'true']);
+  assert.deepEqual(await on(), ['menu', 'menuitemradio', 'SupervisedAsk before commands and file changes.', 'true']);
   await p.key('ArrowDown');
-  assert.deepEqual((await on()).slice(2), ['Auto-accept edits', 'false']);
+  assert.deepEqual((await on()).slice(2), ['Auto-accept editsAuto-approve edits, ask before other actions.', 'false']);
   assert.equal(await p.run('new Set([...document.querySelectorAll("[id]")].map((e) => e.id)).size === document.querySelectorAll("[id]").length'), true);
 });
 

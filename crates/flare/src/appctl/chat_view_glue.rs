@@ -140,8 +140,10 @@ mod on {
             self.is_chat(&t.id).then(|| t.id.clone())
         }
 
+        /// "New tab", as a button, a menu row and Ctrl+T, when new agent tabs open in Chat (owner, 2026-12-29). Every way that
+        /// names a folder, the arrow menu among them, stays a terminal.
         pub(in crate::appctl) fn chat_new_tab(&mut self, id: &str) {
-            if self.chat_tabs.test {
+            if self.chat_tabs.test || self.new_tabs_are_chats() {
                 self.set_chat_tab(id, true);
             }
         }
@@ -160,6 +162,7 @@ mod on {
             let any = self.model.has_chats();
             let ctx = self.key_context();
             self.chat_page_doc();
+            self.chat_named();
             // Before the page is on screen again.
             self.chat_came(front.as_deref());
             self.web.sync_chat(&app, front.as_deref(), any, ctx);

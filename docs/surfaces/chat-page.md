@@ -64,9 +64,12 @@ The window has one view for every chat (`Slot::chat`, `crates/flare/src/web_ctl/
 | `copied` | `ok` | The answer to `copy` |
 | `unsent` | `all`: `[{id, text, files: [name]}]` | Messages that the agent never took, because a stop or its end came first. Each comes once, after the `chat` that marks them. The page puts the texts in an **empty** field, with an empty line between two. If there is text in the field, that text stays and the messages only keep their mark in the chat. The app sends `files` too when it still has them. If another chat is in front, the app adds the texts to this chat's draft and sends no `unsent` |
 
-Head fields of `chat`: `agent` (`claude`, `codex`), `title`, `folder` (its last part), `state` (`idle`, `working`,
+Head fields of `chat`: `agent` (`claude`, `codex`), `title` (the name that the person gave the tab, else the first message on one
+line and cut at 60 characters, else empty: the page says "New chat" then. Never the folder again), `folder` (its last part), `state` (`idle`, `working`,
 `needs`, `starting`, `failed`), `since` (ms the turn has run, while it works), `error` (a line, for `failed`), `model`
-(the pick shows at once, and the one before comes back when the agent refuses it), `models` (`[{id, name, about}]`), `mode`, `modes` (`[{id, name}]`), `context` (`{used, max}` or null), `commands`
+(the pick shows at once, and the one before comes back when the agent refuses it; it is the id of the row that is on, or the agent's own id when no row fits), `model_name` (what stands by the
+field: "Opus 5.6", never an id that has such a name), `models` (`[{id, name, about}]`), `mode` (the one that is on, or that the next start is given. Empty: nobody
+knows it yet, and the page says "Mode" and not a guess), `modes` (`[{id, name, about}]`; the one that is on is always among them), `context` (`{used, max}` or null), `commands`
 (`[{name, about, args}]`), `offers` (how far that list is: `none`, `asked`, `ready`, `failed`), `asks`, `switch` (`none`, `ready`, `waits`), `older` (more items can be loaded), `plan`
 (`{steps: [{text, state: "todo" | "doing" | "done"}]}` or null). **A field that is null or empty means the page shows
 no control for it.** There are no dead buttons.
@@ -106,6 +109,9 @@ A kind that the page does not know is drawn as nothing.
 - The field and the open menu name the row that the keys are on (`aria-activedescendant`). A mode is said when it is on, a
   new note when it comes.
 
+- **The field takes the keys when a card or a menu is answered**, and when a button that has them goes with its card. The next
+  Enter is for the field then, never for another card.
+
 ### Questions (`asks`)
 
 - `{id, kind: "permission", tool, title, detail: [[name, value]], for_chat: [line], words}`. `for_chat` empty: no
@@ -113,7 +119,8 @@ A kind that the page does not know is drawn as nothing.
 - `{id, kind: "questions", questions: [{header, text, options: [[label, about]], many, free, secret}]}`
 - Flare's own question about a folder is a `permission` too: `tool` is `folder`, `for_chat` is empty and the id begins with
   `flare-folder-`. The app answers it itself.
-- `{id, kind: "plan", plan, detail, modes: [{id, name}]}`: Markdown, and the modes a yes can start.
+- `{id, kind: "plan", plan, detail, modes: [{id, name}]}`: Markdown, and the modes a yes can start. A `reply` with
+  no `mode` goes on in the mode from before the plan (`Talk::after_plan`).
 
 ## In Rust: `flare_chat::page`
 
@@ -134,7 +141,7 @@ there (the names are in `tools/chat-page/chats.js`). Its tests, in a headless Ed
 | `stop` | | |
 | `reply` | `id`, `how`: `allow`, `chat`, `deny`; `words` with `deny`; `mode` with `allow` of a plan. When the question is gone by now, `words` must not be lost: the chat in front gets them as `insert`, one behind in its stored draft | `words` 20,000 characters |
 | `answers` | `id`, `answers`: a list of picks for each question | 20 questions |
-| `model`, `mode` | `id` | One of the ids in the head. Shift+Tab in the field asks for the next mode, but never for `bypassPermissions` |
+| `model`, `mode` | `id` | One of the ids in the head. Shift+Tab in the field asks for the next mode, but never for `bypassPermissions`, and for none while `mode` is empty. The app takes only what it offers |
 | `draft` | `text` | What is typed and not sent, at most every 300 ms, and at once before another chat takes the field. While a question has the field it is the message that was put away, never the answer. A crash can take the last 300 ms of it |
 | `paste` | | The clipboard holds no text: the app looks for a picture and answers with `files` |
 | `drop_file` | `id` | Take an attached file away |
@@ -143,7 +150,7 @@ there (the names are in `tools/chat-page/chats.js`). Its tests, in a headless Ed
 | `open` | `path`, `line` | A file link. The app checks the path |
 | `copy` | `text` | |
 | `older` | | The items before the first one |
-| `commands` | | The person typed "/" and `offers` is `none` or `failed`: the app reads the list. Once for each "/", also when it fails |
+| `commands` | | The person typed "/" and `offers` is `none` or `failed`, or opened the model menu and it is `none`: the app reads the lists of commands and models. Once for each "/", also when it fails |
 | `side` | `to`: `terminal` | The switch. `stop: true`: stop the turn and switch. `cancel: true`: stay |
 | `changes` | | Open the Changes panel |
 | `key` | `code`, `mods` | A key the page does not use, for the app's shortcuts |

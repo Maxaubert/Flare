@@ -95,7 +95,7 @@ job; here `flare_proc` holds it. Its app puts the secrets in Codex's settings it
   it stands under its command also when another message waits.
 - `set_model` and `set_permission_mode` get a yes (`Event::Model`, `Event::Mode`) or a no (`Event::Refused`).
 - Several picks of one question go back as one text, joined with ", " (`Reply::picks`).
-- A plan: `Allow` leaves the mode to Claude, `AllowAs` names the mode to go on in, `DenyWith` carries the person's words.
+- A plan: `Allow` leaves the mode to Claude (the app never sends it so), `AllowAs` names the mode to go on in, `DenyWith` carries the person's words.
 - Hook output comes as `Event::Other` with the kind `system/hook_response`. Flare's state marks have to be read from
   there: Claude ignores `terminalSequence` in `-p`.
 - `init` comes with the first message only, but a start hook names the session before that (`Event::Session`).
@@ -154,7 +154,9 @@ job; here `flare_proc` holds it. Its app puts the secrets in Codex's settings it
 is to be done (`Act`), and `chat_glue.rs` does that. Everything from a thread or the page comes as a `ChatMsg`.
 
 **What is a chat.** `flare open --claude` with the setting "New agent tabs open in: Chat" (and "Chat" on). With Remote Control it
-stays a terminal. A new tab from the plus button is a terminal, as it is no agent's. The tab has its shell all the same,
+stays a terminal. With the same setting the New tab button and Ctrl+T open a chat too (owner, 2026-12-29). A folder of the arrow
+menu opens in a terminal all the same, so there is always a way to a plain one. On a Mac a new tab stays a terminal: the
+window there cannot show a chat yet. The tab has its shell all the same,
 hidden behind the page, and nothing that is typed or sent goes there.
 
 A chat that is open when the person turns "Chat" off stays one until Flare starts again.
@@ -173,7 +175,22 @@ Claude there, is the folder there, is it trusted), Folder (the question), Start,
 - A start that fails says why in the chat, and gives the messages back. It is not tried again by itself.
 - The chat's folder is the one its tab was opened with. The shell behind it can go elsewhere (its profile may do so as it
   starts): that moves neither the chat nor what is saved, as Claude finds a session in its own folder only.
-- The mode is not given: the person's own Claude settings decide.
+- A new chat gets no mode and no model: the person's own Claude settings decide, and the page says "Mode" and "Model" until
+  Claude names them. What the person picks before that goes with the start.
+
+**The mode never gets looser by itself.** A resumed session begins in the mode of the settings, whatever it had. So:
+
+- `Desk` tells each new process the mode that the chat had (`set_permission_mode`), and gives it no message before it says yes
+  (`Talk::want`). A stop in that time gives the messages back.
+- When it refuses `acceptEdits`, `auto` or `bypassPermissions`, it is told `default`, and the chat has a note. When it refuses another
+  one, or says nothing for a minute, it is ended and the messages come back: asking would be looser than a plan mode.
+- The mode is stored for its session (`flare.chat.modes`), so it is there after a new start of Flare. `bypassPermissions` is never
+  stored.
+- A yes to a plan names the mode from before the plan. After `bypassPermissions`, or when nobody knows it, that is `default`.
+- `bypassPermissions` is in the menu only once Claude said that it is on. Flare never gives the flag that allows it.
+
+**The models** come with the answer to `initialize`, from the agent that runs or from the short process of the "/" list. Until then
+the menu has `opus`, `sonnet` and `haiku`. `offers::model_name` makes the good name, from the id that a row stands for.
 
 **An end.** 10 minutes with no event and no message, no turn, no question and nothing behind (`Behind`): the input closes, and
 10 s later the process is ended. The next message resumes. A message in between waits for the next process. A process that
@@ -221,7 +238,7 @@ late no) stays behind the person's words, also when the page says the draft once
 **By hand, with no real agent:** make an empty folder with a `claude.cmd` in it: `@node <repo>\tools\chat-page\agent.mjs %*`. In a
 shell, put that folder first in `PATH`, set `FLARE_CHAT_TEST=1` and start a build with the feature, with its own profile. With
 "Chat" on in the settings, each new tab is a chat then. The messages `run`, `which`, `plan`, `long`, `limit`, `used`, `account` and `die` each do what
-their name says.
+their name says. `mode` says which model and mode the stand-in was given. It refuses "Auto".
 
 Tests: `appctl/tests/chat_run_tests.rs` and `chat_state_tests.rs`, with this test program itself as the agent.
 
@@ -243,7 +260,8 @@ switch, a picture in a message, hook output, the token numbers of Claude.
 Only read in the published types (Agent SDK 0.3.326, Codex's own schema), and not tried with the real tools:
 
 - `agent_id`, `suppress_always_allow_rule`, `decision_reason` and `blocked_path` of a question
-- the plan question and its answers, `set_permission_mode` in a running session, `commands_changed`
+- the plan question and its answers, `set_permission_mode` in a running session and before its first message, `commands_changed`
+- the `models` of the answer to `initialize` (`value`, `resolvedModel`, `displayName`, `description`)
 - the name of a form's server (`mcp_server_name`), and the answers to `set_model` and `set_permission_mode`
 - that Claude keeps a message that was written after an `interrupt`, and what it does with one that waits when the stop comes
   just after a turn's end

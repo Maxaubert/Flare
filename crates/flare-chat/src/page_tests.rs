@@ -430,6 +430,122 @@ fn the_head_says_what_there_is() {
     );
 }
 
+fn offer(id: &str, resolves: &str, name: &str) -> ModelOffer {
+    ModelOffer {
+        id: id.into(),
+        resolves: resolves.into(),
+        name: name.into(),
+        about: String::new(),
+    }
+}
+
+/// What the page is told of the model: the row that is on, and the name by the field.
+fn model_said(c: &Chat, head: &Head) -> (String, String) {
+    let m = rest(c, head);
+    let word = |k: &str| m[k].as_str().unwrap().to_string();
+    (word("model"), word("model_name"))
+}
+
+#[test]
+fn the_model_shows_its_good_name_and_its_row_is_marked() {
+    let mut c = Chat::default();
+    let mut head = Head {
+        models: claude_models(),
+        ..Head::default()
+    };
+    let is = |id: &str, name: &str| (id.to_string(), name.to_string());
+    assert_eq!(model_said(&c, &head), is("", ""), "nobody said it yet");
+    // Before its list came: the alias of its family.
+    head.model = "claude-opus-5-6".into();
+    assert_eq!(model_said(&c, &head), is("opus", "Opus 5.6"));
+    c.pick_model("sonnet");
+    assert_eq!(model_said(&c, &head), is("sonnet", "Sonnet"));
+
+    head.set_models(&[
+        offer("default", "claude-opus-5-6", "Default (recommended)"),
+        offer("opus", "claude-opus-5-6", "Opus"),
+        offer("sonnet", "claude-sonnet-5", "Sonnet"),
+        offer("claude-nova-6-preview", "", "Something"),
+        offer("own", "", "My gateway"),
+    ]);
+    let names: Vec<&str> = head.models.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "Default",
+            "Opus 5.6",
+            "Sonnet 5",
+            "Nova 6 Preview",
+            "My gateway"
+        ]
+    );
+    assert_eq!(model_said(&c, &head), is("sonnet", "Sonnet 5"));
+    for (pick, name) in [
+        ("opus", "Opus 5.6"),
+        ("default", "Opus 5.6"),
+        ("own", "My gateway"),
+        ("claude-nova-6-preview", "Nova 6 Preview"),
+    ] {
+        c.pick_model(pick);
+        assert_eq!(model_said(&c, &head), is(pick, name));
+    }
+    // Nothing picked: it is the person's own default. One of no row shows its name all the same.
+    let c = Chat::default();
+    assert_eq!(model_said(&c, &head), is("default", "Opus 5.6"));
+    head.model = "claude-lyra-7".into();
+    assert_eq!(model_said(&c, &head), is("claude-lyra-7", "Lyra 7"));
+}
+
+#[test]
+fn a_mode_that_nobody_offered_still_has_its_name() {
+    let mut c = Chat::default();
+    let head = Head {
+        modes: vec![Mode::Ask, Mode::Plan],
+        ..Head::default()
+    };
+    let m = rest(&c, &head);
+    assert_eq!(
+        (&m["mode"], m["modes"].as_array().unwrap().len()),
+        (&json!(""), 2)
+    );
+    for (mode, name) in [(Mode::Bypass, "Full access"), (Mode::DontAsk, "Never ask")] {
+        c.mode = Some(mode.clone());
+        let m = rest(&c, &head);
+        assert_eq!(m["mode"], mode.name());
+        assert_eq!(
+            (&m["modes"][2]["id"], &m["modes"][2]["name"]),
+            (&json!(mode.name()), &json!(name))
+        );
+        assert_eq!(
+            head.offers_mode(mode.name()),
+            None,
+            "it is shown, not offered"
+        );
+    }
+    c.mode = Some(Mode::Plan);
+    assert_eq!(rest(&c, &head)["modes"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn a_chat_without_a_name_is_called_by_its_first_message() {
+    let mut c = Chat::default();
+    let mut head = Head::default();
+    let title = |c: &Chat, h: &Head| rest(c, h)["title"].as_str().unwrap().to_string();
+    assert_eq!(title(&c, &head), "");
+    c.sent("a", "  Fix the\n\n chart ");
+    c.sent("b", "Another");
+    assert_eq!(title(&c, &head), "Fix the chart");
+    let mut long = Chat::default();
+    long.sent("a", &"word ".repeat(40_000));
+    let cut = title(&long, &head);
+    assert!(
+        cut.chars().count() == 60 && cut.ends_with('\u{2026}'),
+        "{cut}"
+    );
+    head.title = "Mine".into();
+    assert_eq!(title(&c, &head), "Mine");
+}
+
 #[test]
 fn what_was_not_sent_says_so_and_goes_back_to_the_field() {
     let (mut c, mut s, head) = (Chat::default(), Sent::default(), Head::default());

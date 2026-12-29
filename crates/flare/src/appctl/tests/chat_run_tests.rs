@@ -6,8 +6,11 @@ use std::sync::atomic::{AtomicBool, AtomicUsize};
 
 use flare_chat::chat::{Item, Part, State};
 use flare_chat::page::Offers;
-use flare_chat::{Chat, Command, End};
-use flare_settings::chat_prefs::{folder_trusted, set_chat_on, set_new_agent_tab_word};
+use flare_chat::run::Offered;
+use flare_chat::{Chat, Command, End, Mode, ModelOffer};
+use flare_settings::chat_prefs::{
+    chat_mode, folder_trusted, keep_chat_mode, set_chat_on, set_new_agent_tab_word,
+};
 use flare_shells::first::FirstStart;
 use flare_tabs::restore::ChatTab;
 use serde_json::{Value, json};
@@ -18,8 +21,8 @@ use super::key_release_tests::key_path_with;
 use super::*;
 use crate::agent_send::{CHAT_CANNOT, ChatSend};
 use crate::chat_ctl::{
-    Act, CHAT_BUSY, ChatMsg, ChatMsgBox, Desk, END_MS, FOLDER_NO, NO_FOLDER, NO_SHELL, NOT_FOUND,
-    Outside, QUIET_MS, SESSION_BUSY, SHELL_MS, Step,
+    Act, CHAT_BUSY, ChatMsg, ChatMsgBox, Desk, END_MS, FOLDER_NO, MODE_MS, MODE_NO, NO_FOLDER,
+    NO_SHELL, NOT_FOUND, Outside, QUIET_MS, SESSION_BUSY, SHELL_MS, Step,
 };
 use crate::shell_drawer::DrawerView;
 
@@ -27,6 +30,10 @@ const ME: &str = "appctl::tests::chat_run_tests::stand_in";
 const MARK: &str = "flare-stand-in";
 /// Written in the chat's folder, a line for each start with its arguments.
 const STARTS: &str = "starts.txt";
+/// Written there too: what it heard, a line each ("mode plan", "model opus", "say").
+const HEARD: &str = "heard.txt";
+/// The modes in this file of the chat's folder are refused; with "silent" none gets an answer.
+const REFUSES: &str = "refuses.txt";
 const LONG: Duration = Duration::from_secs(30);
 
 // ---- the stand-in -----------------------------------------------------------------------------------------------------
@@ -90,6 +97,21 @@ fn stand_in() {
         .iter()
         .position(|a| a == "--session-id" || a == "--resume");
     let mut session = args[at.expect("a session") + 1].clone();
+    // As the real one: without a word about it, the mode of the person's settings, also for a session that had another.
+    let after = |name: &str| {
+        let at = args.iter().position(|a| a == name)?;
+        args.get(at + 1).cloned()
+    };
+    let mut mode = after("--permission-mode").unwrap_or_else(|| "default".into());
+    let model = after("--model").unwrap_or_else(|| "claude-opus-5-6".into());
+    let mut heard = std::fs::OpenOptions::new() // sync-ok: test code
+        .create(true)
+        .append(true)
+        .open(HEARD)
+        .expect("a file");
+    let refuses = std::fs::read_to_string(REFUSES).unwrap_or_default(); // sync-ok: test code
+    let status =
+        |m: &str| out(&json!({"type": "system", "subtype": "status", "permissionMode": m}));
     let mut asked = 0;
     let mut limited = false;
     for l in std::io::stdin().lines().map_while(Result::ok) {
@@ -98,7 +120,35 @@ fn stand_in() {
             Some("control_request") if l["request"]["subtype"] == "initialize" => {
                 out(
                     &json!({"type": "control_response", "response": {"subtype": "success", "request_id": l["request_id"],
-                    "response": {"commands": [{"name": "hi", "description": "Says hi"}]}}}),
+                    "response": {"commands": [{"name": "hi", "description": "Says hi"}], "models": [
+                        {"value": "default", "resolvedModel": "claude-opus-5-6", "displayName": "Default"},
+                        {"value": "sonnet", "resolvedModel": "claude-sonnet-5", "displayName": "Sonnet"}]}}}),
+                );
+            }
+            Some("control_request")
+                if matches!(
+                    l["request"]["subtype"].as_str(),
+                    Some("set_model" | "set_permission_mode")
+                ) =>
+            {
+                let r = &l["request"];
+                let what = r["mode"].as_str().or(r["model"].as_str()).expect("a word");
+                let kind = if r["mode"].is_string() {
+                    "mode"
+                } else {
+                    "model"
+                };
+                writeln!(heard, "{kind} {what}").expect("a line");
+                if refuses.contains("silent") {
+                    continue;
+                }
+                let no = refuses.split_whitespace().any(|m| m == what);
+                if kind == "mode" && !no {
+                    mode = what.to_string();
+                }
+                let end = if no { "error" } else { "success" };
+                out(
+                    &json!({"type": "control_response", "response": {"subtype": end, "request_id": l["request_id"], "error": "Not here"}}),
                 );
             }
             Some("control_request") if l["request"]["subtype"] == "interrupt" => {
@@ -108,6 +158,10 @@ fn stand_in() {
             }
             Some("control_response") => {
                 let r = &l["response"]["response"];
+                if let Some(m) = r["updatedPermissions"][0]["mode"].as_str() {
+                    mode = m.to_string();
+                    status(&mode);
+                }
                 text(
                     &match (r["behavior"].as_str(), &r["updatedInput"]["answers"]) {
                         (Some("allow"), Value::Null) => "It said yes".to_string(),
@@ -123,12 +177,13 @@ fn stand_in() {
                 let c = &l["message"]["content"];
                 let said = c.as_str().or_else(|| c[0]["text"].as_str());
                 let said = said.unwrap_or_default().to_string();
+                writeln!(heard, "say {said}").expect("a line");
                 if said == "clear" {
                     session = uuid::Uuid::new_v4().to_string();
                 }
                 out(
-                    &json!({"type": "system", "subtype": "init", "session_id": session, "model": "claude-opus-5-6",
-                    "permissionMode": "default"}),
+                    &json!({"type": "system", "subtype": "init", "session_id": session, "model": model,
+                    "permissionMode": mode}),
                 );
                 if said == "deaf" {
                     // It never takes it, and ends only when it is ended.
@@ -152,7 +207,12 @@ fn stand_in() {
                         &json!({"questions": [{"question": "Which?", "header": "",
                         "multiSelect": false, "options": [{"label": "Red", "description": ""}]}]}),
                     ),
-                    "plan" => asks(&id, "ExitPlanMode", &json!({"plan": "First this."})),
+                    "plan" => {
+                        // It went into its plan mode by itself.
+                        mode = "plan".to_string();
+                        status(&mode);
+                        asks(&id, "ExitPlanMode", &json!({"plan": "First this."}));
+                    }
                     "wait" => {}
                     "account" => {
                         let folder = std::env::var("CLAUDE_CONFIG_DIR").unwrap_or_default();
@@ -248,11 +308,18 @@ pub(super) fn window_with_chats() -> Room {
         }),
         list: Arc::new(move |_, _| {
             l.fetch_add(1, Ordering::SeqCst);
-            Some(vec![Command {
-                name: "hi".into(),
-                about: "Says hi".into(),
-                args: String::new(),
-            }])
+            Some(Offered {
+                commands: vec![Command {
+                    name: "hi".into(),
+                    about: "Says hi".into(),
+                    args: String::new(),
+                }],
+                models: vec![ModelOffer {
+                    id: "sonnet".into(),
+                    resolves: "claude-sonnet-5".into(),
+                    ..ModelOffer::default()
+                }],
+            })
         }),
     });
     let kp = key_path_with(&f, Some(h), Rc::<DrawerView>::default());
@@ -376,6 +443,38 @@ impl Room {
     pub(super) fn starts(&self) -> Vec<String> {
         let all = std::fs::read_to_string(self.dir.path().join(STARTS)); // sync-ok: test code
         all.unwrap_or_default().lines().map(String::from).collect()
+    }
+
+    /// What the stand-ins in the room's folder heard.
+    fn heard(&self) -> Vec<String> {
+        let all = std::fs::read_to_string(self.dir.path().join(HEARD)); // sync-ok: test code
+        all.unwrap_or_default().lines().map(String::from).collect()
+    }
+
+    fn refuses(&self, modes: &str) {
+        std::fs::write(self.dir.path().join(REFUSES), modes).unwrap(); // sync-ok: test code
+    }
+
+    fn mode(&self, tab: &str) -> Option<Mode> {
+        self.chat(tab, |c| c.mode.clone())
+    }
+
+    fn pick(&self, what: &str, id: &str) {
+        self.page(&json!({"t": what, "chat": self.id, "id": id}));
+    }
+
+    /// The agent has had nothing to do for so long that it ends.
+    fn quiet_end(&self) {
+        self.later(QUIET_MS + 1);
+        self.until("its end", |r| {
+            r.step(&r.id) == Step::Off && r.running() == 0
+        });
+    }
+
+    /// The page's last word about the chat.
+    fn head(&self) -> Value {
+        self.later(30);
+        self.said(&self.id, "chat").pop().expect("a chat")
     }
 
     pub(super) fn running(&self) -> usize {
@@ -639,6 +738,9 @@ fn the_list_of_commands_is_read_once_and_comes_from_the_agent_when_it_runs() {
     r.until("the list", |r| offers(r) == Offers::Ready);
     assert_eq!(r.lists.load(Ordering::SeqCst), 1);
     assert_eq!(r.chat(&r.id, |c| c.commands[0].name.clone()), "hi");
+    // The models come with it.
+    let models = r.desk().borrow().talk(&r.id).unwrap().head.models.clone();
+    assert_eq!((models.len(), models[0].name.as_str()), (1, "Sonnet 5"));
     let two = r.chat_in(r.dir.path());
     r.say(&two, "hello");
     r.answered(&two, "Hello there");
@@ -1059,10 +1161,6 @@ fn a_new_claude_is_a_chat_only_when_the_setting_says_so() {
     assert!(!open(false).1, "Chat is off");
     set_chat_on(&f.prefs, true);
     assert!(!open(true).1, "Remote Control is the terminal's");
-    // A plain tab is no agent's.
-    f.ctl.borrow_mut().new_tab();
-    let plain = f.ctl.borrow().front_id().unwrap();
-    assert!(f.ctl.borrow().model().chat_of(&plain).is_none());
     // Its first message waits for the folder question as any other.
     r.trusts.store(false, Ordering::SeqCst);
     let (id, chat) = open(false);
@@ -1079,6 +1177,260 @@ fn a_new_claude_is_a_chat_only_when_the_setting_says_so() {
             == f.ctl.borrow().deps.host.manager().tab_token(&id);
         assert!(!(has && own), "the shell behind the chat has the message");
     }
+}
+
+/// The owner's choice of 2026-12-29. Before it a new tab was a terminal whatever the setting said.
+#[test]
+fn a_new_tab_is_a_chat_when_agent_tabs_open_in_chat_and_a_folder_of_the_arrow_menu_a_terminal() {
+    let r = window_with_chats();
+    let f = &r.w.f;
+    let is_chat = |id: &str| f.ctl.borrow().model().chat_of(id).is_some();
+    let new = || {
+        f.ctl.borrow_mut().new_tab();
+        r.w.turn();
+        f.ctl.borrow().front_id().unwrap()
+    };
+    let by_key = || {
+        r.w.press(KeyEvent::new("t", "KeyT").ctrl());
+        f.ctl.borrow().front_id().unwrap()
+    };
+    set_new_agent_tab_word(&f.prefs, "chat");
+    assert!(!is_chat(&new()), "Chat is off");
+    set_chat_on(&f.prefs, true);
+    // A Mac's window cannot show a chat yet.
+    let chats = !cfg!(target_os = "macos");
+    let id = new();
+    assert_eq!(is_chat(&id), chats);
+    if chats {
+        r.w.page_ready();
+        assert!(r.w.has_keys(), "what is typed goes to the chat");
+    }
+    assert_eq!(is_chat(&by_key()), chats);
+    assert!(r.starts().is_empty(), "no agent runs before a message");
+    // The arrow menu's folders.
+    let folder = r.dir.path().to_str().unwrap();
+    f.ctl.borrow_mut().open_recent(folder);
+    r.w.turn();
+    let id = f.ctl.borrow().front_id().unwrap();
+    assert!(!is_chat(&id));
+    set_new_agent_tab_word(&f.prefs, "terminal");
+    assert!(!is_chat(&new()) && !is_chat(&by_key()));
+}
+
+// ---- the model and the mode -----------------------------------------------------------------------------------------
+
+#[test]
+fn a_model_and_a_mode_are_picked_before_the_first_message_and_while_it_runs() {
+    let r = room();
+    let had = r.head();
+    assert_eq!(
+        (&had["mode"], &had["model"]),
+        (&json!(""), &json!("")),
+        "nobody knows them yet"
+    );
+    assert_eq!(had["models"].as_array().unwrap().len(), 3);
+    r.pick("model", "sonnet");
+    r.pick("mode", "acceptEdits");
+    // Nothing that the chat does not offer.
+    r.pick("model", "nope");
+    r.pick("mode", "bypassPermissions");
+    r.say(&r.id, "hello");
+    r.answered(&r.id, "Hello there");
+    let start = r.starts().remove(0);
+    assert!(
+        start.contains("--model sonnet") && start.contains("--permission-mode acceptEdits"),
+        "{start}"
+    );
+    assert_eq!(r.heard(), ["mode acceptEdits", "say hello"]);
+    let m = r.head();
+    assert_eq!(
+        (&m["model"], &m["model_name"]),
+        (&json!("sonnet"), &json!("Sonnet 5"))
+    );
+    assert_eq!(m["mode"], "acceptEdits");
+    // While it runs: on when it says so.
+    r.pick("mode", "plan");
+    r.until("the mode", |r| r.mode(&r.id) == Some(Mode::Plan));
+    r.pick("model", "default");
+    r.until("the model", |r| {
+        r.heard().last().is_some_and(|l| l == "model default")
+    });
+    r.until("its name", |r| r.head()["model_name"] == "Opus 5.6");
+    // One that it refuses changes nothing, and the chat says so.
+    r.quiet_end();
+    r.refuses("auto");
+    r.say(&r.id, "hello");
+    r.until("an answer", |r| {
+        r.starts().len() == 2 && r.chat(&r.id, Chat::state) == State::Idle
+    });
+    let notes = r.chat(&r.id, |c| {
+        c.items
+            .iter()
+            .filter(|i| matches!(i, Item::Note(_)))
+            .count()
+    });
+    r.pick("mode", "auto");
+    r.until("a note", |r| {
+        r.chat(&r.id, |c| {
+            c.items
+                .iter()
+                .filter(|i| matches!(i, Item::Note(_)))
+                .count()
+        }) == notes + 1
+    });
+    assert_eq!(r.mode(&r.id), Some(Mode::Plan));
+}
+
+#[test]
+fn a_session_that_goes_on_has_its_mode_before_it_hears_a_word() {
+    let r = room();
+    r.say(&r.id, "hello");
+    r.answered(&r.id, "Hello there");
+    r.pick("mode", "plan");
+    r.until("the mode", |r| r.mode(&r.id) == Some(Mode::Plan));
+    r.pick("model", "sonnet");
+    r.until("the model", |r| {
+        r.heard().iter().any(|l| l == "model sonnet")
+    });
+    r.quiet_end();
+    r.say(&r.id, "hello");
+    r.say(&r.id, "hello");
+    r.until("both", |r| {
+        r.heard().iter().filter(|l| *l == "say hello").count() == 3
+    });
+    let second = r.starts()[1].clone();
+    assert!(
+        second.contains("--resume") && second.contains("--model sonnet"),
+        "{second}"
+    );
+    assert!(
+        !second.contains("--permission-mode"),
+        "it would end a plan mode"
+    );
+    assert_eq!(r.heard()[3..], ["mode plan", "say hello", "say hello"]);
+    r.until("rest", |r| r.chat(&r.id, Chat::state) == State::Idle);
+    assert_eq!(r.mode(&r.id), Some(Mode::Plan));
+    // Flare starts anew: the session still knows it.
+    let session = r
+        .desk()
+        .borrow()
+        .talk(&r.id)
+        .unwrap()
+        .session()
+        .unwrap()
+        .to_string();
+    assert_eq!(chat_mode(&r.w.f.prefs, &session).as_deref(), Some("plan"));
+}
+
+#[test]
+fn a_chat_of_the_last_time_is_never_looser_than_it_was() {
+    let r = room();
+    let session = "0b6f0f0e-1111-4222-8333-444455556666";
+    keep_chat_mode(&r.w.f.prefs, session, "auto");
+    let dir = r.dir.path().to_str().unwrap();
+    let id = r.w.f.ctl.borrow_mut().open_folder(dir);
+    r.w.f.ctl.borrow_mut().set_tab_chat(
+        &id,
+        Some(ChatTab {
+            agent: AgentKind::Claude,
+            session: Some(session.into()),
+        }),
+    );
+    r.w.turn();
+    assert_eq!(r.mode(&id), Some(Mode::Auto), "shown before anything runs");
+    // It does not take that one any more: it asks about everything then, and says so.
+    r.refuses("auto");
+    r.say(&id, "hello");
+    r.answered(&id, "Hello there");
+    assert_eq!(r.heard(), ["mode auto", "mode default", "say hello"]);
+    assert_eq!(r.mode(&id), Some(Mode::Ask));
+    assert!(r.chat(&id, |c| c.items.iter().any(
+        |i| matches!(i, Item::Note(n) if n.contains("Auto is not available"))
+    )));
+}
+
+#[test]
+fn a_mode_that_nobody_said_yes_to_sends_no_message() {
+    let r = room();
+    // Asking would be looser than a plan mode that is refused.
+    r.refuses("plan");
+    r.pick("mode", "plan");
+    r.say(&r.id, "hello");
+    r.failed(&r.id, MODE_NO);
+    assert_eq!(r.heard(), ["mode plan"]);
+    r.later(30);
+    assert_eq!(r.said(&r.id, "unsent").len(), 1, "the message comes back");
+    r.until("its end", |r| {
+        r.step(&r.id) == Step::Off && r.running() == 0
+    });
+    // One that says nothing about it.
+    r.refuses("silent");
+    r.say(&r.id, "hello");
+    r.until("the question", |r| r.heard().len() == 2);
+    // A stop gives the message back at once.
+    r.page(&json!({"t": "stop", "chat": r.id}));
+    r.later(30);
+    assert_eq!(r.said(&r.id, "unsent").len(), 2);
+    r.say(&r.id, "hello");
+    r.later(MODE_MS - 1000);
+    assert_eq!(r.step(&r.id), Step::On);
+    r.later(1001);
+    r.failed(&r.id, MODE_NO);
+    r.until("its end", |r| {
+        r.step(&r.id) == Step::Off && r.running() == 0
+    });
+    assert_eq!(r.heard(), ["mode plan", "mode plan"]);
+    // With another mode it goes on.
+    r.refuses("plan");
+    r.pick("mode", "default");
+    r.say(&r.id, "hello");
+    r.answered(&r.id, "Hello there");
+}
+
+#[test]
+fn a_yes_to_a_plan_is_never_looser_than_the_mode_before_it() {
+    for (before, after) in [
+        (None, Mode::Ask),
+        (Some("acceptEdits"), Mode::AcceptEdits),
+        (Some("plan"), Mode::Ask),
+    ] {
+        let r = room();
+        if let Some(m) = before {
+            r.pick("mode", m);
+        }
+        r.say(&r.id, "plan");
+        let q = r.asked(&r.id);
+        assert_eq!(r.mode(&r.id), Some(Mode::Plan), "it says that it plans");
+        r.later(600);
+        r.reply(&r.id, &q, "allow");
+        assert_eq!(r.mode(&r.id), Some(after.clone()), "{before:?}");
+        r.answered(&r.id, "It said yes");
+        assert_eq!(r.mode(&r.id), Some(after), "{before:?}");
+    }
+    // Another one is the person's own pick.
+    let r = room();
+    r.say(&r.id, "plan");
+    let q = r.asked(&r.id);
+    r.later(600);
+    r.page(&json!({"t": "reply", "chat": r.id, "id": q, "how": "allow", "mode": "auto"}));
+    r.answered(&r.id, "It said yes");
+    assert_eq!(r.mode(&r.id), Some(Mode::Auto));
+}
+
+#[test]
+fn the_title_is_the_persons_own_name_or_the_first_message_and_never_the_folder_again() {
+    let r = room();
+    let title = |r: &Room| r.head()["title"].clone();
+    assert_eq!(title(&r), "");
+    r.say(&r.id, "hello");
+    r.answered(&r.id, "Hello there");
+    assert_eq!(title(&r), "hello");
+    r.w.f.ctl.borrow_mut().model.set_name(&r.id, "Mine");
+    r.w.f.ctl.borrow_mut().refresh();
+    assert_eq!(title(&r), "Mine");
+    r.w.f.ctl.borrow_mut().model.set_name(&r.id, "");
+    r.w.f.ctl.borrow_mut().refresh();
+    assert_eq!(title(&r), "hello");
 }
 
 #[test]

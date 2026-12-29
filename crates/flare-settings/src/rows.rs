@@ -983,7 +983,7 @@ pub const APP_OPTIONS: [RowDef; 57] = [
     RowDef {
         id: "chat-new-tabs",
         label: "New agent tabs open in",
-        sub: "Only for Claude and Codex.",
+        sub: "New tabs open in Chat too when you pick it.",
         section: "chat",
         page: "agents",
         icon: "newtab",

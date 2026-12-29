@@ -396,7 +396,10 @@ fn a_model_or_a_mode_is_on_only_when_it_says_yes() {
     let one = id(c.mode(&Mode::Plan));
     let plan = Event::Mode(Mode::Plan);
     assert_eq!(feed(&mut c, &[yes(&one)]), [plan]);
-    // Said once, whichever way it comes.
+    // Who asks for the one that is on waits for a yes too.
+    let one = id(c.mode(&Mode::Plan));
+    assert_eq!(feed(&mut c, &[yes(&one)]), [Event::Mode(Mode::Plan)]);
+    // Said once by itself.
     let status = json!({"type": "system", "subtype": "status", "permissionMode": "plan"});
     assert!(!feed(&mut c, &[status]).contains(&Event::Mode(Mode::Plan)));
 }
@@ -418,6 +421,52 @@ fn its_commands_come_without_those_for_a_terminal() {
     assert_eq!(feed(&mut c, &[hello]), want);
     let changed = json!({"type": "system", "subtype": "commands_changed", "commands": list});
     assert_eq!(feed(&mut c, &[changed]), want);
+}
+
+#[test]
+fn its_models_come_with_the_ids_that_answer() {
+    let mut c = Claude::default();
+    let hello = |more: Value| {
+        let mut r = json!({"commands": []});
+        for (k, v) in more.as_object().expect("fields") {
+            r[k] = v.clone();
+        }
+        json!({"type": "control_response", "response": {"subtype": "success", "request_id": "app-1", "response": r}})
+    };
+    let all = json!({"models": [
+        {"value": "default", "resolvedModel": "claude-opus-5-6", "displayName": "Default (recommended)", "description": "Opus 5.6 \n for most work"},
+        {"value": "sonnet", "displayName": "Sonnet", "description": ""},
+        {"displayName": "No id"}, "junk", {"value": ""},
+    ]});
+    let got = feed(&mut c, &[hello(all)]);
+    let [Event::Models(m), Event::Commands(_)] = &got[..] else {
+        panic!("{got:?}");
+    };
+    let first = ModelOffer {
+        id: "default".into(),
+        resolves: "claude-opus-5-6".into(),
+        name: "Default (recommended)".into(),
+        about: "Opus 5.6 for most work".into(),
+    };
+    assert_eq!((m.len(), &m[0], m[1].id.as_str()), (2, &first, "sonnet"));
+    // One that says none, or something else in their place.
+    for none in [json!({}), json!({"models": []}), json!({"models": "x"})] {
+        assert_eq!(feed(&mut c, &[hello(none)]), [Event::Commands(Vec::new())]);
+    }
+}
+
+#[test]
+fn after_a_yes_to_a_plan_the_next_word_about_the_mode_is_news() {
+    let mut c = Claude::default();
+    let status = |m: &str| json!({"type": "system", "subtype": "status", "permissionMode": m});
+    feed(&mut c, &[status("plan")]);
+    feed(
+        &mut c,
+        &[ask("ExitPlanMode", json!({"plan": "x"}), json!([]))],
+    );
+    assert!(c.reply("q1", &Reply::AllowAs(Mode::Ask)).is_some());
+    // It stayed in its plan mode after all.
+    assert_eq!(feed(&mut c, &[status("plan")]), [Event::Mode(Mode::Plan)]);
 }
 
 #[test]
