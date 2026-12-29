@@ -703,11 +703,7 @@ mod tests {
         let mut c = Chat::default();
         assert_eq!(c.model_pick(), None);
         c.pick_model("claude-nova-7");
-        assert_eq!(
-            c.model_pick(),
-            Some("claude-nova-7"),
-            "it shows at once"
-        );
+        assert_eq!(c.model_pick(), Some("claude-nova-7"), "it shows at once");
         let no = |id: &str| {
             Event::Refused(Refusal::Model {
                 id: id.into(),
@@ -719,7 +715,10 @@ mod tests {
         let Some(Item::Note(n)) = c.items.last() else {
             panic!("nobody was told");
         };
-        assert!(n.contains("model Nova 7 was") && n.ends_with(": Not yours"), "{n}");
+        assert!(
+            n.contains("model Nova 7 was") && n.ends_with(": Not yours"),
+            "{n}"
+        );
         c.pick_model("b");
         play(&mut c, &[Event::Model("b".into())]);
         c.pick_model("d");
