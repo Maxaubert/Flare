@@ -4567,6 +4567,9 @@ Rules 1989 to 2025. Spec: `docs/superpowers/specs`, the design round of 2026-12-
 - The side places of a folder window: the pinned folders of Windows Quick access in their order and the drives. On a
   Mac the usual folders and the volumes. A linked computer with an older Flare gets its home, the usual folders in it
   and its drive.
+- Safe mode for plugins: Shift held at launch now works on a Mac too.
+- cargo diag: times are in this computer's own zone on a Mac too; `--utc` prints UTC.
+
 - Plan panel: when Claude asks to start its plan, the steps open beside the terminal with a tick each. Take steps away
   before Start, or press Change to write what should be different. Up, Down and Space work in the panel.
 
