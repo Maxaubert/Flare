@@ -12251,6 +12251,17 @@ own grey. An id never changes its colour: a saved pick keeps its name. Held by
 `every_list_runs_from_black_to_white_and_then_through_the_rainbow` and
 `the_background_has_very_dark_greys_below_flares_own` (`named_colours.rs`).
 
+2043. **Work on a remote tab ends with the host's word.** After a restart the host said "working", and 30 ms later the
+title of the restored screen read as "starting": the tab went to Finished while its workflow ran on. A Stop did the same
+for a second, since the workflow's row is on the host's screen only. While the host's last word is "working", a title, a
+Stop or quiet output here no longer ends the work; the host's next word does. A question and a failure still show at
+once. Held by `work_the_host_still_reports_ends_only_with_the_hosts_word` (`indicator.rs`) and
+`a_restored_title_does_not_end_the_work_the_host_reports` (`agent_hub.rs`). Source: Max, 2026-12-27.
+
+2044. **A workflow that runs for more than an hour is still work.** Claude writes `7/8 · 11m03s` and, after the first
+hour, `101/105 · 23h08m`. The reader wanted seconds, so such a workflow counted as over once the title went idle. Held by
+`a_workflow_is_seen_however_long_it_runs` (`background.rs`). Source: Max's screenshot, 2026-12-27.
+
 2040. **Claude's grey suggestion is not a draft.** `tabs.send` read the prompt box's plain rows, so the suggestion Claude
 shows there after a turn (Tab takes it) read as words the person had typed, and every message to that waiting session was
 `busy`. The box now also counts as empty when the measured prompt reader (`review_glue::prompt_refusal`, which knows grey
