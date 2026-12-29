@@ -49,10 +49,11 @@ try{guard(window);}catch(e){}
 /// taken before the page could replace it. What it sets stays writable, since [`GUARD_SCRIPT`] wraps it for print; a
 /// page that writes there only loses its own way in.
 ///
-/// Left open: a page can take the browser's own `execCommand` from a frame in a new window that Flare has not got yet. It
-/// then writes its document anew, which drops the listeners, and a script in what it writes runs before they are back:
-/// after a click that copies. Nothing outside the page stops it (measured on WebView2 159: the denial and a policy header
-/// do not count for this command, and a page that is held back until the window is Flare's still gets that frame).
+/// Left open: a page can take the browser's own functions from a frame in a new window that Flare has not got yet. With
+/// that frame's `execCommand` and its `write` (or `open`) it writes its document anew past this script, which drops the
+/// listeners, and copies after a click. Nothing that was tried outside the page stops it (measured on WebView2 159: the
+/// denial and a policy header do not count for this command, and a page that is held back until the window is Flare's
+/// still gets that frame).
 pub const REMOTE_SCRIPT: &str = r#"(function(){
 var call=Reflect.apply,def=Object.defineProperty,str=String,low=str.prototype.toLowerCase;
 var P=Promise,no=P.reject,E=DOMException,S=new WeakSet(),has=S.has,add=S.add,none=Object.create(null);
@@ -64,9 +65,12 @@ function free(){bare=true;}
 function first(){bare=false;soon(free);}
 function second(e){if(e.isTrusted&&!bare){call(stop,e,[]);call(hold,e,[]);}}
 function watch(w){call(on,w,['copy',first,true]);call(on,w,['copy',second,true]);call(on,w,['cut',first,true]);call(on,w,['cut',second,true]);}
-// A document that is written anew loses its listeners.
-function anew(h,n){var f=h[n];put(h,n,function(){
-var o=call(f,this,arguments);try{var w=call(view,this,[]);if(w)watch(w);}catch(e){}return o;});}
+// A document that is written anew loses its listeners. `write` opens one that is done by itself and runs what it writes
+// at once, so an empty write comes first: it opens the document or not, just as the page's own would.
+function again(d){try{var w=call(view,d,[]);if(w)watch(w);}catch(e){}}
+function anew(h,n,empty){var f=h[n];put(h,n,function(){
+if(empty){call(empty,this,[]);again(this);}
+var o=call(f,this,arguments);again(this);return o;});}
 var leave=document.exitPictureInPicture;
 function wrap(h){var f=h.open;put(h,'open',function open(){
 var o=call(f,this,arguments);try{if(o)guard(o);}catch(e){}return o;});}
@@ -79,7 +83,7 @@ var N=w.Navigator;if(N&&'share' in N.prototype)put(N.prototype,'share',refuse);
 var x=D.execCommand;put(D,'execCommand',function execCommand(){
 if(arguments.length){var n=arguments[0]=str(arguments[0]);n=call(low,n,[]);if(n==='copy'||n==='cut')return false;}
 return call(x,this,arguments);});
-wrap(w);wrap(D);anew(D,'open');anew(D,'write');anew(D,'writeln');watch(w);
+var W=D.write;wrap(w);wrap(D);anew(D,'open');anew(D,'write',W);anew(D,'writeln',W);watch(w);
 }
 try{guard(window);}catch(e){}
 // The player's own menu has it too.

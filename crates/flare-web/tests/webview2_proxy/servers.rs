@@ -228,12 +228,16 @@ fn answer(mut s: impl Read + Write, seen: &Seen, who: &str) -> io::Result<()> {
     };
     match route {
         "/flip" if first => page(&mut s, "200 OK", "text/html", "", "flip"),
-        "/to" | "/flip" | "/drop" | "/slow" => {
+        "/to" | "/flip" | "/drop" | "/slow" | "/refresh" => {
             let to = query
                 .replace("%3A", ":")
                 .replace("%2F", "/")
                 .replace("%5B", "[")
                 .replace("%5D", "]");
+            if route == "/refresh" {
+                let more = format!("Refresh: 0;url={to}\r\n");
+                return page(&mut s, "200 OK", "text/html", &more, "refresh");
+            }
             page(
                 &mut s,
                 "302 Found",
@@ -243,6 +247,10 @@ fn answer(mut s: impl Read + Write, seen: &Seen, who: &str) -> io::Result<()> {
             )
         }
         "/page" => page(&mut s, "200 OK", "text/html", "", include_str!("page.html")),
+        "/attached" => {
+            let more = "Content-Disposition: attachment; filename=a.txt\r\n";
+            page(&mut s, "200 OK", "text/plain", more, "file")
+        }
         "/asked" => {
             let of = |name| header(name).unwrap_or("nothing");
             let said = format!("{} {}", of("cookie"), of("sec-fetch-site"));

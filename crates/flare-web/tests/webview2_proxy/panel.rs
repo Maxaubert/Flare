@@ -485,8 +485,8 @@ fn says(p: &mut Panels, tab: &str, what: &str) {
     assert!(there, "{tab}: {last}, not {want}");
 }
 
-/// No page of the computer opens a page, the share window, the colour picker of the whole screen or a list of this PC's
-/// devices over the others: the browser has none of them, in a document of any kind.
+/// No page of the computer opens a page, the share window, the colour picker of the whole screen, a list of this PC's
+/// devices or a picker of its files and folders over the others: the browser has none of them, in a document of any kind.
 #[test]
 fn a_page_of_the_computer_opens_no_page_over_other_windows() {
     let host = Site::start("host");
@@ -506,6 +506,7 @@ fn a_page_of_the_computer_opens_no_page_over_other_windows() {
             "'hid' in r.navigator",
             "'serial' in r.navigator",
             "'bluetooth' in r.navigator",
+            "'showOpenFilePicker' in r || 'showSaveFilePicker' in r || 'showDirectoryPicker' in r",
         ] {
             let n = p.say(tab, &format!("realms.filter(r => {has}).length"));
             assert_eq!(n, if own { "4" } else { "0" }, "{tab}: {has}");
@@ -648,6 +649,21 @@ fn a_script_of_the_computers_page_copies_nothing_with_a_command() {
             &format!("{{ document.open(); document.write('<body>'); document.close(); {listen} {copy}; }}"),
         );
         assert_eq!(p.say(tab, "saw"), if own { "1" } else { "0" }, "{tab}");
+        // `write` opens a page that is done by itself, and what it writes runs at once.
+        for write in ["write", "writeln"] {
+            p.click(
+                tab,
+                &format!(
+                    "saw = 0; document.{write}(`<p>text</p><script>addEventListener('copy', e => {{ saw++; e.preventDefault(); }}); \
+                       getSelection().selectAllChildren(document.body); {copy};</` + `script>`); document.close();"
+                ),
+            );
+            assert_eq!(
+                p.say(tab, "saw"),
+                if own { "1" } else { "0" },
+                "{tab}: {write}"
+            );
+        }
         p.say(tab, "saw = 0");
         let key = r#"{"type":"rawKeyDown","modifiers":2,"key":"c","code":"KeyC","windowsVirtualKeyCode":67,"commands":["copy"]}"#;
         p.host.cdp(tab, 0, "Input.dispatchKeyEvent", key);
@@ -656,6 +672,80 @@ fn a_script_of_the_computers_page_copies_nothing_with_a_command() {
     // The window is Flare's by now, and so are the functions of the frame that was in it.
     let own = "String(realms[3].Document.prototype.execCommand).includes('native code')";
     assert!(p.turn(SOON, |p| p.say("a", own) == "false"));
+    p.end();
+}
+
+/// The walls of the clipboard change nothing for a page that writes its document: what is written while the page loads,
+/// by a late script, twice after another, by a page that takes trusted text only and into a new window is there as in
+/// the person's own browser.
+#[test]
+fn a_page_of_the_computer_writes_its_document_as_everywhere() {
+    let host = Site::start("host");
+    let w = walls(vec![(host.plain, host.plain)]);
+    let mut p = Panels::new();
+    let page = format!("http://localhost:{}/blank", host.plain);
+    let r = remote(Computer::new("a", "key"), &w);
+    p.host.open_remote("a", &r, &page, AT, true);
+    p.host.open("mine", &page, AT, true);
+    let js = r#"{
+        window.docs = {};
+        const s = t => '<script' + t + '</' + 'script>', put = (n, html) => new Promise(r => {
+            const f = document.createElement('iframe'); f.srcdoc = html; f.onload = () => r(f.contentDocument);
+            document.body.append(f); docs[n] = () => f.contentDocument; });
+        put('loading', '<i>a</i>' + s('>document.write("<i>b</i>"); document.writeln("<i>c</i>")') + '<i>d</i>');
+        put('late', '<i>kept</i>' + s(' async src="' + URL.createObjectURL(new Blob(['document.write("<i>gone</i>")'])) + '">'));
+        put('opened', '<i>old</i>').then(d => { d.open(); d.write('<i>1</i>'); d.write('<i>2</i>'); d.close(); });
+        put('done', '<i>old</i>').then(d => { d.write('<i>1</i>'); d.writeln('<i>', 2, '</i>');
+            d.write(s('>document.write("<i>3</i>")')); d.close(); });
+        put('trusted', '<meta http-equiv="Content-Security-Policy" content="require-trusted-types-for \'script\'">' + s(
+            '>try { document.write("<i>no</i>"); } catch (e) { window.no = e.name; } document.write(); ' +
+            'document.write(trustedTypes.createPolicy("p", { createHTML: t => t }).createHTML("<i>" + no + "</i>"))'));
+        const w = window.open('', 'w', 'width=300,height=200');
+        w.document.write('<i>new</i>'); w.document.close(); docs.window = () => w.document;
+        window.odd = [document.implementation.createDocument('', 'a'), {}].map(d => {
+            try { document.write.call(d, 'x'); } catch (e) { return e.name; } }).join();
+        window.text = () => Object.keys(docs).map(n => n + ':' + [...docs[n]().querySelectorAll('i')].map(i => i.textContent).join('')).join(' ') + ' ' + odd;
+    }"#;
+    let want = "\"loading:abcd late:kept opened:12 done:123 trusted:TypeError window:new InvalidStateError,TypeError\"";
+    for tab in ["mine", "a"] {
+        p.is_at(tab, &page);
+        p.click(tab, js);
+        let mut last = String::new();
+        let there = p.turn(Duration::from_secs(10), |p| {
+            last = p.say(tab, "text()");
+            last == want
+        });
+        assert!(there, "{tab}: {last}");
+        p.wait();
+        assert_eq!(p.say(tab, "text()"), want, "{tab}: later");
+    }
+    p.end();
+}
+
+/// A file that Flare's own way leads to is saved no more than one that a page offers, and the page stays.
+#[test]
+fn flares_own_way_to_a_file_saves_nothing_in_a_linked_computers_browser() {
+    let host = Site::start("host");
+    let w = walls(vec![(host.plain, host.plain)]);
+    let mut p = Panels::new();
+    let page = format!("http://localhost:{}/blank", host.plain);
+    let file = format!("http://localhost:{}/attached", host.plain);
+    let r = remote(Computer::new("a", "key"), &w);
+    p.host.open_remote("a", &r, &page, AT, true);
+    p.host.open("mine", &page, AT, true);
+    for (tab, own) in [("a", false), ("mine", true)] {
+        p.is_at(tab, &page);
+        p.told();
+        p.host.navigate(tab, &file);
+        let answer = if own { "Download" } else { "Refused" };
+        assert!(p.hears(|e| e.kind() == answer), "{tab}: {answer}");
+        assert_eq!(
+            p.told().iter().any(|e| e.kind() == "Download"),
+            own,
+            "{tab}"
+        );
+        p.is_at(tab, &page);
+    }
     p.end();
 }
 
@@ -739,6 +829,35 @@ fn a_public_server_never_sends_flares_own_visit_on_to_the_computer() {
     let to = |label: &str| format!("location = '{}'; 1", sent_on(&public, "to", &hit(label)));
     p.say("t", &to("script"));
     refused(&mut p, "script");
+    // The server's word to go on, first on Flare's own visit, and the page's own ways.
+    p.host
+        .navigate("t", &sent_on(&public, "refresh", &hit("header")));
+    refused(&mut p, "header");
+    let there = format!("{public}/blank");
+    p.host.navigate("t", &there);
+    p.is_at("t", &there);
+    p.told();
+    for (label, how) in [
+        (
+            "meta",
+            "const m = document.createElement('meta'); m.httpEquiv = 'refresh'; m.content = '0;url=URL'; document.head.append(m)",
+        ),
+        ("api", "navigation.navigate('URL').finished.catch(() => 0)"),
+        (
+            "form",
+            "const f = document.createElement('form'); f.method = 'post'; f.action = 'URL'; document.body.append(f); f.submit()",
+        ),
+        (
+            "top",
+            "const f = document.createElement('iframe'); f.srcdoc = '<a target=_top href=\"URL\">x</a>'; f.onload = () => f.contentDocument.links[0].click(); document.body.append(f)",
+        ),
+    ] {
+        p.say(
+            "t",
+            &format!("{{ {}; }} 1", how.replace("URL", &hit(label))),
+        );
+        refused(&mut p, label);
+    }
     // A link to a new window opens in the panel, but only after a click.
     let link = |label: &str| {
         let to = sent_on(&public, "to", &hit(label));
