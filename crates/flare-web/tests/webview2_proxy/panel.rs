@@ -206,6 +206,8 @@ fn a_public_page_never_runs_in_the_browser_of_the_computers_own_pages() {
               put('iframe', {{}}).contentWindow.location = hit('moved');
               put('object', {{ data: hit('object'), type: 'text/html' }});
               put('embed', {{ src: hit('embed'), type: 'text/html' }});
+              put('script', {{ type: 'speculationrules', textContent: JSON.stringify(
+                {{ prerender: [{{ urls: [hit('prerender')], eagerness: 'immediate' }}] }}) }});
               put('iframe', {{ name: 'posted' }});
               put('form', {{ action: hit('form'), target: 'posted', method: 'post' }}).submit();
               return 1; }})()"#
@@ -419,18 +421,32 @@ fn a_page_of_the_computer_has_fewer_rights_than_one_of_the_person() {
         let answer = if own { "AppLink" } else { "Refused" };
         assert!(p.hears(|e| of(e, answer)), "{tab}: {answer}");
         assert_eq!(p.told().iter().any(|e| of(e, "AppLink")), own, "{tab}");
-        // Only who refuses is asked: nothing is ever copied (the page has no focus, and one function is replaced).
+        // Only who refuses is asked: nothing is ever copied (the page has no focus, and the functions are only read).
+        // In the page, in a frame it makes, and in a new window before the browser has made its view, by a page that
+        // replaced what a guard would call.
+        p.click(
+            tab,
+            "WeakSet.prototype.has = () => true; Object.defineProperty = () => 0; \
+             const own = f => { try { return f.call({}, 'copy'), false; } catch { return true; } }; \
+             const f = document.createElement('iframe'); document.body.append(f); \
+             const w = window.open('', 'x', 'width=300,height=200'); \
+             window.natives = [window, f.contentWindow, w].flatMap(w => [w.Clipboard.prototype.write, w.Clipboard.prototype.writeText, w.Navigator.prototype.share, \
+               w.HTMLVideoElement.prototype.requestPictureInPicture]) \
+               .filter(f => String(f).includes('native code')).length \
+               + [window, f.contentWindow, w].filter(w => own(w.Document.prototype.execCommand)).length; w.close()",
+        );
+        assert_eq!(p.say(tab, "natives"), if own { "15" } else { "0" }, "{tab}");
         p.say(
             tab,
             "window.said = ''; navigator.clipboard.writeText('x').catch(e => { said = e.message; }); 1",
         );
         assert!(p.turn(SOON, |p| p.say(tab, "said") != "\"\""));
         assert_eq!(p.say(tab, "said").contains("Flare"), !own, "{tab}");
-        let native = "String(document.execCommand).includes('native code')";
-        assert_eq!(p.say(tab, "document.execCommand('copy')"), "false");
-        if !own {
-            assert_eq!(p.say(tab, native), "false");
-        }
+        assert_eq!(p.say(tab, "document.execCommand('COPY')"), "false");
+        // Print still asks Flare.
+        p.told();
+        p.say(tab, "document.execCommand('print')");
+        assert!(p.hears(|e| of(e, "Withheld")), "{tab}");
     }
     p.end();
 }
@@ -447,5 +463,172 @@ fn a_browser_with_the_proxy_of_the_other_side_shows_no_page() {
     let failed = |e: &WebEvent| matches!(e, WebEvent::Failed { why, .. } if why.contains("side"));
     assert!(p.hears(failed));
     assert!(!site.seen.hit("mixed"));
+    p.end();
+}
+
+/// `base`'s own server sends whoever asks for this address on to `url`.
+fn sent_on(base: &str, how: &str, url: &str) -> String {
+    format!("{base}/{how}?{}", url.replace("://", "%3A%2F%2F"))
+}
+
+/// Only a click on the page leads from a public page to the computer. Flare's own way to a public page is none, though
+/// the browser calls it one: a public server that sends it on to the computer is refused, at once and at a reload.
+#[test]
+fn a_public_server_never_sends_flares_own_visit_on_to_the_computer() {
+    let (host, site) = (Site::start("host"), Site::start("public"));
+    let w = walls(vec![(host.plain, host.plain)]);
+    let mut p = Panels::new();
+    let own = format!("http://localhost:{}", host.plain);
+    let public = format!("http://public.example.com:{}", site.plain);
+    let r = remote(Computer::new("studio", "key"), &w);
+    let refused = |p: &mut Panels, label: &str| {
+        let end = format!("/hit/{label}");
+        assert!(
+            p.hears(|e| matches!(e, WebEvent::Refused { url, .. } if url.ends_with(&end))),
+            "{label}"
+        );
+        p.wait();
+        assert!(!host.seen.hit(label), "{label} reached the computer");
+        p.told();
+    };
+    let hit = |label: &str| format!("{own}/hit/{label}");
+
+    // The first page of a panel, a public page of an open one, and one that the computer's page is behind.
+    p.host
+        .open_remote("t", &r, &sent_on(&public, "to", &hit("first")), AT, true);
+    refused(&mut p, "first");
+    p.host.navigate("t", &format!("{public}/blank"));
+    p.is_at("t", &format!("{public}/blank"));
+    p.host
+        .navigate("t", &sent_on(&public, "to", &hit("second")));
+    refused(&mut p, "second");
+    p.host.navigate("t", &format!("{own}/blank"));
+    p.is_at("t", &format!("{own}/blank"));
+    p.host.navigate("t", &sent_on(&public, "to", &hit("third")));
+    refused(&mut p, "third");
+
+    // A reload, of an address that changed its mind.
+    let flip = sent_on(&public, "flip", &hit("reload"));
+    p.host.navigate("t", &flip);
+    p.is_at("t", &flip);
+    p.told();
+    p.host.go("t", flare_web::Nav::Reload);
+    refused(&mut p, "reload");
+    // One step back to such a page.
+    let flip = sent_on(&public, "flip", &hit("back"));
+    p.host.navigate("t", &flip);
+    p.is_at("t", &flip);
+    p.host.navigate("t", &format!("{public}/blank?next"));
+    p.is_at("t", &format!("{public}/blank?next"));
+    p.told();
+    p.host.go("t", flare_web::Nav::Back);
+    refused(&mut p, "back");
+
+    // The page's own script, then a click: a sign-in that began on a public page ends on the computer so.
+    p.host.navigate("t", &format!("{public}/blank"));
+    p.is_at("t", &format!("{public}/blank"));
+    p.told();
+    let to = |label: &str| format!("location = '{}'; 1", sent_on(&public, "to", &hit(label)));
+    p.say("t", &to("script"));
+    refused(&mut p, "script");
+    p.click("t", &to("click"));
+    p.is_at("t", &hit("click"));
+    p.end();
+}
+
+/// The way back with no click is the way of one sign-in: when Flare goes to another public page, that page has none.
+#[test]
+fn the_way_back_to_the_computer_ends_when_flare_goes_elsewhere() {
+    let (host, site) = (Site::start("host"), Site::start("public"));
+    let w = walls(vec![(host.plain, host.plain)]);
+    let mut p = Panels::new();
+    let own = format!("http://localhost:{}", host.plain);
+    let public = format!("http://public.example.com:{}", site.plain);
+    let other = format!("http://other.example.com:{}", site.plain);
+    let r = remote(Computer::new("studio", "key"), &w);
+    p.host
+        .open_remote("t", &r, &format!("{own}/blank"), AT, true);
+    p.is_at("t", &format!("{own}/blank"));
+    p.say("t", &format!("location = '{public}/blank'; 1"));
+    p.is_at("t", &format!("{public}/blank"));
+    p.host.navigate("t", &format!("{other}/blank"));
+    p.is_at("t", &format!("{other}/blank"));
+    p.told();
+    p.say("t", &format!("location = '{own}/hit/late'; 1"));
+    assert!(p.hears(|e| matches!(e, WebEvent::Refused { .. })));
+    p.wait();
+    assert!(!host.seen.hit("late"));
+
+    // A pop-up of the computer's whose server sends it on to a public site: the panel goes there, and the way back is
+    // the pop-up's own origin.
+    p.host.navigate("t", &format!("{own}/blank"));
+    p.is_at("t", &format!("{own}/blank"));
+    let login = sent_on(&own, "to", &format!("{public}/blank?login"));
+    p.click(
+        "t",
+        &format!("window.open('{login}', 'up', 'width=300,height=200')"),
+    );
+    p.is_at("t", &format!("{public}/blank?login"));
+    assert!(p.probe("t").popups.is_empty());
+    p.say("t", &format!("location = '{own}/hit/back'; 1"));
+    p.is_at("t", &format!("{own}/hit/back"));
+    p.end();
+}
+
+/// A page that waits behind another one may show none of the browser's own windows, and when it is shown again it may
+/// only if the window still says so.
+#[test]
+fn a_page_that_waited_has_the_file_picker_only_as_the_window_says_now() {
+    let (host, site) = (Site::start("host"), Site::start("public"));
+    let w = walls(vec![(host.plain, host.plain)]);
+    let mut p = Panels::new();
+    let own = format!("http://localhost:{}/blank", host.plain);
+    let public = format!("http://public.example.com:{}/blank", site.plain);
+    let r = remote(Computer::new("studio", "key"), &w);
+    p.host.open_remote("t", &r, &own, AT, true);
+    p.is_at("t", &own);
+    p.host.allow_native_ui("t", true);
+    p.host.navigate("t", &public);
+    p.is_at("t", &public);
+    p.host.allow_native_ui("t", false);
+    p.host.go("t", flare_web::Nav::Back);
+    p.is_at("t", &own);
+    p.told();
+    p.click(
+        "t",
+        "const i = document.createElement('input'); i.type = 'file'; document.body.append(i); i.click()",
+    );
+    assert!(
+        p.hears(|e| e.kind() == "Withheld"),
+        "the browser's own picker opened"
+    );
+    p.end();
+}
+
+/// The computer's page and a public one that send the person to each other are stopped, and the person is told.
+#[test]
+fn two_pages_that_send_each_other_the_person_are_stopped() {
+    let (host, site) = (Site::start("host"), Site::start("public"));
+    let w = walls(vec![(host.plain, host.plain)]);
+    let mut p = Panels::new();
+    let own = format!("http://localhost:{}/blank", host.plain);
+    let public = format!("http://public.example.com:{}/blank", site.plain);
+    let r = remote(Computer::new("studio", "key"), &w);
+    p.host.open_remote("t", &r, &own, AT, true);
+    p.is_at("t", &own);
+    p.told();
+    let mut at = &own;
+    let mut times = 0;
+    while !p.heard.iter().any(|e| e.kind() == "Refused") {
+        assert!(times < 15, "they go on for ever");
+        at = if at == &own { &public } else { &own };
+        p.say("t", &format!("location = '{at}'; 1"));
+        let there = format!("\"{at}\"");
+        p.turn(Duration::from_secs(5), |p| {
+            p.heard.iter().any(|e| e.kind() == "Refused") || p.say("t", "location.href") == there
+        });
+        times += 1;
+    }
+    assert!(times > 5, "a sign-in goes to and fro a few times: {times}");
     p.end();
 }

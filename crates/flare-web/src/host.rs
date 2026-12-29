@@ -101,9 +101,9 @@ use crate::backend::{
     PopupProbe, Sink, Slot, ViewLife, ViewSink, WebBackend, WebEvent, WebNote,
 };
 use crate::engines::{Engines, START_LIMIT, start_overdue};
-use crate::page_guard::CLIPBOARD_SCRIPT;
+use crate::page_guard::REMOTE_SCRIPT;
 use crate::popups::PopupBook;
-use crate::remote::{Computer, Crossing, RemoteBrowser, crossing, origin, side_for};
+use crate::remote::{Computer, Crossing, RemoteBrowser, Trail, crossing, origin, side_for};
 
 mod native_ui;
 use crate::seal::{DownloadWall, Seal, plugin_seal};
@@ -470,8 +470,8 @@ struct View {
     app: Option<AppSpec>,
     /// A linked computer's view: the computer, and which of its two browsers it runs in.
     remote: Option<(Computer, Side)>,
-    /// On a public view: the origin of the computer's page that sent the person there.
-    came_from: Option<String>,
+    /// How a linked computer's page got where it is.
+    trail: Rc<RefCell<Trail>>,
     crossed: Crossed,
     /// On a public view: the computer's page it was opened from, hidden and silent (`ViewLife::rest`).
     behind: Option<Behind>,
@@ -524,7 +524,7 @@ struct RemoteNav {
     slot: Slot,
     generation: u64,
     side: Side,
-    came_from: Option<String>,
+    trail: Rc<RefCell<Trail>>,
     inbox: Rc<RefCell<VecDeque<Inbound>>>,
     sink: Sink,
 }
@@ -1529,6 +1529,7 @@ impl WebHost {
         for (method, params) in emulation_calls(PageAsk::default(), view.page.get(), false) {
             native_ui::cdp_quiet(&live.webview, None, method, &params.to_string());
         }
+        view.trail.borrow_mut().flare_goes(&pdf_view(&view.url), "");
         // SAFETY: `live` holds live COM objects owned here; `url` is NUL-terminated and outlives the call.
         unsafe {
             let _ = live.webview.Navigate(PCWSTR(url.as_ptr()));
@@ -1692,11 +1693,13 @@ impl WebHost {
                     // SAFETY: as above.
                     let (user, redirected) = unsafe {
                         (
-                            get_bool(|b| args.IsUserInitiated(b)),
+                            get_bool(|b| args.IsUserInitiated(b)) && new_page(&args),
                             get_bool(|b| args.IsRedirected(b)),
                         )
                     };
-                    match crossing(r.side, &uri, user, r.came_from.as_deref()) {
+                    let mut trail = r.trail.borrow_mut();
+                    let click = trail.begins(nav, &uri, user, redirected);
+                    match crossing(r.side, &uri, click, trail.came_from()) {
                         Crossing::Stay => {}
                         Crossing::Cross => {
                             // SAFETY: as above.
@@ -1745,6 +1748,7 @@ impl WebHost {
         {
             let sink = self.view_sink(slot);
             let (started, left) = (Rc::clone(&started), Rc::clone(&left));
+            let trail = remote.as_ref().map(|r| Rc::clone(&r.trail));
             let h = NavigationCompletedEventHandler::create(Box::new(move |w, args| {
                 let (Some(w), Some(args)) = (w, args) else {
                     return Ok(());
@@ -1760,6 +1764,9 @@ impl WebHost {
                 if left.get() == Some(nav) {
                     left.set(None);
                     return Ok(());
+                }
+                if ok && let Some(t) = &trail {
+                    t.borrow_mut().arrived(nav);
                 }
                 if page_log && load_failure_logged(ok, st.0) {
                     let (to, from) = match started.borrow().as_ref() {
@@ -2095,7 +2102,7 @@ impl WebHost {
             slot: slot.clone(),
             generation: v.generation,
             side,
-            came_from: v.came_from.clone(),
+            trail: Rc::clone(&v.trail),
             inbox: Rc::clone(&self.inbox),
             sink: Arc::clone(&self.sink),
         })
@@ -2119,12 +2126,12 @@ impl WebHost {
         unsafe { webview.BrowserProcessId(&mut pid) }
             .map_err(|e| format!("the browser's process: {}", e.message()))?;
         proxy.callers.browser_is(pid);
-        let script = wide(CLIPBOARD_SCRIPT);
+        let script = wide(REMOTE_SCRIPT);
         let done =
             AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(())));
         // SAFETY: live COM objects; `script` is NUL-terminated and outlives the call.
         unsafe { webview.AddScriptToExecuteOnDocumentCreated(PCWSTR(script.as_ptr()), &done) }
-            .map_err(|e| format!("the page's clipboard wall: {}", e.message()))?;
+            .map_err(|e| format!("the page's script wall: {}", e.message()))?;
         if remote.side == Side::Host {
             no_public_frames(webview, self.view_sink(&remote.slot))?;
         }
@@ -2196,6 +2203,8 @@ impl WebHost {
         let links = AppLinks::new(self.view_sink(slot), remote.is_none());
         {
             let sink = self.view_sink(slot);
+            // The address the pop-up began to go to last, before a page of it shows.
+            let last: RefCell<String> = RefCell::default();
             let links = links.clone();
             let h = NavigationStartingEventHandler::create(Box::new(move |w, args| {
                 let Some(args) = args else { return Ok(()) };
@@ -2222,16 +2231,20 @@ impl WebHost {
                 // A computer's pop-up that goes to a public site takes the person there in the panel (its opener cannot
                 // be reached from another browser). A public pop-up never goes to the computer.
                 match crossing(r.side, &uri, false, None) {
-                    Crossing::Stay => {}
+                    Crossing::Stay => *last.borrow_mut() = uri,
                     to => {
                         // SAFETY: as above.
                         let _ = unsafe { args.SetCancel(true) };
                         if to == Crossing::Cross {
-                            r.cross(uri, &from);
+                            // A server that sends its first page on is where the person comes from: no page shows yet.
+                            let blank = origin(&from).is_none();
+                            let page = if blank { last.take() } else { from };
+                            r.cross(uri, &page);
                         } else {
                             let note = WebNote::new(NoteKind::NavRefused, &uri, &from)
                                 .detail("public-to-host");
                             sink.send(|tab| WebEvent::Note { tab, note });
+                            sink.send(|tab| WebEvent::Refused { tab, url: uri });
                         }
                     }
                 }
@@ -3137,6 +3150,17 @@ fn cancel_downloads_with(
         .map_err(|_| "the download wall could not be registered".to_string())
 }
 
+/// Whether a navigation goes to a new page: no reload and no step in the history. A runtime that does not say is taken
+/// for "no".
+fn new_page(args: &ICoreWebView2NavigationStartingEventArgs) -> bool {
+    let mut kind = COREWEBVIEW2_NAVIGATION_KIND(-1);
+    args.cast::<ICoreWebView2NavigationStartingEventArgs3>()
+        // SAFETY: the live argument of the caller's callback and a valid out value.
+        .and_then(|a| unsafe { a.NavigationKind(&mut kind) })
+        .is_ok()
+        && kind == COREWEBVIEW2_NAVIGATION_KIND_NEW_DOCUMENT
+}
+
 /// Runs `js` as `ExecuteScript` does, with the same answer, but not as a click of the person: `ExecuteScript` counts as
 /// one, and a public page gets to the linked computer after a click ([`crossing`]).
 fn script_without_click(
@@ -3685,7 +3709,7 @@ impl WebHost {
                 pending: None,
                 app,
                 remote,
-                came_from: None,
+                trail: Rc::default(),
                 crossed: Crossed::default(),
                 behind: None,
                 creating: false,
@@ -3733,6 +3757,10 @@ impl WebHost {
             if self.close_popups(Some(slot)) {
                 self.tell_popups(slot);
             }
+            // Nobody sees the page while it waits: it may show none of the browser's own windows.
+            if let Some(l) = self.live(slot) {
+                self.intercept_all(&l.webview, slot, None, true);
+            }
             self.state.views.remove(slot).map(|v| {
                 v.life.rest();
                 if let Some(l) = &v.live {
@@ -3757,7 +3785,7 @@ impl WebHost {
         self.new_view(slot, url, None, Some((computer, to)), bounds, visible);
         if let Some(v) = self.state.views.get_mut(slot) {
             v.page.set(page);
-            v.came_from = from;
+            v.trail = Rc::new(RefCell::new(Trail::sent_from(from)));
             v.crossed = crossed;
             v.behind = behind;
         }
@@ -3789,7 +3817,10 @@ impl WebHost {
                 .insert((slot.clone(), None), f);
         }
         if native {
-            self.native_on(&slot.owner, true);
+            self.native_on.borrow_mut().insert(slot.owner.clone());
+        }
+        if let Some(l) = self.live(slot) {
+            self.intercept_all(&l.webview, slot, None, !native);
         }
         self.set_page(&slot.owner, page);
         self.show_front(slot);
@@ -3829,6 +3860,12 @@ impl WebHost {
         }
         if let Some(v) = self.state.views.get_mut(slot) {
             v.url = url.to_string();
+            v.trail.borrow_mut().no_way_back();
+            if let Some(l) = &v.live {
+                // SAFETY: `webview` is a live COM object.
+                let at = get_string(|p| unsafe { l.webview.Source(p) });
+                v.trail.borrow_mut().flare_goes(&pdf_view(url), &at);
+            }
         }
         if let Some(l) = self.live(slot) {
             let u = wide(&pdf_view(url));

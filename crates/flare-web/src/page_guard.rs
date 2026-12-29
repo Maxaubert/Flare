@@ -34,16 +34,36 @@ var o=Reflect.apply(f,t,a);try{if(o)guard(o);}catch(e){}return o;}});}catch(e){}
 try{guard(window);}catch(e){}
 })();"#;
 
-/// Run beside it in the pages of a linked computer's browser: a page there writes nothing to this PC's clipboard, also
-/// not after a click, since an agent on that computer can click. The person's own Ctrl+C is the browser's and works.
-pub const CLIPBOARD_SCRIPT: &str = r#"(function(){
-try{var C=window.Clipboard&&window.Clipboard.prototype;
-if(C)['write','writeText'].forEach(function(n){Object.defineProperty(C,n,{value:function(){
-return Promise.reject(new DOMException('Flare keeps the clipboard from this page','NotAllowedError'));},writable:false,configurable:false});});}catch(e){}
-try{var P=Document.prototype,x=P.execCommand;Object.defineProperty(P,'execCommand',{value:function execCommand(){
-var a=Array.prototype.slice.call(arguments);
-if(a.length){a[0]=String(a[0]);var n=a[0].toLowerCase();if(n==='copy'||n==='cut')return false;}
-return Reflect.apply(x,this,a);},writable:false,configurable:false});}catch(e){}
+/// Run beside it in the pages of a linked computer's browser, where an agent on that computer can click. A page there
+/// writes nothing to this PC's clipboard, shows no video in a window of its own over the others (it could look like
+/// one of Windows', and no browser flag turns that off) and opens no share window of Windows', also not after a click. The
+/// person's own Ctrl+C is the browser's and works.
+///
+/// A new window is guarded as it is returned, for the reason above. The page is not trusted: what this calls later was
+/// taken before the page could replace it. What it sets stays writable, since [`GUARD_SCRIPT`] wraps it for print; a
+/// page that writes there only loses its own way in. Left open: a frame that a page puts into a new window before the
+/// browser has handed that window to Flare has the browser's own functions.
+pub const REMOTE_SCRIPT: &str = r#"(function(){
+var call=Reflect.apply,def=Object.defineProperty,str=String,low=str.prototype.toLowerCase;
+var P=Promise,no=P.reject,E=DOMException,S=new WeakSet(),has=S.has,add=S.add,none=Object.create(null);
+function put(o,n,f){try{def(o,n,{__proto__:none,value:f,writable:true,configurable:true});}catch(e){}}
+function refuse(){return call(no,P,[new E('Flare does not allow this in a page of a linked computer','NotAllowedError')]);}
+var leave=document.exitPictureInPicture;
+function wrap(h){var f=h.open;put(h,'open',function open(){
+var o=call(f,this,arguments);try{if(o)guard(o);}catch(e){}return o;});}
+function guard(w){
+var D=w.Document;if(call(has,S,[D]))return;call(add,S,[D]);D=D.prototype;
+var C=w.Clipboard;if(C){put(C.prototype,'write',refuse);put(C.prototype,'writeText',refuse);}
+var V=w.HTMLVideoElement;if(V)put(V.prototype,'requestPictureInPicture',refuse);
+if(w.Navigator)put(w.Navigator.prototype,'share',refuse);
+var x=D.execCommand;put(D,'execCommand',function execCommand(){
+if(arguments.length){var n=arguments[0]=str(arguments[0]);n=call(low,n,[]);if(n==='copy'||n==='cut')return false;}
+return call(x,this,arguments);});
+wrap(w);wrap(D);
+}
+try{guard(window);}catch(e){}
+// The player's own menu has it too.
+addEventListener('enterpictureinpicture',function(){call(leave,document,[]);},true);
 })();"#;
 
 /// What the page script asked Flare for with an `alert` (the host answers it at once): print or a file

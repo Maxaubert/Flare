@@ -375,6 +375,11 @@ pub fn external_scheme(uri: &str) -> ExternalScheme {
     ExternalScheme::Offer(scheme)
 }
 
+/// Two spellings of one web address, as a browser reads them.
+pub fn same_address(a: &str, b: &str) -> bool {
+    a == b || matches!((url::Url::parse(a), url::Url::parse(b)), (Ok(a), Ok(b)) if a == b)
+}
+
 /// The origin (scheme, host, port) of an http or https address, None for anything else.
 pub fn web_origin(url: &str) -> Option<url::Origin> {
     let u = url::Url::parse(url.trim()).ok()?;

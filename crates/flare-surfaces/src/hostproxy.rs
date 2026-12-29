@@ -321,8 +321,8 @@ fn plain_name(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
-/// Starts the proxy of one of a computer's browsers on `127.0.0.1` with a port the system picks. It runs until the process ends, so its browser gets the same arguments each time it is made. Only `callers` may use
-/// it.
+/// Starts the proxy of one of a computer's browsers on `127.0.0.1` with a port the system picks. It runs until the
+/// process ends, so its browser gets the same arguments each time it is made. Only `callers` may use it.
 pub fn start(
     side: Side,
     callers: Arc<Callers>,

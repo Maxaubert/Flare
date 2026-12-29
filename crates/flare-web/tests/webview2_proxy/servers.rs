@@ -210,8 +210,16 @@ fn answer(mut s: impl Read + Write, seen: &Seen, who: &str) -> io::Result<()> {
             ),
         };
     }
+    // `/flip?<url>`: a page the first time, a redirect to the address from then on.
+    let first = route == "/flip" && {
+        let mut hits = seen.hits.lock().unwrap();
+        let n = hits.entry(query.into()).or_default();
+        *n += 1;
+        *n == 1
+    };
     match route {
-        "/to" => {
+        "/flip" if first => page(&mut s, "200 OK", "text/html", "", "flip"),
+        "/to" | "/flip" => {
             let to = query
                 .replace("%3A", ":")
                 .replace("%2F", "/")

@@ -340,6 +340,12 @@ fn a_public_page_reaches_nothing_of_the_linked_computer() {
             before,
             "{scheme}: the computer heard something"
         );
+        let udp = [&host.seen.peer, &host.seen.quic].map(|n| n.load(Ordering::SeqCst));
+        assert_eq!(
+            udp,
+            [0, 0],
+            "{scheme}: a datagram reached the computer's port"
+        );
         assert!(
             walls.ssh.seen.lock().unwrap().is_empty(),
             "{scheme}: ssh was asked"
