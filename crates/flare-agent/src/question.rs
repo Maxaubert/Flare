@@ -228,9 +228,22 @@ pub fn answers_question(key: &str) -> bool {
 }
 
 /// A key that settles a box, with the box gone from the screen after it. A box still up is the next of
-/// several questions, still waiting.
+/// several questions, still waiting, and so is the form's last page, which has no hint of keys (rule 2096).
 pub fn question_answered(key: &str, rows: &[String]) -> bool {
-    answers_question(key) && !looks_like_question(rows)
+    answers_question(key) && !looks_like_question(rows) && !submit_page_up(rows)
+}
+
+/// The form's last page is the lowest thing on the rows: "Ready to submit your answers?" and its two choices. Read from
+/// the bottom, as the page's top may be above the rows of a tail.
+fn submit_page_up(rows: &[String]) -> bool {
+    let mut up = rows
+        .iter()
+        .rev()
+        .map(|r| r.trim().trim_start_matches('❯').trim_start())
+        .filter(|r| !r.is_empty());
+    up.next() == Some("2. Cancel")
+        && up.next() == Some("1. Submit answers")
+        && up.next() == Some("Ready to submit your answers?")
 }
 
 #[cfg(test)]
@@ -240,6 +253,26 @@ mod tests {
     /// Build a row list from string slices.
     fn rows(lines: &[&str]) -> Vec<String> {
         lines.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    /// Rule 2096: the Enter that leads to the form's last page (recorded) answers nothing yet; one that leaves it does.
+    #[test]
+    fn the_forms_submit_page_still_waits() {
+        let all: serde_json::Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/question_widget_screens.json"
+        ))
+        .unwrap();
+        let page: Vec<String> =
+            serde_json::from_value(all["run2-08-enter-answer"].clone()).unwrap();
+        let end = page.iter().rposition(|r| !r.trim().is_empty()).unwrap() + 1;
+        assert!(!question_answered("\r", &page[..end]));
+        assert!(
+            !question_answered("\r", &page[end - 6..end]),
+            "a short tail"
+        );
+        let mut after = page[..end].to_vec();
+        after.extend(rows(&["", "● Thanks, going on."]));
+        assert!(question_answered("\r", &after), "words quoted above");
     }
 
     /// Rule 1795: a named session's prompt box has the name in its top border. The box is up, its draft is read, and a

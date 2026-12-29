@@ -1123,7 +1123,7 @@ function Paint {
   $any = $ticks -contains $true
   $r = @(([string][char]0x276F + ' Test the link with a form.'), $line,
     ([string][char]0x2190 + "  $(Box $color) Color  $(Box $any) Features  $(Box $name) Name  " + [char]0x2714 + ' Submit  ' + [char]0x2192), '')
-  $foot = @('', 'Enter to select ' + [char]0xB7 + ' Tab/Arrow keys to navigate ' + [char]0xB7 + ' Esc to cancel')
+  $foot = @('', ('Enter to select ' + [char]0xB7 + ' Tab/Arrow keys to navigate ' + [char]0xB7 + ' Esc to cancel'))
   if ($page -eq 0) {
     $r += @('Pick a color?', '', (Row 1 'Red'), (Row 2 'Blue'), (Row 3 'Type something.'), $line, (Row 4 'Chat about this')) + $foot
   } elseif ($page -eq 1) {
