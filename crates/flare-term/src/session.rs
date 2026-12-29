@@ -253,6 +253,35 @@ struct Session {
 /// The most bytes queued for a child that has stopped reading; past it a write is dropped.
 pub const WRITE_BACKLOG_MAX: usize = 4 << 20;
 
+/// The most typing kept for a tab whose session is still starting; what comes past it is dropped.
+pub const EARLY_TYPING_MAX: usize = 256 * 1024;
+
+/// What the person typed into a tab before its session was there, one entry per write, oldest first. The writes stay
+/// apart because a remote tab's pty reads each one as a key, a text or a paste.
+#[derive(Default)]
+struct EarlyTyping {
+    writes: Vec<Vec<u8>>,
+    bytes: usize,
+    /// Over the cap: everything typed after is dropped too, so what is handed over has no hole in it.
+    full: bool,
+}
+
+impl EarlyTyping {
+    /// Whether `data` was kept.
+    fn keep(&mut self, data: &[u8]) -> bool {
+        if self.full || self.bytes + data.len() > EARLY_TYPING_MAX {
+            if !self.full {
+                log::warn!("typing dropped: over the cap for a tab that is still starting");
+            }
+            self.full = true;
+            return false;
+        }
+        self.bytes += data.len();
+        self.writes.push(data.to_vec());
+        true
+    }
+}
+
 /// The longest `drop_warm_under` waits for the shells it ends.
 const WARM_GONE_WAIT: Duration = Duration::from_secs(3);
 
@@ -361,6 +390,27 @@ impl Session {
         }
     }
 
+    /// Hands input to the writer thread; never blocks.
+    fn send_input(&self, data: &[u8]) {
+        if let Some(tx) = lk(&self.writer_tx).as_ref() {
+            // A child that stopped reading must not make the queue grow without end: past the
+            // cap a write is dropped (the first one into an empty queue always goes, so a big
+            // paste is not refused).
+            let pending = self.queued.load(Ordering::SeqCst);
+            if pending > 0 && pending + data.len() > WRITE_BACKLOG_MAX {
+                log::warn!("pty {}: write dropped, the child is not reading", self.pid);
+                if let Some(hook) = WRITE_DROP_HOOK.get() {
+                    hook(self.pid, data.len());
+                }
+                return;
+            }
+            self.queued.fetch_add(data.len(), Ordering::SeqCst);
+            if tx.send(data.to_vec()).is_err() {
+                self.queued.fetch_sub(data.len(), Ordering::SeqCst);
+            }
+        }
+    }
+
     fn stop_io(&self) {
         lk(&self.state).stop = true;
         self.pump_cv.notify_all();
@@ -382,9 +432,26 @@ struct State {
     /// (`PtyProcess::leave`, a remote tab detaches), `false` kills (a remote tab closes). The first way asked wins, as
     /// in `RemoteIo::leave`.
     killed_pending: HashMap<String, bool>,
+    /// The typing of tabs whose start is under way (`keep_typing`). An entry goes with its start: into the session that
+    /// start made, or away with a failed or ended one, so a later session never gets it.
+    early: HashMap<String, EarlyTyping>,
     desired: HashMap<String, (usize, usize)>,
     /// Oldest first; the key is the lower-cased root.
     warm: Vec<(String, Arc<Session>)>,
+}
+
+impl State {
+    /// Makes `s` the tab's session and hands it what was typed while it started, before any later write can reach it
+    /// (the caller holds the state lock).
+    fn register(&mut self, id: &str, s: &Arc<Session>) {
+        self.sessions.insert(id.to_string(), Arc::clone(s));
+        for data in self.early.remove(id).unwrap_or_default().writes {
+            if let Some(tap) = WRITE_TAP.get() {
+                tap(id, &data);
+            }
+            s.send_input(&data);
+        }
+    }
 }
 
 struct Shared {
@@ -440,7 +507,7 @@ impl Drop for StartGuard<'_> {
     }
 }
 
-/// Removes the id from `pending` and `killed_pending` on every way out of `spawn`.
+/// Removes the id from `pending`, `killed_pending` and `early` on every way out of `spawn`.
 struct PendingGuard<'a> {
     sh: &'a Shared,
     id: &'a str,
@@ -451,6 +518,7 @@ impl Drop for PendingGuard<'_> {
         let mut st = lk(&self.sh.st);
         st.pending.remove(self.id);
         st.killed_pending.remove(self.id);
+        st.early.remove(self.id);
     }
 }
 
@@ -842,6 +910,7 @@ impl SessionManager {
                     sessions: HashMap::new(),
                     pending: HashSet::new(),
                     killed_pending: HashMap::new(),
+                    early: HashMap::new(),
                     desired: HashMap::new(),
                     warm: Vec::new(),
                 }),
@@ -941,6 +1010,16 @@ impl SessionManager {
         let mut st = lk(&self.sh.st);
         st.pending.remove(id);
         st.killed_pending.remove(id);
+        st.early.remove(id);
+    }
+
+    /// Keeps what the person types into `id` (`write_typed`) until the start `reserve` claimed it for has made its
+    /// session. Nothing for an id with no start under way. Not for a tab that starts an agent: see `TermHandle::start`.
+    pub fn keep_typing(&self, id: &str) {
+        let mut st = lk(&self.sh.st);
+        if st.pending.contains(id) && !st.killed_pending.contains_key(id) {
+            st.early.entry(id.to_string()).or_default();
+        }
     }
 
     /// BLOCKING (reads the shell list, spawns): call it from a worker thread, never the UI thread.
@@ -1047,7 +1126,7 @@ impl SessionManager {
                 })
             {
                 let (_, w) = st.warm.remove(i);
-                st.sessions.insert(id.to_string(), Arc::clone(&w));
+                st.register(id, &w);
                 let want = st.desired.get(id).copied();
                 drop(st);
                 self.adopt(&w, id, sink);
@@ -1103,7 +1182,7 @@ impl SessionManager {
             // The shell already ended and its exit went to the sink: nothing to register.
             return true;
         }
-        st.sessions.insert(id.to_string(), Arc::clone(&s));
+        st.register(id, &s);
         let want = st.desired.get(id).copied().filter(|w| *w != size);
         drop(st);
         if let Some((c, r)) = want {
@@ -1281,25 +1360,31 @@ impl SessionManager {
             tap(id, data);
         }
         let s = lk(&self.sh.st).sessions.get(id).cloned();
-        if let Some(s) = s
-            && let Some(tx) = lk(&s.writer_tx).as_ref()
-        {
-            // A child that stopped reading must not make the queue grow without end: past the
-            // cap a write is dropped (the first one into an empty queue always goes, so a big
-            // paste is not refused).
-            let pending = s.queued.load(Ordering::SeqCst);
-            if pending > 0 && pending + data.len() > WRITE_BACKLOG_MAX {
-                log::warn!("pty {}: write dropped, the child is not reading", s.pid);
-                if let Some(hook) = WRITE_DROP_HOOK.get() {
-                    hook(s.pid, data.len());
-                }
-                return;
-            }
-            s.queued.fetch_add(data.len(), Ordering::SeqCst);
-            if tx.send(data.to_vec()).is_err() {
-                s.queued.fetch_sub(data.len(), Ordering::SeqCst);
-            }
+        if let Some(s) = s {
+            s.send_input(data);
         }
+    }
+
+    /// `write` for what the person typed or pasted: while the tab's session is still starting it is kept and handed over
+    /// in order (`keep_typing`). Flare's own writes and the emulator's answers use `write`, which never waits.
+    /// True when it was kept.
+    pub fn write_typed(&self, id: &str, data: &[u8]) -> bool {
+        if let Some(early) = lk(&self.sh.st).early.get_mut(id) {
+            return early.keep(data);
+        }
+        self.write(id, data);
+        false
+    }
+
+    /// Whether typing into `id` reaches a session: one that is there, or one that is starting and will get it.
+    pub fn takes_typing(&self, id: &str) -> bool {
+        let st = lk(&self.sh.st);
+        st.sessions.contains_key(id) || st.early.contains_key(id)
+    }
+
+    /// Whether what is typed into `id` is being kept for a session that is still starting.
+    pub fn keeps_typing(&self, id: &str) -> bool {
+        lk(&self.sh.st).early.contains_key(id)
     }
 
     /// The bytes written to the tab that its pty has not taken yet; 0 when all are through or there is no session.
@@ -1405,6 +1490,7 @@ impl SessionManager {
             if st.pending.contains(id) {
                 st.killed_pending.entry(id.to_string()).or_insert(false);
             }
+            st.early.remove(id);
             st.desired.remove(id);
             st.sessions.remove(id)
         };
@@ -1421,6 +1507,7 @@ impl SessionManager {
             if st.pending.contains(id) {
                 st.killed_pending.entry(id.to_string()).or_insert(true);
             }
+            st.early.remove(id);
             st.desired.remove(id);
             st.sessions.remove(id)
         };
@@ -1439,6 +1526,7 @@ impl SessionManager {
             for id in pending {
                 st.killed_pending.entry(id).or_insert(true);
             }
+            st.early.clear();
             st.desired.retain(|k, _| k.is_empty());
             let mut v: Vec<Arc<Session>> = st.sessions.drain().map(|(_, s)| s).collect();
             v.extend(st.warm.drain(..).map(|(_, s)| s));
@@ -1819,6 +1907,108 @@ mod tests {
         assert!(m.live_pids().iter().all(|(id, _)| id != "t1"));
         // The claim is gone with it: the id can be spawned afresh.
         assert!(!m.is_pending("t1"));
+    }
+
+    /// Runs the start of the reserved `id` on a worker, as `TermHandle::start` does.
+    fn spawn_reserved_on_worker(m: &Arc<SessionManager>, id: &'static str) -> JoinHandle<bool> {
+        let m = Arc::clone(m);
+        std::thread::spawn(move || m.spawn_reserved(id, "C:\\x", Some("pwsh"), null(), None, None))
+    }
+
+    /// Typing for a tab whose shell is starting waits for that shell and arrives in order, before what is typed after;
+    /// the app's own writes and the emulator's answers do not wait.
+    #[test]
+    fn typing_before_the_shell_exists_is_handed_over_in_order() {
+        let sp = FakeSpawner::new();
+        let (shells, opener) = FakeShells::gated();
+        let m = mgr_with(&sp, shells, fast());
+        assert!(m.reserve("t1"));
+        m.keep_typing("t1");
+        assert!(m.takes_typing("t1"));
+        m.write_typed("t1", b"ec");
+        let h = spawn_reserved_on_worker(&m, "t1");
+        m.write_typed("t1", b"ho");
+        m.write("t1", b"OWN");
+        m.write_reply("t1", b"\x1b[1;1R");
+        assert!(!m.cd("t1", "C:\\y"));
+        opener.open();
+        assert!(h.join().unwrap());
+        m.write_typed("t1", b" hi\r");
+        let f = Arc::clone(&sp.made()[0]);
+        assert!(wait_until(|| f.written().len() >= 8));
+        assert_eq!(f.written(), b"echo hi\r");
+        assert!(lk(&m.sh.st).early.is_empty());
+    }
+
+    /// A warm spare gets the typing as a new shell does.
+    #[test]
+    fn a_spare_gets_what_was_typed_before_the_tab_took_it() {
+        let sp = FakeSpawner::new();
+        let m = mgr(&sp);
+        m.prewarm("C:\\x", Some("pwsh"), None);
+        assert!(m.reserve("t1"));
+        m.keep_typing("t1");
+        m.write_typed("t1", b"ls");
+        assert!(m.spawn_reserved("t1", "C:\\x", Some("pwsh"), null(), None, None));
+        assert_eq!(sp.made().len(), 1, "the spare was taken");
+        let f = Arc::clone(&sp.made()[0]);
+        assert!(wait_until(|| f.written().ends_with(b"ls")));
+    }
+
+    /// The typing belongs to one start: a tab closed or a start that failed takes it along, and the next session of the
+    /// same tab gets none of it.
+    #[test]
+    fn typing_for_a_start_that_ended_never_reaches_a_later_shell() {
+        type End = fn(&SessionManager, &FakeSpawner);
+        let ends: [End; 5] = [
+            |m, _| m.kill("t1"),
+            |m, _| m.leave("t1"),
+            |m, _| m.kill_all(),
+            |m, _| m.release("t1"),
+            |_, sp| sp.fail_next_spawn(),
+        ];
+        for (i, end) in ends.iter().enumerate() {
+            let sp = FakeSpawner::new();
+            let m = mgr(&sp);
+            assert!(m.reserve("t1"));
+            m.keep_typing("t1");
+            m.write_typed("t1", b"old");
+            end(&m, &sp);
+            // Typed after the end, before the worker saw it.
+            if i < 4 {
+                m.write_typed("t1", b"late");
+                assert!(!m.takes_typing("t1"), "end {i}");
+            }
+            if i != 3 {
+                assert!(!m.spawn_reserved("t1", "C:\\x", Some("pwsh"), null(), None, None));
+            }
+            assert!(!m.takes_typing("t1"), "end {i}");
+            assert!(m.reserve("t1"));
+            m.keep_typing("t1");
+            m.write_typed("t1", b"new");
+            assert!(m.spawn_reserved("t1", "C:\\x", Some("pwsh"), null(), None, None));
+            let made = sp.made();
+            let f = made.last().unwrap();
+            assert!(wait_until(|| f.written().len() >= 3));
+            assert_eq!(f.written(), b"new", "end {i}");
+        }
+    }
+
+    /// Past the cap nothing more is kept, a short key after it included: what arrives has no hole in it.
+    #[test]
+    fn typing_kept_for_a_starting_shell_is_bounded() {
+        let sp = FakeSpawner::new();
+        let m = mgr(&sp);
+        assert!(m.reserve("t1"));
+        m.keep_typing("t1");
+        let most = vec![b'x'; EARLY_TYPING_MAX - 1];
+        m.write_typed("t1", &most);
+        m.write_typed("t1", b"yy");
+        m.write_typed("t1", b"z");
+        assert!(m.spawn_reserved("t1", "C:\\x", Some("pwsh"), null(), None, None));
+        let f = Arc::clone(&sp.made()[0]);
+        assert!(wait_until(|| f.written().len() >= most.len()));
+        assert_eq!(f.written(), most);
     }
 
     #[test]

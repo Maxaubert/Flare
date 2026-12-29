@@ -4588,9 +4588,9 @@ mod flow {
         let w = Wx::new(1.0);
         let pc = crate::machines::Machine {
             id: "pc".into(),
-            name: "home-pc".into(),
+            name: "hall-pc".into(),
             kind: Some(flare_tabs::tabs::Os::Pc),
-            ssh: "home-pc".into(),
+            ssh: "hall-pc".into(),
             user: None,
             flare: "flare".into(),
             ..Default::default()

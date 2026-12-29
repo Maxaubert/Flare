@@ -253,6 +253,8 @@ struct QuestionRec {
     seq: u64,
     /// The last words seen on screen (the widget's question or the permission line), and when they first showed.
     words: Option<(String, u64)>,
+    /// What the tab's tooltip was last told ([`AgentHub::asked_words`]): any other words, or none, are a change to draw.
+    asked: Option<String>,
     /// The words a read of the screen gave a plugin before the watch looked (`AgentHub::read_now`), and when: the next
     /// sync takes them as the words seen, so another question after them gets its own id.
     given: std::cell::RefCell<Option<(String, u64)>>,
@@ -334,6 +336,8 @@ pub struct AgentHub {
     remote_repeat: HashSet<String>,
     /// The words of a remote tab's question, as its host read them off its screen (rule 294).
     remote_question: HashMap<String, String>,
+    /// The line of the permission prompt a remote tab's host shows. For the tooltip only: never a question's words.
+    remote_permission: HashMap<String, String>,
     /// The agent a remote tab's host names in its status, idle or not (rule 1305: the opener asks before a Close while
     /// one is there). Gone with the tab.
     remote_kind: HashMap<String, DetectedAgent>,
@@ -396,6 +400,7 @@ impl AgentHub {
             remote_said: HashMap::new(),
             remote_repeat: HashSet::new(),
             remote_question: HashMap::new(),
+            remote_permission: HashMap::new(),
             remote_kind: HashMap::new(),
             hidden: HashSet::new(),
             question_recs: HashMap::new(),
@@ -602,6 +607,7 @@ impl AgentHub {
                         since: now,
                         seq: self.question_count,
                         words: None,
+                        asked: None,
                         given: std::cell::RefCell::default(),
                         unread_logged: std::cell::RefCell::default(),
                     },
@@ -621,6 +627,18 @@ impl AgentHub {
                         .entry(t.clone())
                         .or_insert_with(|| QuestionWatch::new(QUESTION_SETTLE_MS))
                         .on_output(now);
+                }
+            }
+            // The tooltip shows the words: other ones, or none, are a change to draw; the same ones wrapped elsewhere are not.
+            let asked = self.asked_words(t);
+            if let Some(rec) = self.question_recs.get_mut(t) {
+                let same = match (&rec.asked, &asked) {
+                    (Some(a), Some(b)) => same_but_blanks(a, b),
+                    (a, b) => a.is_none() && b.is_none(),
+                };
+                if !same {
+                    rec.asked = asked;
+                    self.changed = true;
                 }
             }
             let Some(words) = self.shown_words(t) else {
@@ -963,6 +981,27 @@ impl AgentHub {
         }
     }
 
+    /// The "Do you want to ...?" line of the permission prompt `tab` shows now, as the last look at its screen read it; a
+    /// remote tab's is its host's.
+    pub fn permission_text(&self, tab: &str) -> Option<String> {
+        if self.remote.contains(tab) {
+            return self.remote_permission.get(tab).cloned();
+        }
+        match self.shown(tab) {
+            crate::pending_question::Screen::Permission(l) => Some(l.to_string()),
+            _ => None,
+        }
+    }
+
+    /// The words of what `tab` asks, for its tooltip: its question's, else its permission prompt's line. None when the
+    /// screen gave none. The same for a local and a remote tab.
+    pub fn asked_words(&self, tab: &str) -> Option<String> {
+        match self.shown(tab) {
+            crate::pending_question::Screen::Choice(t) => Some(t.to_string()),
+            _ => self.permission_text(tab),
+        }
+    }
+
     /// A question box is up in the tab: the agent's hooks say so, or the screen's watch has read one.
     pub fn question_up(&self, tab: &str) -> bool {
         self.ind.question_ids().contains(tab)
@@ -1279,6 +1318,19 @@ impl AgentHub {
             // The notifier reads the words: a change is worth a look.
             self.changed = true;
         }
+        let line = st
+            .permission
+            .as_ref()
+            .filter(|p| !p.trim().is_empty())
+            .cloned();
+        if self.remote_permission.get(tab) != line.as_ref() {
+            // The tooltip shows it.
+            self.changed = true;
+            match line {
+                Some(l) => self.remote_permission.insert(tab.to_string(), l),
+                None => self.remote_permission.remove(tab),
+            };
+        }
         if let Some(s) = st.session.as_deref().filter(|s| is_session_id(s)) {
             let old = self.sessions.insert(tab.to_string(), s.to_string());
             if old.as_deref() != Some(s) {
@@ -1322,6 +1374,7 @@ impl AgentHub {
         if self.remote_question.remove(tab).is_some() {
             self.changed = true;
         }
+        self.remote_permission.remove(tab);
         self.ind.activity.suppress(tab, now, REMOTE_ATTACH_QUIET_MS);
         self.ind.remote_silent(now, tab);
         self.settle(now);
@@ -1381,6 +1434,7 @@ impl AgentHub {
         self.remote.remove(tab);
         self.remote_said.remove(tab);
         self.remote_question.remove(tab);
+        self.remote_permission.remove(tab);
         self.remote_kind.remove(tab);
         self.hidden.remove(tab);
         self.question_recs.remove(tab);
@@ -3839,6 +3893,7 @@ mod tests {
             agent: Some("claude".into()),
             session: Some(SID.into()),
             question: question.map(str::to_string),
+            permission: None,
             failed: None,
             host_sized: false,
             folder: None,
@@ -3891,6 +3946,7 @@ mod tests {
             agent: agent.map(str::to_string),
             session: None,
             question: None,
+            permission: None,
             failed: None,
             host_sized: false,
             folder: None,
@@ -3959,6 +4015,7 @@ mod tests {
             agent: Some("claude".into()),
             session: None,
             question: Some(question.into()),
+            permission: None,
             failed: None,
             host_sized: false,
             folder: None,
@@ -4112,6 +4169,7 @@ mod tests {
             agent: Some("claude".into()),
             session: None,
             question: question.map(str::to_string),
+            permission: None,
             failed: None,
             host_sized: false,
             folder: None,
@@ -4261,6 +4319,87 @@ mod tests {
             "   2. No".to_string(),
         ]
         .to_vec()
+    }
+
+    /// Issue #393: what a tab asks is given for its tooltip the same way for a local tab, a hidden session and a remote
+    /// tab. A remote permission prompt's line is never a question's words, comes and goes with the host's status, and
+    /// each change of it is a change to draw. An older host sends none.
+    #[test]
+    fn a_permission_prompts_line_reaches_the_tooltip_local_or_remote() {
+        let mut r = claude_rig();
+        r.print(
+            "a",
+            &paint(&permission_rows("ls", "Do you want to proceed?")),
+        );
+        r.hub.on_host_events(&[signal("a", "question")]);
+        r.hub.take_changed();
+        r.advance(150);
+        assert!(r.hub.take_changed(), "the look read it");
+        r.advance(150);
+        assert!(!r.hub.take_changed(), "read again: nothing new");
+        assert_eq!(
+            r.hub.asked_words("a").as_deref(),
+            Some("Do you want to proceed?")
+        );
+        assert_eq!(r.hub.question_text("a"), None, "no question tool's words");
+        // The next prompt asks in words the reader does not know: the old line does not stay in the tooltip.
+        r.print(
+            "a",
+            &paint(&permission_rows("ls", "Would you like to proceed?")),
+        );
+        r.hub.take_changed();
+        r.advance(150);
+        assert_eq!(r.hub.asked_words("a"), None);
+        assert!(r.hub.take_changed(), "the line went");
+
+        // A plugin's read of the screen came before the look: the look is still news for the tooltip.
+        let mut p = claude_rig();
+        p.print(
+            "a",
+            &paint(&permission_rows("ls", "Do you want to proceed?")),
+        );
+        p.hub.on_host_events(&[signal("a", "question")]);
+        p.clock.set(p.clock.get() + QUESTION_SETTLE_MS);
+        assert_eq!(
+            p.hub.pending_question("a").expect("asking")["text"],
+            "Do you want to proceed?"
+        );
+        p.hub.take_changed();
+        p.advance(150);
+        assert_eq!(
+            p.hub.asked_words("a").as_deref(),
+            Some("Do you want to proceed?")
+        );
+        assert!(p.hub.take_changed(), "the look is news");
+
+        r.open_remote("r");
+        let st = |line: Option<&str>| flare_term::remote_pty::HostStatus {
+            permission: line.map(str::to_string),
+            ..host_status("question", None)
+        };
+        r.hub.on_remote_status("r", &st(None));
+        assert_eq!(r.hub.asked_words("r"), None, "an older host");
+        r.hub.take_changed();
+        r.hub
+            .on_remote_status("r", &st(Some("Do you want to proceed?")));
+        assert!(r.hub.take_changed(), "the tooltip has news");
+        assert_eq!(
+            r.hub.asked_words("r").as_deref(),
+            Some("Do you want to proceed?")
+        );
+        assert_eq!(r.hub.question_text("r"), None);
+        assert_eq!(
+            r.hub.pending_question("r").expect("asking")["kind"],
+            "unknown",
+            "a plugin hears no more than before"
+        );
+        r.hub
+            .on_remote_status("r", &host_status("question", Some("Which colour?")));
+        assert_eq!(r.hub.asked_words("r").as_deref(), Some("Which colour?"));
+        r.hub
+            .on_remote_status("r", &st(Some("Do you want to go on?")));
+        r.hub.on_remote_silent("r");
+        assert_eq!(r.hub.asked_words("r"), None);
     }
 
     /// Rules 1440 and 1442, on a local tab as it runs: the state hook, the screen's permission line and the hook's report

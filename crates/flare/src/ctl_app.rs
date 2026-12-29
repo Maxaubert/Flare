@@ -1577,6 +1577,11 @@ impl AppDispatcher {
             tab: tab.clone(),
             hidden_ok,
         })?;
+        if at["screen"].is_array() {
+            return Ok(
+                json!({"tab": tab, "session": at["session"], "entries": [], "screen": at["screen"]}),
+            );
+        }
         let none = || Ok(json!({"tab": tab, "session": null, "entries": []}));
         let (Some(session), Some(folder), Some(dir)) = (
             at["session"].as_str(),
