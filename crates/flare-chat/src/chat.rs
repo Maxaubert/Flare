@@ -433,7 +433,7 @@ impl Chat {
                 self.no_asks();
             }
             // For who holds the session (`crate::writer`), and for who ends a quiet process.
-            Event::Gone | Event::Behind(_) | Event::Why(_) => {}
+            Event::Gone | Event::Behind(_) | Event::Why(_) | Event::Resets(_) => {}
         }
     }
 

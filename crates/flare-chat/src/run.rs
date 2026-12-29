@@ -384,10 +384,14 @@ pub fn claude_commands(
 }
 
 /// The skills that Codex has in the folder of `place`, the same way.
-pub fn codex_skills(place: &Place, max: Duration) -> Result<Vec<Offer>, String> {
+pub fn codex_skills(
+    place: &Place,
+    max: Duration,
+    enough: &dyn Fn() -> bool,
+) -> Result<Vec<Offer>, String> {
     let talk = crate::codex::Skills::new(&place.folder.to_string_lossy());
     let args = crate::codex::ARGS.map(String::from);
-    small_talk(place, &args, talk.hello(), max, &|| false, |l| talk.line(l))
+    small_talk(place, &args, talk.hello(), max, enough, |l| talk.line(l))
 }
 
 /// A process of its own for a few questions: `line` gives what to send next, or how it ended. BLOCKING: `max` at most, and

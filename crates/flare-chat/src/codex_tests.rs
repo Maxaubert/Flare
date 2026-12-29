@@ -899,3 +899,93 @@ fn a_late_yes_is_no_answer_to_the_next_process_s_question() {
     assert_eq!(sent(&mut c), Vec::<Value>::new());
     assert!(c.reply(&new, &Reply::Allow));
 }
+
+/// A turn that failed with this reason of Codex's.
+fn fails(c: &mut Codex, info: &Value) -> Vec<Event> {
+    let error = json!({"message": "You've hit your usage limit.", "codexErrorInfo": info});
+    end(c, "failed", &error)
+}
+
+#[test]
+fn a_used_up_limit_is_said_with_the_time_that_codex_gave() {
+    let mut c = in_turn();
+    let limits = |c: &mut Codex, all: Value| {
+        // It is the account's, so it names no thread.
+        let l = json!({"method": "account/rateLimits/updated", "params": {"rateLimits": all}});
+        assert_eq!(c.line(&l.to_string()), []);
+    };
+    let w = |used: u64, at: i64| json!({"usedPercent": used, "windowDurationMins": 300, "resetsAt": at});
+    limits(
+        &mut c,
+        json!({"limitId": "codex", "primary": w(97, 1000), "secondary": w(100, 9000)}),
+    );
+    // Only what changed is said: the week is as it was.
+    limits(
+        &mut c,
+        json!({"limitId": "codex", "primary": w(100, 1000), "secondary": null}),
+    );
+    let failed = || Event::TurnEnd(End::Failed("You've hit your usage limit.".into()));
+    let e = fails(&mut c, &json!("usageLimitExceeded"));
+    let why = |w: &str| Event::Why(w.into());
+    let tail = e[e.len() - 3..].to_vec();
+    assert_eq!(tail, [Event::Resets(9000), why("rate_limit"), failed()]);
+
+    // With no numbers there is no time. Its text is the same each time: it is never what tells a limit.
+    for (info, says) in [
+        (json!("usageLimitExceeded"), Some("rate_limit")),
+        (json!("unauthorized"), Some("authentication_failed")),
+        (json!("rateLimitExceeded"), None),
+        (
+            json!({"httpConnectionFailed": {"httpStatusCode": 429}}),
+            None,
+        ),
+        (Value::Null, None),
+    ] {
+        let mut c = in_turn();
+        let e = fails(&mut c, &info);
+        assert_eq!(e.last(), Some(&failed()));
+        let whys: Vec<&str> = (e.iter())
+            .filter_map(|e| match e {
+                Event::Why(w) => Some(w.as_str()),
+                Event::Resets(_) => Some("a time"),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(whys, says.into_iter().collect::<Vec<_>>(), "{info}");
+    }
+}
+
+#[test]
+fn a_yes_for_the_chat_is_offered_only_when_codex_takes_it() {
+    let mut c = in_turn();
+    let how = "item/commandExecution/requestApproval";
+    let with = |all: Value| json!({"command": "dir", "availableDecisions": all});
+    for (n, all, offered) in [
+        (1, Value::Null, true),
+        (2, json!(["accept", "acceptForSession", "decline"]), true),
+        (3, json!(["accept", "cancel"]), false),
+    ] {
+        let e = ask(&mut c, &json!(n), how, with(all));
+        assert_eq!(!permission(&e).3.is_empty(), offered, "{n}");
+        let id = c.ask_id(&json!(n));
+        assert_eq!(c.reply(&id, &Reply::AllowForChat), offered, "{n}");
+    }
+}
+
+#[test]
+fn no_instructions_leave_the_persons_own_alone() {
+    for (says, sent) in [("", None), ("Be brief", Some("Be brief"))] {
+        let mut c = Codex::new(Start {
+            instructions: says.into(),
+            ..Start::default()
+        });
+        c.open();
+        assert_eq!(one(&mut c).1["developerInstructions"].as_str(), sent);
+    }
+}
+
+#[test]
+fn a_session_that_another_codex_has_open_is_taken() {
+    let e = "thread x already has an active writer";
+    assert_eq!(crate::lost(e), Some(crate::Lost::Taken));
+}

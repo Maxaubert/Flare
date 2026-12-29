@@ -51,6 +51,9 @@ pub enum Event {
     /// Why the turn that ends now failed, in the tool's own word for it (`rate_limit`, `authentication_failed`). It comes
     /// right before the [`Event::TurnEnd`] of a turn that failed, when the tool named a reason. Never read out of the text.
     Why(String),
+    /// The usage limit that ended this turn takes work again at this second of the clock. Right before [`Event::Why`], when
+    /// the tool said it.
+    Resets(i64),
     /// A turn ended.
     TurnEnd(End),
     /// The chat with this process is over. `error`: its last words, when it did not end well. Only [`Event::Gone`] comes
@@ -152,7 +155,7 @@ impl Mode {
 pub enum Lost {
     /// The tool does not have it (any more).
     Unknown,
-    /// The tool has it already, so it is to be resumed (Claude Code's `--session-id`).
+    /// The tool has it already: Claude Code's `--session-id` is to be resumed, and a Codex session is open in another Codex.
     Taken,
 }
 
@@ -162,7 +165,9 @@ pub fn lost(error: &str) -> Option<Lost> {
         || error.contains("no rollout found for thread id")
     {
         Some(Lost::Unknown)
-    } else if error.contains("Session ID") && error.contains("is already in use") {
+    } else if (error.contains("Session ID") && error.contains("is already in use"))
+        || error.contains("already has an active writer")
+    {
         Some(Lost::Taken)
     } else {
         None

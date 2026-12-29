@@ -111,6 +111,14 @@ fn as_codex() {
             Some("account/read") => {
                 say(&json!({"id": id, "result": {"account": {}}}).to_string());
             }
+            // The folder it was started in and the one it was told, in the model's place.
+            Some("thread/start") => {
+                let own = std::env::current_dir().expect("a folder");
+                let told = l["params"]["cwd"].as_str().expect("a folder");
+                let model = format!("{} {told}", own.display());
+                let r = json!({"thread": {"id": "t"}, "model": model});
+                say(&json!({"id": id, "result": r}).to_string());
+            }
             Some("thread/resume") => {
                 let e = json!({"message": "no rollout found for thread id x"});
                 say(&json!({"id": id, "error": e}).to_string());
@@ -379,6 +387,37 @@ fn a_tool_that_refuses_the_session_is_gone_when_it_is_said() {
     assert_eq!(flare_chat::lost(&error), Some(flare_chat::Lost::Unknown));
     assert!(!alive(run.pid()));
     assert!(!run.say("a", "Hi"));
+}
+
+/// However the tab wrote the folder, Codex's process and its chat are in the same one.
+#[test]
+fn codex_starts_in_the_folder_that_it_is_told() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let plain = dir.path().to_string_lossy().into_owned();
+    let mut forms = vec![plain.clone(), format!("{plain}/")];
+    if cfg!(windows) {
+        forms.extend([format!(r"\\?\{plain}"), plain.replace('\\', "/")]);
+    }
+    for said in forms {
+        let folder = flare_chat::folder::start_folder(Path::new(&said)).expect("it is there");
+        let s = codex::Start {
+            folder: folder.to_string_lossy().into_owned(),
+            ..codex::Start::default()
+        };
+        let talk = Box::new(Codex::new(s.clone()));
+        let (run, rx) = start(&folder, "codex", s.args(), talk);
+        let Event::Ready { model, .. } = next(&rx) else {
+            panic!("it is up");
+        };
+        // A Mac's temp folder is behind a link.
+        let own = std::fs::canonicalize(&plain).expect("a folder");
+        let own = own.to_string_lossy().replace(r"\\?\", "");
+        assert!(
+            model == format!("{plain} {plain}") || model == format!("{own} {plain}"),
+            "{said}"
+        );
+        assert!(run.end());
+    }
 }
 
 #[test]
