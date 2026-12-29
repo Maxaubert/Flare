@@ -1,10 +1,9 @@
 <#
 .SYNOPSIS
-  Renders Flare's eight update scenes at the eight display scalings with each renderer.
+  Renders Flare's 13 update scenes at the eight display scalings with each renderer.
 
 .DESCRIPTION
-  For each scene of update-chip, update-chip-notice, update-window, update-window-running,
-  update-window-installing, update-window-notice, update-window-small and update-window-empty, each
+  For each update scene (the list $scenes below; `SCENES` in crates/flare/src/headless.rs), each
   scale of 1.0 1.25 1.5 1.75 2.0 2.25 2.5 3.0 and each renderer (software, then gpu), runs
 
     flare.exe --scene <name> --scale <s> --renderer <r> --size 1000x640 --screenshot <png>
@@ -50,8 +49,10 @@ $scaleList = @($Scales -split '[,; ]+' | Where-Object { $_ } | ForEach-Object { 
 if ($scaleList.Count -eq 0) { throw 'no scale given' }
 
 $scenes = @(
-    'update-chip', 'update-chip-notice', 'update-window', 'update-window-running',
-    'update-window-installing', 'update-window-notice', 'update-window-small', 'update-window-empty'
+    'update-button', 'update-button-downloading', 'update-button-failed', 'update-chip',
+    'update-window', 'update-window-downloading', 'update-window-checking', 'update-window-ready',
+    'update-window-failed', 'update-window-small', 'update-window-empty', 'update-toast',
+    'update-news'
 )
 if ($Only) { $scenes = @($scenes | Where-Object { $_ -like "*$Only*" }) }
 if ($scenes.Count -eq 0) { throw 'no scene matches -Only' }

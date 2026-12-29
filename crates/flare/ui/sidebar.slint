@@ -2,6 +2,7 @@
 // the name over its folder, the ring or X at its end; a find box above, a New tab button below,
 // a grip on its right edge. Every edge between surfaces is a whole device pixel (Px).
 import { Theme, Px, Motion, GitInk, SurfaceInk } from "theme.slint";
+import { UpdateButton } from "update.slint";
 import { Glyphs } from "glyphs.slint";
 import { TabRow, PluginRow, QuickRow, QuickAi, QuickAccount, SessionSearchRow } from "types.slint";
 import { SideOld } from "side_old.slint";
@@ -654,6 +655,17 @@ component SideRow inherits Rectangle {
 export component TabSidebar inherits Rectangle {
     in property <[TabRow]> rows;                // `kept` hides a row; `offset` is the carry offset along y
     in property <bool> collapsed;               // not pinned: takes no room, slides over the terminal
+    // The update's button over New tab.
+    in property <bool> update-shown;
+    in property <string> update-label;
+    in property <int> update-pct: -1;
+    in property <bool> update-bad;
+    callback update-clicked();
+    property <length> update-h: root.update-shown ? 32px + 8px : 0px;
+    // Where the button is, from the panel's corner.
+    out property <length> update-x: panel.absolute-position.x + 8px;
+    out property <length> update-y: foot.absolute-position.y - 40px;
+    out property <length> update-w: panel.width - 16px;
     in property <bool> revealed;                // collapsed and slid out
     in property <length> side-width: 220px;     // 150..420, already Px.snap'd by the glue
     in property <bool> sliding;                 // a pin/unpin slide is running (the glue moves the slot too)
@@ -1022,7 +1034,7 @@ export component TabSidebar inherits Rectangle {
                     height: Px.snap(self.want-h);
                     rows: root.quick-rows;
                     content-h: root.quick-content-h;
-                    max-h: Px.snap(max(40px, (root.height - 50px - 51px - 12px - sec-box.height) / 2));
+                    max-h: Px.snap(max(40px, (root.height - 50px - 51px - root.update-h - 12px - sec-box.height) / 2));
                     open: root.quick-open;
                     label: root.quick-label;
                     ais: root.quick-ais;
@@ -1041,18 +1053,29 @@ export component TabSidebar inherits Rectangle {
             // The foot: a hairline on top, then the New tab button. It is split (2026-10-27, mock N1): the main
             // part opens a tab in the default folder; the 40 px arrow behind a full-height hairline opens the
             // folder menu just above the button. A right-click does nothing here.
+            // A new version puts its button above New tab (issue #502): 32 high, 8 between the two.
             Rectangle {
-                height: Px.hair() + 8px + 34px + 8px;
+                height: Px.hair() + 8px + root.update-h + 34px + 8px;
                 Rectangle {
                     y: 0px;
                     height: Px.hair();
                     background: Theme.divider;
                 }
+                if root.update-shown : UpdateButton {
+                    x: 8px;
+                    y: Px.snap(Px.hair() + 8px);
+                    width: parent.width - 16px;
+                    height: Px.snap(32px);
+                    label: root.update-label;
+                    pct: root.update-pct;
+                    bad: root.update-bad;
+                    clicked => { root.update-clicked(); }
+                }
                 // The two parts each paint their own ground (the hover lights only the one under the pointer); the
                 // border is drawn last, over both.
                 foot := Rectangle {
                     x: 8px;
-                    y: Px.hair() + 8px;
+                    y: Px.hair() + 8px + root.update-h;
                     width: parent.width - 16px;
                     height: 34px;
                     // The main part, its left corners rounded with the button's.
