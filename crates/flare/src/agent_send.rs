@@ -47,6 +47,11 @@ pub trait ChatPort {
     ///   allow a command, so anything else is refused;
     /// - a `Message` never answers an open question.
     fn send(&self, tab: &str, what: ChatSend<'_>) -> Result<(), &'static str>;
+
+    /// [`ChatSend::Files`] is of use at all: asked before the person picks some.
+    fn takes_files(&self) -> bool {
+        true
+    }
 }
 
 /// What a terminal gets typed.

@@ -20,10 +20,10 @@ use crate::web_ctl::chat::{
 };
 use crate::window::{KeyPath, ime_text, typing_now};
 
-type Made = Rc<RefCell<Vec<FakeWeb>>>;
+pub(super) type Made = Rc<RefCell<Vec<FakeWeb>>>;
 
 /// Gives the window a browser of the stand-in's; `prep` sees it before its first call.
-fn with_fake(f: &Fx, prep: impl Fn(&FakeWeb) + 'static) -> Made {
+pub(super) fn with_fake(f: &Fx, prep: impl Fn(&FakeWeb) + 'static) -> Made {
     let made: Made = Rc::default();
     let keep = made.clone();
     f.ctl.borrow_mut().set_web_factory(Box::new(move |sink| {
@@ -36,11 +36,11 @@ fn with_fake(f: &Fx, prep: impl Fn(&FakeWeb) + 'static) -> Made {
 }
 
 /// One tab with a running shell that shows its chat.
-struct World {
-    f: Fx,
-    made: Made,
-    id: String,
-    kp: KeyPath,
+pub(super) struct World {
+    pub f: Fx,
+    pub made: Made,
+    pub id: String,
+    pub kp: KeyPath,
 }
 
 fn world_with(opts: Opts, prep: impl Fn(&FakeWeb) + 'static) -> World {
@@ -65,7 +65,7 @@ fn world() -> World {
 
 impl World {
     /// The messages that wait and the window's own changes.
-    fn turn(&self) {
+    pub(super) fn turn(&self) {
         for _ in 0..3 {
             self.f.pump();
             self.f.h.advance(0);
@@ -73,7 +73,7 @@ impl World {
         self.f.pump();
     }
 
-    fn fake(&self) -> FakeWeb {
+    pub(super) fn fake(&self) -> FakeWeb {
         self.made
             .borrow()
             .last()
@@ -81,21 +81,21 @@ impl World {
             .expect("a browser was made")
     }
 
-    fn page_ready(&self) {
+    pub(super) fn page_ready(&self) {
         self.fake().chat_says(r#"{"t":"ready"}"#);
         self.turn();
         self.answer_focus();
     }
 
     /// The browser says that the page took the keyboard, when it was asked to.
-    fn answer_focus(&self) {
+    pub(super) fn answer_focus(&self) {
         if self.has_keys() {
             self.focus(true);
         }
     }
 
     /// The page's process ends.
-    fn page_ends(&self) {
+    pub(super) fn page_ends(&self) {
         self.fake().chat_event(|tab| WebEvent::Gone {
             tab,
             why: flare_web::PAGE_ENDED.into(),
@@ -104,13 +104,13 @@ impl World {
     }
 
     /// The time passes, and what it brings is done.
-    fn wait(&self, ms: u64) {
+    pub(super) fn wait(&self, ms: u64) {
         self.f.h.advance(ms);
         self.turn();
     }
 
     /// How many times a page was opened.
-    fn opened(&self) -> usize {
+    pub(super) fn opened(&self) -> usize {
         self.made
             .borrow()
             .iter()
@@ -119,34 +119,34 @@ impl World {
             .count()
     }
 
-    fn focus(&self, has: bool) {
+    pub(super) fn focus(&self, has: bool) {
         self.fake().chat_event(|tab| WebEvent::Focus { tab, has });
         self.turn();
     }
 
-    fn has_keys(&self) -> bool {
+    pub(super) fn has_keys(&self) -> bool {
         self.f.ctl.borrow().web.chat_has_keys()
     }
 
-    fn visible(&self) -> bool {
+    pub(super) fn visible(&self) -> bool {
         self.fake().view(&Slot::chat()).is_some_and(|v| v.visible)
     }
 
-    fn line(&self) -> String {
+    pub(super) fn line(&self) -> String {
         self.f.h.comp.get_chat_line().to_string()
     }
 
-    fn typed(&self, s: &str) {
+    pub(super) fn typed(&self, s: &str) {
         type_text(&self.f, &self.kp, s);
         self.turn();
     }
 
-    fn press(&self, ev: KeyEvent) {
+    pub(super) fn press(&self, ev: KeyEvent) {
         assert_eq!(self.f.key(ev), KeyOutcome::Consumed);
         self.turn();
     }
 
-    fn posts(&self) -> Vec<Value> {
+    pub(super) fn posts(&self) -> Vec<Value> {
         self.made
             .borrow()
             .iter()
@@ -159,7 +159,7 @@ impl World {
     }
 
     /// What was put in the field of the chat of `tab`, in order, an editing key as its name in brackets.
-    fn put_in(&self, tab: &str) -> String {
+    pub(super) fn put_in(&self, tab: &str) -> String {
         self.posts()
             .iter()
             .filter(|m| m["chat"] == tab)
@@ -176,7 +176,7 @@ impl World {
             .collect()
     }
 
-    fn asks(&self) -> usize {
+    pub(super) fn asks(&self) -> usize {
         self.made
             .borrow()
             .iter()
@@ -186,7 +186,7 @@ impl World {
     }
 
     /// No shell of any tab was sent anything.
-    fn shells_heard_nothing(&self) {
+    pub(super) fn shells_heard_nothing(&self) {
         std::thread::sleep(Duration::from_millis(30)); // sync-ok: test code gives a wrong key time to show
         self.f.pump();
         self.f.drain_writes();
@@ -195,7 +195,7 @@ impl World {
         }
     }
 
-    fn page_key(&self, vk: u32, ctrl: bool, shift: bool) -> bool {
+    pub(super) fn page_key(&self, vk: u32, ctrl: bool, shift: bool) -> bool {
         let key = KeyPress {
             vk,
             ctrl,
@@ -214,13 +214,13 @@ impl World {
     }
 
     /// Another tab, in front, with its terminal.
-    fn second_tab(&self) -> String {
+    pub(super) fn second_tab(&self) -> String {
         self.f.ctl.borrow_mut().new_tab();
         self.turn();
         self.f.ctl.borrow().front_id().unwrap()
     }
 
-    fn bring(&self, id: &str) {
+    pub(super) fn bring(&self, id: &str) {
         let i = {
             let c = self.f.ctl.borrow();
             c.model().state.tabs.iter().position(|t| t.id == id)

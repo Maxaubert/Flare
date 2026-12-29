@@ -1866,7 +1866,6 @@ impl AgentHub {
     /// it also counts as typed.
     // The chat's own code calls it for each message.
     #[cfg(any(test, feature = "chat"))]
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn on_chat_message(&mut self, tab: &str, person: bool) {
         let c = self.counts.entry(tab.to_string()).or_default();
         c.prompt_hooks += 1;

@@ -1739,6 +1739,8 @@ fn run_window_with(
         }
         // Windows' notifications and the system's listening table (stage 7); under --e2e a recorder.
         crate::appctl::install_surfaces7(&rc, Arc::clone(&post), args.e2e);
+        #[cfg(feature = "chat")]
+        rc.borrow_mut().set_chats(crate::chat_ctl::Outside::real());
         rc.borrow_mut()
             .set_here_ports(crate::folder_here::HerePorts::real());
         rc.borrow_mut().set_far_links(far_links);

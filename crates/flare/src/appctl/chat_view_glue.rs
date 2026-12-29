@@ -61,7 +61,7 @@ mod on {
     use crate::web_ctl::{WebMsg, WebMsgBox, key_event_for};
     use crate::{AppWindow, window};
 
-    /// Set to `1`: a new tab of the main menu shows the test page in the place of its terminal.
+    /// Set to `1`: a new tab of the main menu is a chat in the place of a terminal, for a try by hand.
     const TEST_VAR: &str = "FLARE_CHAT_TEST";
 
     /// A question to the system about the window with this handle (None: a window that is not the system's).
@@ -69,7 +69,7 @@ mod on {
 
     /// What the view asks from outside. Which tabs show their chat is in the tabs themselves (`TabModel::chat_of`).
     pub struct ChatTabs {
-        /// New tabs show the test page ([`TEST_VAR`]).
+        /// New tabs are chats ([`TEST_VAR`]).
         pub test: bool,
         /// The system's keyboard focus is on the window itself, not on a page in it and not with another app.
         pub window_has_keyboard: AskSystem,
@@ -112,7 +112,7 @@ mod on {
         // ---- which tabs ---------------------------------------------------------------------------------------------
 
         /// The tab shows its chat (true: one of Claude's with no session yet) or its terminal, which goes on behind it.
-        // The test page's switch and the tests; the switch between the two brings a session along.
+        // For [`TEST_VAR`] and the tests; the switch between the two brings a session along.
         pub(crate) fn set_chat_tab(&mut self, id: &str, on: bool) {
             let chat = on.then_some(ChatTab {
                 agent: AgentKind::Claude,
@@ -125,6 +125,7 @@ mod on {
         /// Tab `id` became a chat (`on`) or a terminal: the page side of `AppCtl::chat_applied`.
         pub(in crate::appctl) fn chat_shown(&mut self, id: &str, on: bool) {
             if !on {
+                self.chat_ends(id);
                 self.web.chat_forget(id);
             } else if self.term.find_is_open() {
                 // A find bar over the terminal would hide the chat and keep its keys.
@@ -146,6 +147,7 @@ mod on {
         }
 
         pub(in crate::appctl) fn chat_tab_gone(&mut self, id: &str) {
+            self.chat_ends(id);
             self.web.chat_forget(id);
         }
 
@@ -157,11 +159,13 @@ mod on {
             let front = self.chat_front();
             let any = self.model.has_chats();
             let ctx = self.key_context();
+            self.chat_page_doc();
             self.web.sync_chat(&app, front.as_deref(), any, ctx);
-            // The test page is Flare's own to fill: it only hears which tab it draws.
-            if !self.web.chat_is_heard()
-                && let Some(tab) = self.web.chat_wants().map(str::to_string)
-            {
+            let wants = self.web.chat_wants().map(str::to_string);
+            if let Some(tab) = wants.filter(|_| self.web.chat_is_heard()) {
+                self.chat_fill(&tab);
+            } else if let Some(tab) = self.web.chat_wants().map(str::to_string) {
+                // The test page is Flare's own to fill: it only hears which tab it draws.
                 let empty = json!({ "t": "chat", "chat": tab, "all": true, "len": 0, "set": [] });
                 self.web.chat_show(&tab, None, &empty.to_string(), None);
             }

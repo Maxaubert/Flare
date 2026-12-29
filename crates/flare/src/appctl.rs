@@ -159,6 +159,9 @@ pub enum UiMsg {
     Ctl(CtlRequestBox),
     /// The web panel's browser told the window something, or a still was decoded (Surfaces stage 3).
     Web(WebMsgBox),
+    /// A chat's page, its agent or a feature of Flare's said something (`chat_ctl`).
+    #[cfg(any(test, feature = "chat"))]
+    Chat(crate::chat_ctl::ChatMsgBox),
     /// A transcript tracker's snapshot, or a path clicked in a diff (Surfaces stage 6).
     Convo(ConvoMsgBox),
     /// The window lost the keyboard while it was still the foreground window: asks again once the
@@ -256,6 +259,7 @@ mod ask_glue;
 mod attach_glue;
 mod auto_msg_glue;
 mod bar_glue;
+mod chat_glue;
 mod chat_view_glue;
 mod claude_glue;
 mod device_glue;
@@ -867,6 +871,9 @@ pub struct AppCtl {
     /// The chats of this window, once their code is there: what goes to a chat tab's agent goes to it. Without it, it is
     /// refused.
     pub(crate) chat_port: Option<Rc<dyn crate::agent_send::ChatPort>>,
+    /// Those chats themselves. None: a chat tab shows the test page.
+    #[cfg(any(test, feature = "chat"))]
+    chats: Option<chat_glue::Chats>,
     /// The panel had the keys at the last look, so they go back to the terminal when it goes away.
     panel_focus_seen: bool,
     /// The key being handled is one the page's key filter handed back (macOS): it never goes to the page again.
@@ -1520,6 +1527,8 @@ impl AppCtl {
             launcher: launcher_glue::LauncherState::default(),
             pick_attach: None,
             chat_port: None,
+            #[cfg(any(test, feature = "chat"))]
+            chats: None,
             panel_focus_seen: false,
             key_from_page: false,
             copy_held: None,
@@ -2992,6 +3001,7 @@ impl AppCtl {
             Self::push_rainbow(&app, &self.marks);
         }
         self.apply_font();
+        self.chat_look();
         self.refresh();
     }
 
@@ -3626,6 +3636,9 @@ impl AppCtl {
         shell: &str,
         front: bool,
     ) -> String {
+        if let Some(id) = self.open_claude_chat(dir, &first, front) {
+            return id;
+        }
         let before = self.model.state.active_id.clone();
         let id = self.model.open_tab(dir);
         if !front && let Some(b) = before {
@@ -6734,6 +6747,7 @@ impl AppCtl {
         }
         // The second shell too, also when the tabs' own grid kept its columns and rows.
         self.sync_drawer();
+        self.chat_look();
         if let Some(app) = self.app() {
             app.window().request_redraw();
         }
@@ -6944,6 +6958,8 @@ impl AppCtl {
         // A name still in its field is kept, as by a press elsewhere.
         self.rename_done();
         self.ended = true;
+        // The chats' agents are told first, so they are gone by the time the shells are.
+        self.chats_close();
         self.staged_on_finish();
         // A remote tab's Preview tunnels end with the app: their ssh is killed now, not left running (rule 1213).
         self.s7.tunnels.clear();
@@ -6988,6 +7004,7 @@ impl AppCtl {
         );
         self.drawer
             .shells_gone(crate::tab_host::QUIT_WAIT.saturating_sub(quit.elapsed()));
+        self.chats_gone(crate::tab_host::QUIT_WAIT.saturating_sub(quit.elapsed()));
         // The shells are gone: the `quit` line is the last line of the log.
         crate::diag_ctl::quit();
     }
@@ -7244,6 +7261,8 @@ impl AppCtl {
             UiMsg::ToastFailed => self.on_toast_failed(),
             UiMsg::Mods(crate::mods_ctl::ModsMsgBox(m)) => self.on_mods_msg(m),
             UiMsg::Staged(m) => self.on_staged_msg(m),
+            #[cfg(any(test, feature = "chat"))]
+            UiMsg::Chat(m) => self.on_chat_msg(m.0),
             UiMsg::Web(WebMsgBox(m)) => {
                 if let Some(app) = self.app() {
                     // A DevTools answer or a timer turn changes the window's properties only when a
@@ -7731,6 +7750,7 @@ mod tests {
         assert!(!timer_steps_slide(true, false, false));
     }
 
+    mod chat_run_tests;
     mod chat_view_tests;
     #[cfg(target_os = "macos")]
     mod ctl_socket_tests;

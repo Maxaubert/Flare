@@ -19,6 +19,8 @@ mod awake_grace;
 mod backend;
 mod badge;
 mod caret_blink;
+#[cfg(any(test, feature = "chat"))]
+mod chat_ctl;
 mod chat_gate;
 mod chords;
 mod chrome_apply;

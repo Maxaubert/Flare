@@ -236,13 +236,11 @@ impl WebCtl {
     // ---- the channel ----------------------------------------------------------------------------------------------
 
     /// The page's document, before the first chat is shown. A page that is up keeps the one it has.
-    #[cfg_attr(not(test), allow(dead_code))] // the chat itself calls it (the plan's next parts)
     pub fn set_chat_doc(&mut self, doc: &str) {
         self.chat.doc = Arc::from(doc);
     }
 
     /// Who hears the page's messages: the raw text of each one, from the page's own address and at most 1 MB.
-    #[cfg_attr(not(test), allow(dead_code))] // the chat itself calls it (the plan's next parts)
     pub fn set_chat_hear(&mut self, hear: ChatHear) {
         self.chat.hear = Some(hear);
     }
@@ -295,6 +293,11 @@ impl WebCtl {
     pub fn chat_wants(&self) -> Option<&str> {
         let front = self.chat.front.as_deref()?;
         (self.chat.life == Life::Up && self.chat.drawn.as_deref() != Some(front)).then_some(front)
+    }
+
+    /// The page draws the chat of `tab` and hears what is sent.
+    pub fn chat_draws(&self, tab: &str) -> bool {
+        self.chat.life == Life::Up && self.chat.drawn.as_deref() == Some(tab)
     }
 
     // ---- what is typed while the page cannot take it --------------------------------------------------------------

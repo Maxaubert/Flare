@@ -59,7 +59,7 @@ impl AppCtl {
         };
         // A chat that cannot take files says so before the person picks some.
         if self.is_chat(tab) {
-            if self.chat_port.is_none() {
+            if !self.chat_port.as_ref().is_some_and(|p| p.takes_files()) {
                 self.ask_note(CHAT_CANNOT);
                 return;
             }
