@@ -344,6 +344,11 @@
     if (!a) return null;
     return a.kind === 'questions' || (a.kind === 'permission' && a.words) || (a.kind === 'plan' && S.head.agent !== 'codex') ? a : null;
   };
+  // A question that ended by itself while somebody typed in it: the rest of the keys are for nobody, until they pause. In
+  // the message they would show a secret, and an Enter would send it.
+  const TYPING = 1500;
+  let late = 0, ended = '';
+  function keysLate() { clearTimeout(late); late = setTimeout(() => { late = 0; drawDock(); }, TYPING); }
   let settling = 0;
   function settle() {
     clearTimeout(settling);
@@ -351,7 +356,7 @@
     if ((S.target ? S.target.id : null) === id) { S.target = a; return; }
     // Somebody is typing a message: it must not turn into an answer in the middle of a sentence.
     const quiet = now() - lastKey;
-    if (!S.target && field.value && quiet < 1500) { settling = setTimeout(() => { settle(); drawDock(); }, 1520 - quiet); return; }
+    if (!S.target && field.value && quiet < TYPING) { settling = setTimeout(() => { settle(); drawDock(); }, TYPING + 20 - quiet); return; }
     if (!S.target) S.stash = field.value;
     // Words for a card that is gone were not sent with it: they are a message now, behind the one that was put away.
     if (S.target && S.target.kind !== 'questions') S.stash = join(S.stash, field.value);
@@ -388,6 +393,7 @@
         return text ? (one.many ? [...picks, text] : [text]) : picks;
       });
       post('answers', { id: a.id, answers: all });
+      ended = a.id;
       hold(HOLD);
       return drawAnswers();
     }
@@ -436,7 +442,7 @@
       : h('div.paper', null, icon('file'), h('span', null, f.name), h('small', null, size(f.bytes)), pic('icon', 'drop', `Remove ${f.name}`, 'x', { 'data-id': f.id })))));
 
     const text = !!field.value.trim(), to = target && target.kind, one = to === 'questions' ? target.questions[quiz(target).at] : null;
-    field.readOnly = !!one && !one.free;
+    field.readOnly = !!late || (!!one && !one.free);
     field.classList.toggle('secret', !!one && one.secret);
     field.placeholder = one ? (!one.free ? 'Choose an option' : one.options.length ? 'Type your own answer, or leave this blank to use the selected option' : 'Type your answer')
       : to === 'permission' ? 'Send feedback to decline this request' : to === 'plan' ? 'Add feedback to refine the plan'
@@ -624,6 +630,8 @@
 
   const HEAD = Object.keys(EMPTY);
   function onChat(m) {
+    const own = m.chat === S.id, asked = own && S.target && S.target.kind === 'questions' && now() - lastKey < TYPING ? S.target.id : '';
+    if (!own) { clearTimeout(late); late = 0; }
     if (m.all || m.chat !== S.id) {
       if (!m.all) return;
       // The app has the old chat's message before the new one takes the field.
@@ -696,6 +704,7 @@
     }
     if (was.mode !== head.mode && !m.all && document.activeElement === field) { const on = head.modes.find((x) => x.id === head.mode); if (on) say(on.name); }
     settle();
+    if (asked && asked !== ended && (S.target ? S.target.id : '') !== asked) keysLate();
     strays();
     drawHead();
     drawAnswers();
@@ -779,7 +788,7 @@
     },
     insert(m) {
       // The question takes no words: they are for the message that was put away.
-      if (field.readOnly) { S.stash += m.text; draftSoon(); return; }
+      if (field.readOnly && S.target) { S.stash += m.text; draftSoon(); return; }
       const { selectionStart: a, selectionEnd: b, value: v } = field;
       field.value = v.slice(0, a) + m.text + v.slice(b);
       field.setSelectionRange(a + m.text.length, a + m.text.length);
@@ -913,6 +922,8 @@
     copying = b;
     if (!post('copy', { text })) IN.copied({ ok: false });
   }
+  // The questions that it ends are over because the person said so.
+  function stop() { ended = S.target ? S.target.id : ''; post('stop'); }
   const askOf = (id) => S.head.asks.find((a) => a.id === id);
   function reply(id, set) {
     if (held() || !askOf(id)) return;
@@ -956,7 +967,7 @@
     pick: (b) => pick(S.head.asks[0], Number(b.dataset.n)),
     next: () => go(S.head.asks[0], 1),
     back: () => go(S.head.asks[0], -1),
-    stop: () => post('stop'),
+    stop,
     send,
     files: () => post('pick_files'),
     drop: (b) => post('drop_file', { id: b.dataset.id }),
@@ -1007,20 +1018,25 @@
     post('mode', { id: m.id });
   }
   document.addEventListener('keydown', (e) => {
-    if (e.isComposing || e.keyCode === 229) return;
+    if (e.isComposing || e.keyCode === 229) { if (late) keysLate(); return; }
     const { key } = e, altgr = e.getModifierState('AltGraph'), typing = key.length === 1 && ((!e.ctrlKey && !e.altKey && !e.metaKey) || altgr || (mac && e.altKey && !e.ctrlKey && !e.metaKey));
     if (key === 'Escape') {
       e.preventDefault();
       if (menu) return closeMenu();
       if (S.slash) { S.closed = field.value; return drawDock(); }
       if (e.repeat) return;
-      if (busy()) post('stop');
+      if (busy()) stop();
       return;
     }
     if (menu) {
       if (step(e, shown().length, menu.at, (at) => { menu.at = at; drawMenu(); }, choose)) return;
       if (typing || EDIT.has(e.code)) return;
       if (key === 'Tab') return e.preventDefault();
+    }
+    if (late && e.target === field && (typing || ['Backspace', 'Delete', 'Enter'].includes(key))) {
+      keysLate();
+      if (key === 'Enter') e.preventDefault();
+      return;
     }
     const alt = e.altKey && !e.ctrlKey && !e.metaKey && !altgr, digit = alt && /^Digit([1-9])$/.exec(e.code), a = S.head.asks[0];
     if (digit && a && a.kind === 'questions' && !S.ui.shut.has('q' + a.id)) { e.preventDefault(); if (!e.repeat) pick(a, Number(digit[1]) - 1); return; }

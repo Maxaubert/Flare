@@ -106,6 +106,11 @@ A kind that the page does not know is drawn as nothing.
 - The field and the open menu name the row that the keys are on (`aria-activedescendant`). A mode is said when it is on, a
   new note when it comes.
 
+- **A question that ends by itself while somebody types in it** takes no key along: until the person has paused for 1.5 s,
+  the field takes none, not for the message and not for the next question. Else the rest of a secret would stand in the
+  message, and an Enter would send it. After an answer or a stop of the person's own the field is free at once. An `insert`
+  still goes to the message.
+
 ### Questions (`asks`)
 
 - `{id, kind: "permission", tool, title, detail: [[name, value]], for_chat: [line], words}`. `for_chat` empty: no
