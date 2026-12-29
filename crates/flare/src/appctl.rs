@@ -5404,6 +5404,9 @@ impl AppCtl {
                             self.add_live_prompt(&f.id, &mut q);
                             v["question"] = q;
                         }
+                        if questions && let Some(w) = self.running_workflows(&f.id) {
+                            v["workflows"] = w;
+                        }
                         v
                     })
                     .collect();

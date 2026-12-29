@@ -12251,6 +12251,27 @@ own grey. An id never changes its colour: a saved pick keeps its name. Held by
 `every_list_runs_from_black_to_white_and_then_through_the_rainbow` and
 `the_background_has_very_dark_greys_below_flares_own` (`named_colours.rs`).
 
+2040. **Claude's grey suggestion is not a draft.** `tabs.send` read the prompt box's plain rows, so the suggestion Claude
+shows there after a turn (Tab takes it) read as words the person had typed, and every message to that waiting session was
+`busy`. The box now also counts as empty when the measured prompt reader (`review_glue::prompt_refusal`, which knows grey
+and dim text and the caret) says so; a real draft is still `busy`. Held by `a_grey_suggestion_takes_a_message`
+(`mods_tests/plugin_answer.rs`). Source: Max, 2026-12-27.
+
+2041. **A plugin's message goes to a remote tab too, and its screen can be read.** `tabs.send` takes a tab on a linked
+machine under the same checks, read off this window's own copy of its screen (a Remote Control panel and the account
+dialog included), with the host's word for its state. That word can be behind, so a text that could be a key is always
+`busy` there. The Enter waits 1200 ms, since the words show only after a trip there and back. A machine that does not
+answer is `unavailable`, checked again before the Enter. `session.read` gives such a tab's live screen rows as `screen`,
+only while Claude runs there (never a shell's rows or the history), since its transcript is on the other machine.
+`tabs.answer` stays for tabs of this machine only: no hook reports the prompt here. Held by
+`a_message_goes_to_a_remote_claude` (`mods_tests/plugin_answer.rs`) and `sessions_and_reads_are_shaped_and_capped`
+(`relay.rs`). Source: Max, 2026-12-27.
+
+2042. **`tabs.list` says which workflows run and how far they are.** For a caller that may read questions, a Claude tab has
+`workflows` (`name`, `done`, `total`, `time`), read from the progress rows under the prompt box only; the bridge passes
+it on in `list_sessions`. Held by `a_running_workflow_says_its_name_and_progress` (`background.rs`) and
+`a_grey_suggestion_takes_a_message`. Source: Max, 2026-12-27.
+
 2035. **A selected line of the Changes view keeps a green plus and a red minus.** Their own colours cannot be read on the
 selection, so each is moved toward white or black, the least it takes to have a contrast of 3 there (`sign_inks` in
 `chrome_apply.rs`). Held by `the_signs_of_a_selected_line_read_in_every_theme_and_keep_their_colour`.
