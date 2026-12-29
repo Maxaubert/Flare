@@ -94,7 +94,10 @@
   // ---- To the app ----
 
   const port = window.chrome && window.chrome.webview;
+  // False: the message did not go, and whoever sends keeps what the person wrote. A page that does not know its chat yet
+  // can only say that it is there: the app could not tell whose message it is.
   function post(t, set) {
+    if (!S.id && t !== 'ready') return false;
     const m = JSON.stringify({ t, chat: S.id, ...set });
     if (m.length > MESSAGE_BYTES || (m.length > MESSAGE_BYTES / 4 && new Blob([m]).size > MESSAGE_BYTES)) return false;
     if (port) port.postMessage(m);
@@ -103,13 +106,13 @@
 
   // ---- The state ----
 
-  const EMPTY = { agent: 'claude', title: '', folder: '', state: 'idle', since: null, error: '', model: '', models: [], mode: '', modes: [], context: null, commands: [], asks: [], switch: 'none', older: false, plan: null, len: 0, from: 0 };
+  const EMPTY = { agent: 'claude', title: '', folder: '', state: 'idle', since: null, error: '', model: '', models: [], mode: '', modes: [], context: null, commands: [], offers: 'ready', asks: [], switch: 'none', older: false, plan: null, len: 0, from: 0 };
   // What a reader opened, where the reader was, and what is half answered, for each chat: it is there again when the
   // chat is.
   const kept = new Map();
   const fresh = (id) => ({
-    id, head: EMPTY, items: new Map(), files: [], ui: kept.get(id) || { open: new Set(), shut: new Set(), top: null, quiz: new Map(), words: null },
-    base: null, stick: true, asked: false, target: null, stash: '', slash: null, drafted: '', goal: null,
+    id, head: EMPTY, items: new Map(), files: [], ui: kept.get(id) || { open: new Set(), shut: new Set(), top: null, quiz: new Map(), words: null, back: [], long: '' },
+    base: null, stick: true, asked: false, target: null, stash: '', slash: null, wants: false, drafted: '', filled: false, goal: null,
   });
   let S = fresh('');
   let holdTill = 0, lastKey = -1e9, menu = null;
@@ -269,11 +272,16 @@
     const it = S.items.get(n), { item } = it;
     if (item.k === 'ai') return drawAnswer(it, n);
     if (item.k === 'note') { it.el.className = 'item divider'; return fill(it.el, document.createTextNode(Md.clean(Md.short(item.text)))); }
-    it.el.className = item.waits ? 'item me waits' : 'item me';
+    if (item.k === 'asked') {
+      it.el.className = 'item asked';
+      return fill(it.el, item.all.map(([q, a]) => h('div.sum', null, slot('message-circle'), h('div', null, h('p', null, Md.short(q)), h('p', null, Md.short(a) || 'Skipped')))));
+    }
+    if (item.k !== 'me') return fill(it.el);
+    it.el.className = item.waits || item.unsent ? 'item me waits' : 'item me';
     fill(it.el,
       item.files.length ? h('div.attached', null, item.files.map((f) => h('span', null, icon('file'), f))) : null,
       item.text ? h('div.bubble', { dir: 'auto' }, Md.short(item.text)) : null,
-      h('div.row', null, item.waits ? h('span', null, 'Not taken yet') : null, item.text ? pic('icon', 'copy-item', 'Copy message', 'copy', { 'data-n': n }) : null));
+      h('div.row', null, item.unsent ? h('span', null, 'Not sent') : item.waits ? h('span', null, 'Not taken yet') : null, item.text ? pic('icon', 'copy-item', 'Copy message', 'copy', { 'data-n': n }) : null));
   }
 
   const clock = () => h('span.clock', null, `Working for ${took(now() - S.base)}`);
@@ -345,14 +353,13 @@
     const quiet = now() - lastKey;
     if (!S.target && field.value && quiet < 1500) { settling = setTimeout(() => { settle(); drawDock(); }, 1520 - quiet); return; }
     if (!S.target) S.stash = field.value;
-    const typed = S.target && S.target.kind !== 'questions' ? field.value : '';
+    // Words for a card that is gone were not sent with it: they are a message now, behind the one that was put away.
+    if (S.target && S.target.kind !== 'questions') S.stash = join(S.stash, field.value);
     S.target = a;
     const words = S.ui.words;
-    setField(!a ? S.stash || typed : a.kind === 'questions' ? quiz(a).text[quiz(a).at] || '' : words && words[0] === a.id ? words[1] : '');
-    if (a) return;
-    // What was meant for a question that is gone is a message now, and the app must have it.
-    S.stash = '';
-    if (field.value !== S.drafted && !drafting) drafting = setTimeout(draft, 300);
+    setField(!a ? S.stash : a.kind === 'questions' ? quiz(a).text[quiz(a).at] || '' : words && words[0] === a.id ? words[1] : '');
+    if (!a) S.stash = '';
+    draftSoon();
   }
   function quiz(a) {
     let q = S.ui.quiz.get(a.id);
@@ -419,6 +426,8 @@
     fill($('bars'), todo, up.length ? h('div.up', null, up) : null);
     slash();
     fill($('panel'), q ? drawQuiz(q) : S.slash ? drawSlash() : null);
+    field.setAttribute('aria-expanded', String(!!S.slash));
+    points(field, S.slash && document.getElementById(`cmd${S.slash.at}`));
 
     fill($('files'), S.files.map((f) => (f.kind === 'image'
       ? h('div.thumb', { 'aria-label': f.name, role: 'group' }, /^data:image\/png;base64,/.test(f.thumb || '') ? h('img', { src: f.thumb, alt: f.name }) : icon('file'), pic('icon', 'drop', `Remove ${f.name}`, 'x', { 'data-id': f.id }))
@@ -429,7 +438,7 @@
     field.classList.toggle('secret', !!one && one.secret);
     field.placeholder = one ? (!one.free ? 'Choose an option' : one.options.length ? 'Type your own answer, or leave this blank to use the selected option' : 'Type your answer')
       : to === 'permission' ? 'Send feedback to decline this request' : to === 'plan' ? 'Add feedback to refine the plan'
-        : head.commands.length ? 'Ask anything. / commands' : 'Ask anything';
+        : head.commands.length || head.offers !== 'ready' ? 'Ask anything. / commands' : 'Ask anything';
     field.setAttribute('aria-label', one ? one.text : to ? field.placeholder : `Message to ${agentName()}`);
 
     const model = head.models.find((m) => m.id === head.model), name = model ? model.name : head.model, mode = head.modes.find((m) => m.id === head.mode);
@@ -460,15 +469,24 @@
 
   // The slash commands stand on the field while the first word is one.
   function slash() {
-    const m = !S.target && S.head.commands.length && /^\/([^\s]{0,60})$/.exec(field.value);
-    if (!m || S.closed === field.value) { S.slash = null; if (!m) S.closed = null; return; }
-    if (S.slash && S.slash.word === m[1]) return;
-    const w = m[1].toLowerCase(), all = S.head.commands.filter((c) => c.name.toLowerCase().includes(w));
-    all.sort((a, b) => b.name.toLowerCase().startsWith(w) - a.name.toLowerCase().startsWith(w));
-    S.slash = { word: m[1], all: all.slice(0, 100), at: 0 };
+    const { commands, offers } = S.head, m = !S.target && (commands.length || offers !== 'ready') && /^\/([^\s]{0,60})$/.exec(field.value);
+    if (!m) { S.closed = null; S.wants = false; }
+    if (!m || S.closed === field.value) { S.slash = null; return; }
+    // Asked for once for each "/", also when it fails.
+    if (!S.wants && !commands.length && (offers === 'none' || offers === 'failed')) S.wants = post('commands');
+    const had = S.slash;
+    if (had && had.word === m[1] && had.of === commands) return;
+    const w = m[1].toLowerCase(), all = commands.filter((c) => c.name.toLowerCase().includes(w));
+    const rank = ({ name }) => (name.toLowerCase() === w ? 2 : name.toLowerCase().startsWith(w) ? 1 : 0);
+    all.sort((a, b) => rank(b) - rank(a));
+    const one = had && had.word === m[1] && had.all[had.at];
+    S.slash = { word: m[1], of: commands, all: all.slice(0, 100), at: 0 };
+    // A new list under an open menu: the keys stay on their row.
+    if (one) S.slash.at = Math.max(0, S.slash.all.findIndex((c) => c.name === one.name));
   }
+  const noSlash = () => (S.head.commands.length || S.head.offers === 'ready' ? 'No matching command.' : S.head.offers === 'failed' ? 'The commands could not be read.' : 'Looking for commands');
   const drawSlash = () => h('div.up', null, h('div.slash', { role: 'listbox', id: 'slash', 'aria-label': 'Commands' }, S.slash.all.length ? S.slash.all.map((c, i) =>
-    h('button', { role: 'option', tabindex: -1, 'data-do': 'slash', 'data-n': i, 'aria-selected': String(i === S.slash.at) }, h('b', null, `/${c.name}`), h('span', null, [c.args, c.about].filter(Boolean).join('  ')))) : h('p', null, 'No matching command.')));
+    h('button', { role: 'option', id: `cmd${i}`, tabindex: -1, 'data-do': 'slash', 'data-n': i, 'aria-selected': String(i === S.slash.at) }, h('b', null, `/${c.name}`), h('span', null, [c.args, c.about].filter(Boolean).join('  ')))) : h('p', null, noSlash())));
   function useSlash(n) {
     const c = S.slash && S.slash.all[n];
     if (!c) return;
@@ -494,14 +512,15 @@
   // ---- Menus ----
 
   function openMenu(m, from) {
-    menu = { at: 0, query: '', ...m, from };
+    menu = { at: 0, query: '', ...m, from, now: m.rows, rows: m.rows() };
     menuBox.className = m.models ? 'models' : '';
     menuBox.setAttribute('role', m.models ? 'dialog' : 'menu');
     menuBox.setAttribute('aria-label', m.name);
     menuBox.tabIndex = -1;
+    menuBox.removeAttribute('aria-activedescendant');
     menuBox.hidden = false;
     menuBox.textContent = '';
-    const on = m.rows.findIndex((r) => r.on);
+    const on = menu.rows.findIndex((r) => r.on);
     menu.at = Math.max(0, on);
     drawMenu();
     // The space over or under the button, whichever is there.
@@ -529,8 +548,8 @@
   function drawMenu() {
     const rows = shown(), c = menu.models && S.head.context;
     menu.at = Math.min(menu.at, Math.max(0, rows.length - 1));
-    const find = menu.models && menu.rows.length > 1 ? menuBox.querySelector('.find') || h('div.find', null, icon('search'), h('input', { placeholder: 'Search models...', 'aria-label': 'Search models', spellcheck: 'false' })) : null;
-    const list = h('div.rows', menu.models ? { role: 'menu', 'aria-label': menu.name } : null, rows.map((r, i) => h(i === menu.at ? 'button.at' : 'button', answerIf(menu.answers, { role: r.on === undefined ? 'menuitem' : 'menuitemradio', 'aria-checked': r.on === undefined ? null : String(r.on), tabindex: -1, 'data-do': 'choose', 'data-n': i }),
+    const find = menu.models && menu.rows.length > 1 ? menuBox.querySelector('.find') || h('div.find', null, icon('search'), h('input', { placeholder: 'Search models...', 'aria-label': 'Search models', spellcheck: 'false', role: 'combobox', 'aria-controls': 'rows', 'aria-expanded': 'true', 'aria-autocomplete': 'list' })) : null;
+    const list = h('div.rows', { id: 'rows', ...(menu.models ? { role: 'listbox', 'aria-label': menu.name } : {}) }, rows.map((r, i) => h(i === menu.at ? 'button.at' : 'button', answerIf(menu.answers, { id: `row${i}`, ...(menu.models ? { role: 'option', 'aria-selected': String(r.on) } : { role: r.on === undefined ? 'menuitem' : 'menuitemradio', 'aria-checked': r.on === undefined ? null : String(r.on) }), tabindex: -1, 'data-do': 'choose', 'data-n': i }),
       menu.models ? icon(S.head.agent === 'codex' ? 'codex' : 'claude') : null, h('div', null, r.name, r.on && menu.models ? icon('check', 'check') : null, r.about ? h('small', null, r.about) : null), r.on && !menu.models ? icon('check', 'check') : null)));
     const none = menu.rows.length && !rows.length ? h('p.none', null, 'No model with that name') : null;
     const part = c ? c.used / c.max : 0, context = c ? h('div.context', null, h('span', null, 'Context'), h(part >= .9 ? 'div.track.full' : part >= .8 ? 'div.track.high' : 'div.track', null, h('i', { style: `width:${Math.min(100, part * 100).toFixed(1)}%` })), h('span', null, `${short(c.used)} / ${short(c.max)}`)) : null;
@@ -539,8 +558,11 @@
     rest.forEach((n, i) => { const had = menuBox.childNodes[from + i]; if (had) grow(had, n); else menuBox.append(n); });
     while (menuBox.childNodes.length > from + rest.length) menuBox.lastChild.remove();
     const at = menuBox.querySelector('.at');
+    // The focus stays in the search or on the box: this says which row the keys are on.
+    points(menuBox.querySelector('input') || menuBox, at);
     if (at) at.scrollIntoView({ block: 'nearest' });
   }
+  const points = (e, row) => { if (row) e.setAttribute('aria-activedescendant', row.id); else e.removeAttribute('aria-activedescendant'); };
   const answerIf = (yes, set) => (yes ? answer(set) : set);
   const short = (n) => (n >= 1e6 ? `${+(n / 1e6).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
   function choose(n) {
@@ -602,18 +624,19 @@
   function onChat(m) {
     if (m.all || m.chat !== S.id) {
       if (!m.all) return;
+      // The app has the old chat's message before the new one takes the field.
+      draft();
       if (S.id) {
         S.ui.top = S.stick ? null : S.goal || spot();
         S.ui.words = S.target && S.target.kind !== 'questions' && field.value ? [S.target.id, field.value] : null;
+        S.ui.long = message().length > MESSAGE ? message() : '';
         kept.delete(S.id); kept.set(S.id, S.ui); if (kept.size > 50) kept.delete(kept.keys().next().value);
       }
-      const same = m.chat === S.id, old = S;
+      const same = m.chat === S.id, old = S, early = S.id ? '' : field.value;
       closeMenu(false);
       clearTimeout(settling);
-      clearTimeout(drafting);
-      drafting = 0;
       S = fresh(m.chat);
-      if (same) { S.files = old.files; S.stash = old.target ? old.stash : ''; if (old.target) field.value = old.stash; } else setField('');
+      if (same) { S.files = old.files; S.drafted = old.drafted; S.filled = old.filled; if (old.target) field.value = old.stash; } else setField(early);
       list.textContent = '';
       dirty.clear();
       plans.clear();
@@ -642,6 +665,8 @@
         if (item.k === 'me' && !mine.has(item.id) && !m.all && head.from >= was.from) sent = true;
       }
       // The work does not fold away under somebody who reads or marks it.
+      if (item.k === 'me' && !item.unsent) untake(item.id);
+      if (item.k === 'note' && !m.all && !it.item && n >= was.len) say(Md.short(item.text));
       if (it.item && it.item.k === 'ai' && it.item.end === null && item.end !== null && ((!S.stick && !S.back) || marking())) S.ui.open.add('f' + n);
       it.item = item;
       S.items.set(n, it);
@@ -667,10 +692,11 @@
       if (head.state === 'working' && was.state === 'idle') say(`${agentName()} is working`);
       if (head.state === 'failed') say(`${agentName()} cannot go on`);
     }
+    if (was.mode !== head.mode && !m.all && document.activeElement === field) { const on = head.modes.find((x) => x.id === head.mode); if (on) say(on.name); }
     settle();
     drawHead();
     drawAnswers();
-    if (menu && menu.models) drawMenu();
+    if (menu && !menu.answers) { menu.rows = menu.now(); drawMenu(); }
     flush();
     if (anchor && anchor.el.isConnected && !S.stick) log.scrollTop += anchor.el.getBoundingClientRect().top - y;
     seek();
@@ -722,14 +748,33 @@
       for (const [n, s] of m.set) if (n <= p.steps.length) p.steps[n] = s;
       later(m.item);
     },
+    // Once for each time the page changes to a chat. What was typed before it came stands behind it, as if it had come in
+    // time; after that the page's own text is the newer one.
     draft(m) {
       S.files = m.files || [];
-      S.drafted = m.text || '';
-      if (S.target) S.stash = S.drafted; else setField(S.drafted);
+      if (!S.filled) {
+        S.filled = true;
+        S.drafted = m.text || '';
+        const { long, words } = S.ui, had = S.drafted && long.startsWith(S.drafted) ? long : S.drafted;
+        let text = had + message();
+        // Words for a card that went while another chat was here.
+        if (words && !S.head.asks.some((a) => a.id === words[0])) { text = join(text, words[1]); S.ui.words = null; }
+        put(text);
+        draftSoon();
+      }
+      drawDock();
+    },
+    unsent(m) {
+      const all = m.all.filter((u) => u.text);
+      if (!all.length || message()) return;
+      S.ui.back = all.map((u) => [u.id, u.text]);
+      put(backText());
+      draftSoon();
       drawDock();
     },
     insert(m) {
-      if (field.readOnly) return;
+      // The question takes no words: they are for the message that was put away.
+      if (field.readOnly) { S.stash += m.text; draftSoon(); return; }
       const { selectionStart: a, selectionEnd: b, value: v } = field;
       field.value = v.slice(0, a) + m.text + v.slice(b);
       field.setSelectionRange(a + m.text.length, a + m.text.length);
@@ -782,24 +827,37 @@
 
   // ---- What is typed ----
 
+  const join = (a, b) => [a, b].filter((t) => t.trim()).join('\n\n');
+  // The person's message: in the field, or put away while a question has it.
+  const message = () => (S.target ? S.stash : field.value);
+  function put(text) { if (S.target) S.stash = text; else setField(text); }
+  // The messages that were not sent and stand in the field again.
+  const backText = () => S.ui.back.map(([, text]) => text).join('\n\n');
+  // The agent took one after all: it goes out of the field, if nobody changed what stands there.
+  function untake(id) {
+    const { back } = S.ui;
+    if (!back.some(([i]) => i === id)) return;
+    const as = message() === backText();
+    S.ui.back = back.filter(([i]) => i !== id);
+    if (as) { put(backText()); draftSoon(); } else S.ui.back = [];
+  }
   let drafting = 0, drafted = -1e9;
   function draft() {
-    drafting = 0;
-    if (S.target || field.value === S.drafted) return;
-    drafted = now();
-    S.drafted = field.value;
-    post('draft', { text: field.value.slice(0, MESSAGE) });
-  }
-  // What was just typed must be with the app before it shows something else.
-  function draftNow() {
-    if (!drafting) return;
     clearTimeout(drafting);
-    draft();
+    drafting = 0;
+    const text = message();
+    // Half a letter at the cut would make the whole message unreadable.
+    if (text === S.drafted || !post('draft', { text: text.slice(0, MESSAGE).replace(/[\ud800-\udbff]$/, '') })) return;
+    drafted = now();
+    S.drafted = text;
   }
+  function draftSoon() { if (!drafting && message() !== S.drafted) drafting = setTimeout(draft, Math.max(0, 300 - (now() - drafted))); }
+  // What was just typed must be with the app before it shows something else.
+  function draftNow() { if (drafting) draft(); }
   window.addEventListener('blur', draftNow);
   function typed() {
     lastKey = now();
-    if (S.target && S.target.kind === 'questions') { const q = quiz(S.target); q.text[q.at] = field.value; } else if (!S.target && !drafting) drafting = setTimeout(draft, Math.max(0, 300 - (now() - drafted)));
+    if (S.target && S.target.kind === 'questions') { const q = quiz(S.target); q.text[q.at] = field.value; } else draftSoon();
     fit();
     drawDock();
   }
@@ -810,18 +868,19 @@
     if (a && a.kind === 'questions') return go(a, 1);
     if (a) {
       if (!text || held() || text.length > WORDS) return;
-      post('reply', { id: a.id, how: 'deny', words: text });
+      if (!post('reply', { id: a.id, how: 'deny', words: text })) return;
       setField('');
       hold(HOLD);
       return drawAnswers();
     }
-    if (!S.id || (!text && !S.files.length) || field.value.length > MESSAGE) return;
+    if ((!text && !S.files.length) || field.value.length > MESSAGE) return;
     if (!post('say', { text, files: S.files.map((f) => f.id) })) return;
     clearTimeout(drafting);
     drafting = 0;
     setField('');
     S.files = [];
     S.drafted = '';
+    S.ui.back = [];
     S.stick = true;
     drawDock();
     follow();
@@ -869,11 +928,11 @@
     deny: (b) => reply(b.dataset.id, { how: 'deny' }),
     more(b) {
       const a = askOf(b.dataset.id);
-      openMenu({ key: 'more' + a.id, name: 'More ways to approve', answers: true, rows: [{ id: 'chat', name: 'Always allow this session', about: a.for_chat.join('\n') }], pick: () => reply(a.id, { how: 'chat' }) }, b);
+      openMenu({ key: 'more' + a.id, name: 'More ways to approve', answers: true, rows: () => [{ id: 'chat', name: 'Always allow this session', about: a.for_chat.join('\n') }], pick: () => reply(a.id, { how: 'chat' }) }, b);
     },
     modes(b) {
       const a = askOf(b.dataset.id);
-      openMenu({ key: 'modes' + a.id, name: 'Implement in a mode', answers: true, rows: a.modes.map((m) => ({ id: m.id, name: m.name })), pick: (mode) => reply(a.id, { how: 'allow', mode }) }, b);
+      openMenu({ key: 'modes' + a.id, name: 'Implement in a mode', answers: true, rows: () => a.modes.map((m) => ({ id: m.id, name: m.name })), pick: (mode) => reply(a.id, { how: 'allow', mode }) }, b);
     },
     pick: (b) => pick(S.head.asks[0], Number(b.dataset.n)),
     next: () => go(S.head.asks[0], 1),
@@ -883,8 +942,8 @@
     files: () => post('pick_files'),
     drop: (b) => post('drop_file', { id: b.dataset.id }),
     slash: (b) => useSlash(Number(b.dataset.n)),
-    'modes-menu': (b) => openMenu({ key: 'mode', name: 'Mode', left: true, rows: S.head.modes.map((m) => ({ ...m, on: m.id === S.head.mode })), pick: (id) => { if (id !== S.head.mode) post('mode', { id }); } }, b),
-    models: (b) => openMenu({ key: 'model', name: 'Model', models: true, rows: S.head.models.length > 1 ? S.head.models.map((m) => ({ ...m, on: m.id === S.head.model })) : [], pick: (id) => { if (id !== S.head.model) post('model', { id }); } }, b),
+    'modes-menu': (b) => openMenu({ key: 'mode', name: 'Mode', left: true, rows: () => S.head.modes.map((m) => ({ ...m, on: m.id === S.head.mode })), pick: (id) => { if (id !== S.head.mode) post('mode', { id }); } }, b),
+    models: (b) => openMenu({ key: 'model', name: 'Model', models: true, rows: () => S.head.models.length > 1 ? S.head.models.map((m) => ({ ...m, on: m.id === S.head.model })) : [], pick: (id) => { if (id !== S.head.model) post('model', { id }); } }, b),
     choose: (b) => choose(Number(b.dataset.n)),
     terminal: () => { draftNow(); if (S.head.switch === 'ready') post('side', { to: 'terminal' }); },
     'stop-go': () => { draftNow(); post('side', { to: 'terminal', stop: true }); },
@@ -927,7 +986,6 @@
     const all = S.head.modes.filter((m) => m.id !== 'bypassPermissions'), m = all[(all.findIndex((m) => m.id === S.head.mode) + 1) % all.length];
     if (!m || m.id === S.head.mode) return;
     post('mode', { id: m.id });
-    say(m.name);
   }
   document.addEventListener('keydown', (e) => {
     if (e.isComposing || e.keyCode === 229) return;
@@ -948,7 +1006,9 @@
     const alt = e.altKey && !e.ctrlKey && !e.metaKey && !altgr, digit = alt && /^Digit([1-9])$/.exec(e.code), a = S.head.asks[0];
     if (digit && a && a.kind === 'questions' && !S.ui.shut.has('q' + a.id)) { e.preventDefault(); if (!e.repeat) pick(a, Number(digit[1]) - 1); return; }
     if (e.target === field && !e.ctrlKey && !e.altKey && !e.metaKey && !/^F\d+$/.test(key)) {
-      if (S.slash && S.slash.all.length && !e.shiftKey && step(e, S.slash.all.length, S.slash.at, (at) => { S.slash.at = at; drawDock(); const on = document.querySelector('#slash [aria-selected=true]'); if (on) on.scrollIntoView({ block: 'nearest' }); }, useSlash)) return;
+      // A command that is typed in full is sent.
+      const full = key === 'Enter' && S.slash && S.slash.all.length && field.value === `/${S.slash.all[S.slash.at].name}`;
+      if (S.slash && S.slash.all.length && !e.shiftKey && !full && step(e, S.slash.all.length, S.slash.at, (at) => { S.slash.at = at; drawDock(); const on = document.querySelector('#slash [aria-selected=true]'); if (on) on.scrollIntoView({ block: 'nearest' }); }, useSlash)) return;
       if (key === 'Tab' && e.shiftKey && S.head.modes.length > 1) { e.preventDefault(); if (!e.repeat) nextMode(); return; }
       if (key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (!e.repeat) send(); return; }
       if (key === 'PageUp' || key === 'PageDown') { e.preventDefault(); log.scrollBy({ top: (key === 'PageUp' ? -.9 : .9) * log.clientHeight }); }
@@ -975,7 +1035,7 @@
     if (e.target.closest && e.target.closest('#menu')) return;
     const text = e.clipboardData ? e.clipboardData.getData('text/plain') : '';
     if (!text) { e.preventDefault(); if (!field.readOnly) post('paste'); return; }
-    if (e.target !== field) { e.preventDefault(); field.focus(); IN.insert({ text }); }
+    if (e.target !== field) { e.preventDefault(); field.focus(); if (!field.readOnly) IN.insert({ text }); }
   });
 
   // ---- Tooltips, on buttons with only a picture ----

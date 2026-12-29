@@ -30,7 +30,7 @@ test('hostile text stays text', 'empty', async (p) => {
   const bad = '<script>window.hit = 1</script><img src=x onerror="window.hit = 1">\n\n[a](javascript:window.hit=1) [b](data:text/html,x) [c](file:///c:/x) ![d](javascript:1)\n\n`<b>x</b>` \u202egnp.exe\u202c\n\n[good.com](https://evil.example/x) ![map](https://pics.example.org/a.png)\n\n```html\n</pre><script>window.hit = 1</script>\u202e\n```';
   await p.run((bad) => {
     const c = CHATS;
-    app.chat = c.make([{ k: 'me', id: '1', text: bad, files: [bad], waits: false }, { k: 'note', text: bad },
+    app.chat = c.make([{ k: 'me', id: '1', text: bad, files: [bad], waits: false }, { k: 'note', text: bad }, { k: 'asked', all: [[bad, bad]] },
       { k: 'ai', parts: [c.text('First'), c.steps({ ...c.step('s', 'run', bad, [[bad, bad]]), ok: false }), c.text(bad)], end: 'failed', error: bad, took: 1 }],
     { title: bad, folder: bad, error: bad, state: 'failed', asks: [{ id: 'p', kind: 'permission', tool: bad, title: bad, detail: [[bad, bad]], for_chat: [bad], words: true }, { id: 'l', kind: 'plan', plan: bad, detail: [[bad, bad]], modes: [{ id: 'x', name: bad }] }], plan: { steps: [{ text: bad, state: 'doing' }] } });
     app.tell({ t: 'chat', all: true, ...app.chat });
@@ -537,7 +537,7 @@ test('a megabyte in every other field does not hold the page up', 'empty', async
     const c = CHATS, out = [], ask = c.plays.asks().asks[0], quiz = c.plays.question().asks[0];
     for (const [kind, s] of [['one line', 'x y'.repeat(33e4)], ['lines', 'ab\n'.repeat(33e4)]]) {
       const all = {
-        me: [[{ k: 'me', id: '1', text: s, files: [], waits: false }]], note: [[{ k: 'note', text: s }]], error: [[{ k: 'ai', parts: [], end: 'failed', error: s, took: 1 }]],
+        me: [[{ k: 'me', id: '1', text: s, files: [], waits: false }]], note: [[{ k: 'note', text: s }]], asked: [[{ k: 'asked', all: [[s, s]] }]], error: [[{ k: 'ai', parts: [], end: 'failed', error: s, took: 1 }]],
         failed: [[], { state: 'failed', error: s }], title: [[], { title: s, folder: s }], permission: [[], { state: 'needs', asks: [{ ...ask, detail: [['command', s]] }] }],
         question: [[], { state: 'needs', asks: [{ ...quiz, questions: [{ ...quiz.questions[0], text: s, options: [[s, s]] }] }] }], plan: [[], { state: 'needs', asks: [{ id: 'l', kind: 'plan', plan: s, detail: [], modes: [] }] }],
         step: [[{ k: 'ai', parts: [c.steps({ ...c.step('1', 'run', s, [['command', s]]), ok: null })], end: null, error: '', took: null }]],
@@ -743,6 +743,216 @@ test('every state draws without an error, also when narrow', 'done', async (p) =
       assert.ok(await p.run(() => document.documentElement.scrollWidth <= innerWidth && document.getElementById('log').scrollWidth <= document.getElementById('log').clientWidth), `${play} at ${w}`);
     }
   }
+});
+
+// What the app says when it changes the page to another chat, and what the page says then.
+const go = (p, id, play, more = {}) => p.run((id, play, more) => { app.id = id; app.chat = { ...CHATS.plays[play](), ...more }; app.tell({ t: 'chat', all: true, ...app.chat }); }, id, play, more);
+const value = (p) => p.run(`${FIELD}.value`);
+
+test('what was typed just now is with the app when another chat comes', 'done', async (p) => {
+  await p.type('Half');
+  await sleep(400);
+  await clear(p);
+  await p.type(' b');
+  await go(p, 'tab-2', 'done');
+  await tell(p, { t: 'draft', text: 'Second', files: [] });
+  await sleep(500);
+  assert.deepEqual([await sent(p), await value(p)], [[{ t: 'draft', chat: 'tab-1', text: 'Half b' }], 'Second']);
+  // The same chat once more (it was sent anew): what stands there is newer than the draft that comes with it.
+  await clear(p);
+  await p.type(' c');
+  await go(p, 'tab-2', 'done');
+  await tell(p, { t: 'draft', text: 'Second', files: [] });
+  await sleep(500);
+  assert.deepEqual([(await sent(p, 'draft')).at(-1), await value(p)], [{ t: 'draft', chat: 'tab-2', text: 'Second c' }, 'Second c']);
+  await p.run(() => { document.getElementById('field').select(); });
+  await p.key('Backspace');
+  await go(p, 'tab-2', 'done');
+  await sleep(500);
+  assert.deepEqual([(await sent(p, 'draft')).at(-1).text, await value(p)], ['', '']);
+});
+
+test('a stored draft that comes late takes no letters away', 'done', async (p) => {
+  await go(p, 'tab-2', 'done');
+  await clear(p);
+  await tell(p, { t: 'insert', text: ' and more' });
+  await tell(p, { t: 'draft', text: 'Stored', files: [] });
+  assert.equal(await value(p), 'Stored and more');
+  await sleep(500);
+  assert.equal((await sent(p, 'draft')).at(-1).text, 'Stored and more');
+});
+
+test('a message that is too long to send is not cut by a look at another chat', 'done', async (p) => {
+  await p.run(() => { app.long = 'a'.repeat(199999) + '\u{1f600}' + 'b'.repeat(9); app.tell({ t: 'insert', text: app.long }); });
+  await go(p, 'tab-2', 'done');
+  await tell(p, { t: 'draft', text: '', files: [] });
+  const kept = (await sent(p, 'draft'))[0].text;
+  assert.deepEqual([kept.length, kept.isWellFormed()], [199999, true]);
+  await go(p, 'tab-1', 'done');
+  await tell(p, { t: 'draft', text: kept, files: [] });
+  assert.ok(await p.run(() => document.getElementById('field').value === app.long));
+});
+
+test('a page that does not know its chat sends nothing and keeps the text', 'done', async (p) => {
+  // The app says nothing yet, as right after the start or a crash.
+  await p.cmd('Page.navigate', { url: `${url}?quiet` });
+  for (let i = 0; i < 100 && !(await p.run('app.quiet && app.sent.length > 0').catch(() => false)); i++) await sleep(50);
+  await p.run(`${FIELD}.focus()`);
+  await p.type('Early');
+  await p.key('Enter');
+  await p.key('Escape');
+  await p.run('document.querySelector("[data-do=send]").click()');
+  await sleep(500);
+  assert.deepEqual([(await sent(p)).map((m) => m.t), await value(p)], [['ready'], 'Early']);
+  await go(p, 'tab-7', 'done');
+  await tell(p, { t: 'draft', text: '', files: [] });
+  assert.equal(await value(p), 'Early');
+  await sleep(500);
+  assert.deepEqual((await sent(p)).slice(1), [{ t: 'draft', chat: 'tab-7', text: 'Early' }]);
+  await p.key('Enter');
+  assert.deepEqual((await sent(p, 'say')), [{ t: 'say', chat: 'tab-7', text: 'Early', files: [] }]);
+});
+
+test('text for a question that takes none waits for the next message', 'done', async (p) => {
+  const [ask] = await p.run('CHATS.plays.question().asks');
+  ask.questions[0].free = false;
+  await p.type('Mine');
+  await sleep(1700);
+  await head(p, { asks: [ask], state: 'needs' });
+  await clear(p);
+  await tell(p, { t: 'insert', text: ' said aloud' });
+  await tell(p, { t: 'edit', key: 'Backspace' });
+  assert.equal(await value(p), '');
+  await sleep(500);
+  assert.deepEqual((await sent(p, 'draft')).map((m) => m.text), ['Mine said aloud']);
+  await head(p, { asks: [], state: 'working' });
+  assert.equal(await value(p), 'Mine said aloud');
+});
+
+test('words for a card that goes away stay', 'done', async (p) => {
+  const [ask] = await p.run('CHATS.plays.asks().asks'), next = { ...ask, id: 'p2' };
+  await p.type('Mine');
+  await sleep(1700);
+  await head(p, { asks: [ask], state: 'needs' });
+  await clear(p);
+  await p.type('Not so');
+  await head(p, { asks: [next] });
+  assert.equal(await value(p), '', 'they are not for the next card');
+  await sleep(500);
+  assert.deepEqual((await sent(p, 'draft')).map((m) => m.text), ['Mine\n\nNot so']);
+  await p.type('Nor so');
+  await head(p, { asks: [], state: 'working' });
+  assert.equal(await value(p), 'Mine\n\nNot so\n\nNor so');
+  // The card goes while another chat is here.
+  await head(p, { asks: [ask], state: 'needs' });
+  await sleep(1700);
+  await head(p, {});
+  await p.type('Third');
+  await go(p, 'tab-2', 'done');
+  await tell(p, { t: 'draft', text: '', files: [] });
+  await go(p, 'tab-1', 'done');
+  await tell(p, { t: 'draft', text: 'Mine', files: [] });
+  assert.equal(await value(p), 'Mine\n\nThird');
+});
+
+test('what was not taken at a stop is marked, and stands in an empty field again', 'unsent', async (p) => {
+  assert.match(await p.run('document.querySelectorAll(".me")[1].textContent'), /Also test the archive\..*Not sent/s);
+  const all = [{ id: 'm2', text: 'Also test the archive.', files: ['tides.csv'] }, { id: 'm3', text: 'And this', files: [] }];
+  await clear(p);
+  await tell(p, { t: 'unsent', all });
+  assert.equal(await value(p), 'Also test the archive.\n\nAnd this');
+  await sleep(500);
+  assert.equal((await sent(p, 'draft')).at(-1).text, 'Also test the archive.\n\nAnd this');
+  // The agent took one of them after all.
+  const me = (await p.run('app.chat.set'))[2][1];
+  await head(p, {}, [[2, { ...me, unsent: false }]]);
+  assert.deepEqual([await value(p), await p.run('document.querySelectorAll(".me")[1].textContent.includes("Not sent")')], ['And this', false]);
+  // What the person changed is the person's.
+  await p.type('s');
+  await head(p, {}, [[2, { ...me, id: 'm3', unsent: false }]]);
+  assert.equal(await value(p), 'And thiss');
+  // A field with text keeps it.
+  await tell(p, { t: 'unsent', all });
+  assert.equal(await value(p), 'And thiss');
+});
+
+test('answered questions stay as quiet rows', 'asked', async (p) => {
+  assert.deepEqual(await p.run(() => [...document.querySelectorAll('.asked .sum')].map((e) => [...e.querySelectorAll('p')].map((x) => x.textContent))),
+    [['What should the chart show for a harbour with no tide data?', 'Name only'], ['Which checks should run?', 'Skipped'], ['What is the key of the test server?', 'Answered']]);
+  // A kind that this page does not know is nothing, and no error.
+  await head(p, { len: 5 }, [[4, { k: 'later', what: 1 }]]);
+  assert.equal(await p.run('document.querySelectorAll(".item").length'), 5);
+});
+
+test('a refused choice: the one that is on is shown, and the note is said', 'done', async (p) => {
+  await head(p, { model: 'fable' });
+  await press(p, '.model');
+  const on = () => p.run('[...document.querySelectorAll("#menu [aria-selected=true]")].map((e) => e.textContent).join()');
+  assert.match(await on(), /Fable/);
+  await head(p, { model: 'opus', len: 3 }, [[2, { k: 'note', text: 'Claude did not take the model Fable 5.2.' }]]);
+  assert.match(await on(), /Opus/);
+  assert.deepEqual(await p.run('[document.querySelector(".model").textContent, document.getElementById("said").textContent]'), ['Opus 5.6', 'Claude did not take the model Fable 5.2.']);
+  // A mode is said when it is on, not when it was asked for.
+  await p.key('Escape');
+  await p.run(`${FIELD}.focus()`);
+  await p.key('Tab', 'Tab', 8);
+  assert.match(await p.run('document.getElementById("said").textContent'), /did not take/);
+  await head(p, { mode: 'acceptEdits' });
+  assert.equal(await p.run('document.getElementById("said").textContent'), 'Auto-accept edits');
+});
+
+test('the commands are asked for at the first slash', 'empty', async (p) => {
+  const said = () => p.run('document.getElementById("slash")?.textContent'), asked = async () => (await sent(p, 'commands')).length, { commands } = await p.run('CHATS.head');
+  await head(p, { commands: [], offers: 'none' });
+  assert.equal(await p.run(`${FIELD}.placeholder`), 'Ask anything. / commands');
+  await clear(p);
+  await p.type('/r');
+  assert.deepEqual([await said(), await asked()], ['Looking for commands', 1]);
+  await head(p, { offers: 'asked' });
+  await head(p, { offers: 'failed' });
+  await head(p, {});
+  assert.deepEqual([await said(), await asked()], ['The commands could not be read.', 1], 'no loop');
+  for (let i = 0; i < 2; i++) await p.key('Backspace');
+  await p.type('/r');
+  assert.equal(await asked(), 2);
+  await head(p, { offers: 'ready', commands: [{ name: 'review-all', about: '', args: '' }, ...commands] });
+  assert.equal(await p.run('document.querySelectorAll("#slash button").length'), 2);
+  await p.key('ArrowDown');
+  await head(p, {});
+  assert.equal(await p.run('document.querySelector("#slash [aria-selected=true] b").textContent'), '/review');
+  // Typed in full it is first, and Enter sends it.
+  await p.type('eview');
+  assert.equal(await p.run('document.querySelector("#slash [aria-selected=true] b").textContent'), '/review');
+  await p.key('Enter');
+  assert.deepEqual((await sent(p, 'say')).map((m) => m.text), ['/review']);
+  // An agent that has none: no menu, and "/" is only text.
+  await head(p, { offers: 'ready', commands: [] });
+  await p.type('/r');
+  assert.deepEqual([await said() ?? null, await asked()], [null, 2]);
+});
+
+test('a screen reader hears which row the keys are on', 'done', async (p) => {
+  const on = () => p.run(() => { const e = document.activeElement, row = document.getElementById(e.getAttribute('aria-activedescendant')); return [e.getAttribute('role'), row && row.getAttribute('role'), row && row.textContent.trim(), row && (row.getAttribute('aria-selected') ?? row.getAttribute('aria-checked'))]; });
+  await p.type('/c');
+  assert.equal(await p.run(`${FIELD}.getAttribute('aria-expanded')`), 'true');
+  assert.deepEqual((await on()).slice(0, 2), ['combobox', 'option']);
+  const first = (await on())[2];
+  await p.key('ArrowDown');
+  assert.notEqual((await on())[2], first);
+  await p.key('Escape');
+  assert.deepEqual(await p.run(`[${FIELD}.getAttribute('aria-expanded'), ${FIELD}.hasAttribute('aria-activedescendant')]`), ['false', false]);
+  await press(p, '.model');
+  assert.deepEqual(await on(), ['combobox', 'option', 'Opus 5.6For the hard work', 'true']);
+  await p.key('ArrowDown');
+  assert.deepEqual(await on(), ['combobox', 'option', 'Fable 5.2', 'false']);
+  await p.type('zz');
+  assert.deepEqual(await on(), ['combobox', null, null, null]);
+  await p.key('Escape');
+  await press(p, '.mode');
+  assert.deepEqual(await on(), ['menu', 'menuitemradio', 'Supervised', 'true']);
+  await p.key('ArrowDown');
+  assert.deepEqual((await on()).slice(2), ['Auto-accept edits', 'false']);
+  assert.equal(await p.run('new Set([...document.querySelectorAll("[id]")].map((e) => e.id)).size === document.querySelectorAll("[id]").length'), true);
 });
 
 const only = process.argv[2] || '', b = await edge();

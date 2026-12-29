@@ -89,6 +89,8 @@ I also switched between all 14 harbours by hand. Want me to open a pull request?
       files: () => make([me, done]),
       waits: () => make([me, live(), { ...me, id: 'm2', text: 'Also test the archive.', files: ['tides.csv'], waits: true }], { state: 'working', since: 12000, switch: 'waits', plan: { steps: [{ text: 'Read the chart code', state: 'done' }, { text: 'Keep the last scale', state: 'doing' }, { text: 'Test the switch', state: 'todo' }] } }),
       stopped: () => make([me, { ...live(), end: 'stopped', took: 15000 }]),
+      asked: () => make([me, { ...live(), end: 'done' }, { k: 'asked', all: [[questions.questions[0].text, 'Name only'], ['Which checks should run?', ''], [three.questions[2].text, 'Answered']] }, { k: 'ai', parts: [text('Then I will keep the frame and the name.')], end: 'done', error: '', took: 8000 }]),
+      unsent: () => make([me, { ...live(), end: 'stopped', took: 15000 }, { ...me, id: 'm2', text: 'Also test the archive.', files: ['tides.csv'], unsent: true }, { k: 'note', text: 'Claude did not take the model Fable 5.2.' }]),
       failed: () => make([me, { ...live(), end: 'failed', took: 15000, error: 'The usage limit is reached. It resets at 14:00.' }, { k: 'note', text: 'The session was started again' }], { state: 'failed', error: 'The tool did not start. Its folder is not there.' }),
       starting: () => make([me], { state: 'starting' }),
       markdown: () => make([me, { k: 'ai', parts: [text(every)], end: 'done', error: '', took: 3000 }]),

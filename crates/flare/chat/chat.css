@@ -148,6 +148,10 @@ button.took-open:hover { color: var(--fg); }
 .sum .slot { display: flex; flex: none; align-items: center; justify-content: center; width: 1.5rem; height: 1.5rem; margin-left: 2px; }
 .sum .name { margin-top: .0875rem; overflow: hidden; text-overflow: ellipsis; }
 .sum:hover .name, .step:hover .name { color: var(--fg); }
+.asked { padding-bottom: .75rem; }
+.asked .sum { align-items: flex-start; height: auto; }
+.asked .sum > div { min-width: 0; padding-top: .1875rem; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; cursor: text; }
+.asked p + p { color: var(--fg); }
 .steps { display: flex; flex-direction: column; gap: .25rem; padding: 0 0 0 1.125rem; }
 .step { display: flex; justify-content: flex-start; gap: .375rem; width: 100%; height: 1.5rem; padding: 0 .625rem 0 0; border-radius: .375rem; color: var(--muted); line-height: 1.42188rem; text-align: left; }
 .step .slot { display: flex; flex: none; align-items: center; justify-content: center; width: 1.5rem; height: 1.5rem; }

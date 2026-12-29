@@ -50,7 +50,7 @@ export async function edge() {
     // A key with its text, as the keyboard gives it. `mods`: 1 alt, 2 ctrl, 4 meta, 8 shift.
     const key = async (key, code = key, mods = 0) => {
       const text = key === 'Enter' ? '\r' : key.length === 1 && !(mods & 7) ? key : undefined;
-      const vk = { Enter: 13, Escape: 27, Tab: 9, ArrowUp: 38, ArrowDown: 40, ' ': 32 }[key] || (key.length === 1 ? key.toUpperCase().charCodeAt(0) : 0);
+      const vk = { Enter: 13, Escape: 27, Tab: 9, Backspace: 8, ArrowUp: 38, ArrowDown: 40, ' ': 32 }[key] || (key.length === 1 ? key.toUpperCase().charCodeAt(0) : 0);
       const e = { key, code, modifiers: mods, windowsVirtualKeyCode: vk };
       await cmd('Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', text, ...e });
       await cmd('Input.dispatchKeyEvent', { type: 'keyUp', ...e });

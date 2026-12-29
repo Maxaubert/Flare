@@ -3,7 +3,7 @@
 // console: `app.tell({t: 'hold', ms: 900})`, `app.sent`.
 const app = (() => {
   const q = new URLSearchParams(location.search), play = q.get('play') || 'done', hear = [];
-  const S = { sent: [], id: 'tab-1', files: [] };
+  const S = { sent: [], id: 'tab-1', files: [], quiet: q.has('quiet') };
   S.tell = (m) => { if (m.t === 'chat') S.last = m; const data = structuredClone({ chat: S.id, ...m }); for (const f of hear) f({ data }); };
   S.show = (name) => { S.chat = CHATS.plays[name](); S.tell({ t: 'chat', all: true, ...S.chat }); };
   const files = [{ id: 'f1', name: 'chart.png', kind: 'image', bytes: 48211, thumb: '' }, { id: 'f2', name: 'tides-of-all-harbours.csv', kind: 'file', bytes: 1830211, thumb: '' }];
