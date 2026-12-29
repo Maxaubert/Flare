@@ -557,7 +557,7 @@ impl Desk {
                 ChatMark::Question
             }
             State::Working => {
-                (t.ended, t.limited, t.resets) = (None, false, None);
+                (t.ended, t.limited) = (None, false);
                 ChatMark::Working
             }
             State::Idle => match (t.ended.take(), &t.told) {
@@ -1139,7 +1139,7 @@ impl Desk {
                 self.writes_to(tab, &id);
             }
             Event::Took(id) => {
-                t.took = true;
+                (t.took, t.resets) = (true, None);
                 t.chat.apply(Event::Took(id));
                 self.save(tab);
             }
