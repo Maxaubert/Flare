@@ -164,7 +164,10 @@ impl Guard {
 /// Puts a just-started helper into a kill-on-close job of its own. Start it with [`NO_WINDOW`]. A child it started
 /// before this call is not in the job (the emu host starts nothing until Flare's first request).
 pub fn guard_child(child: &Child) -> io::Result<Guard> {
-    let job = Job::new()?;
+    join(Job::new()?, child)
+}
+
+fn join(job: Job, child: &Child) -> io::Result<Guard> {
     // SAFETY: both handles are live: the job is ours, the process handle is owned by `child`.
     let ok = unsafe { AssignProcessToJobObject(job.handle, child.as_raw_handle().cast()) };
     if ok == 0 {
@@ -175,9 +178,15 @@ pub fn guard_child(child: &Child) -> io::Result<Guard> {
 
 /// Starts `cmd` with no window, in a kill-on-close job of its own from its first instruction on: it is made suspended,
 /// joins the job and only then runs, so nothing it starts is left out. This owns the command's creation flags.
+///
+/// The job is made first, so a Flare that dies leaves the suspended program behind only between these two calls: its
+/// start and its joining. A start inside the job (`PROC_THREAD_ATTRIBUTE_JOB_LIST`) would close that too, but the
+/// standard library's way to it is not stable (rust issue 114854, Rust 1.99), and a `CreateProcessW` of our own would
+/// have to do again how it quotes the arguments of a `.cmd` program.
 pub fn start_held(cmd: &mut Command) -> io::Result<(Child, Guard)> {
+    let job = Job::new()?;
     let mut child = cmd.creation_flags(NO_WINDOW | CREATE_SUSPENDED).spawn()?;
-    let held = guard_child(&child).and_then(|g| resume(child.id()).map(|()| g));
+    let held = join(job, &child).and_then(|g| resume(child.id()).map(|()| g));
     match held {
         Ok(g) => Ok((child, g)),
         Err(e) => {
