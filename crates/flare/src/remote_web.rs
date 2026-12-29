@@ -64,12 +64,48 @@ struct Call {
     done: Sender<Answer>,
 }
 
+/// The text of one part, read and checked before the lock is taken: the window's thread takes the lock too, and a big
+/// part takes a while.
+enum Body {
+    /// Part 0.
+    First(Answer),
+    /// A later part: a piece of the picture's base64.
+    Picture(String),
+    /// Too long, or not what such a part holds.
+    Wrong,
+}
+
+impl Body {
+    fn read(part: u64, text: String) -> Self {
+        let max = if part == 0 { WEB_FIRST_MAX } else { WEB_PART };
+        if text.len() > max {
+            return Self::Wrong;
+        }
+        if part == 0 {
+            return match first_part(&text) {
+                // Written out again it can be longer than it came (`9e15`), and with its picture it must still fit the
+                // agent's line: a line that is too long would close the agent's connection.
+                Some(Ok(v)) if v.to_string().len() > WEB_FIRST_MAX => Self::Wrong,
+                Some(a) => Self::First(a),
+                None => Self::Wrong,
+            };
+        }
+        let base64 = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=');
+        if text.is_empty() || !text.bytes().all(base64) {
+            return Self::Wrong;
+        }
+        Self::Picture(text)
+    }
+}
+
 /// What a part of an answer did.
 enum Part {
     /// More are to come.
     More,
     /// The call is over with this.
     Over(Answer),
+    /// The call is over with this answer and the pieces of its picture, put together once the lock is free.
+    Whole(Value, Vec<String>),
 }
 
 impl Call {
@@ -107,7 +143,8 @@ impl Call {
             .ok_or_else(|| unavailable(why))
     }
 
-    fn take_part(&mut self, part: u64, parts: u64, text: String) -> Part {
+    /// Takes a part of `size` bytes.
+    fn take_part(&mut self, part: u64, parts: u64, size: usize, body: Body) -> Part {
         if parts == 0
             || parts > WEB_PARTS_MAX
             || part >= parts
@@ -126,35 +163,25 @@ impl Call {
         if have {
             return Part::More;
         }
-        let max = if part == 0 { WEB_FIRST_MAX } else { WEB_PART };
-        self.size += text.len();
-        if text.len() > max || self.size > WEB_ANSWER_MAX {
+        self.size += size;
+        if self.size > WEB_ANSWER_MAX {
             return self.broken();
         }
-        if part == 0 {
-            match first_part(&text) {
-                Some(Ok(v)) if parts == 1 => return Part::Over(Ok(v)),
-                Some(Ok(v)) if v["image"].is_object() => self.first = Some(v),
-                Some(Err(e)) => return Part::Over(Err(e)),
-                // No answer, or a picture is said to follow where the answer has none.
-                _ => return self.broken(),
-            }
-        } else {
-            let base64 = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=');
-            if text.is_empty() || !text.bytes().all(base64) {
-                return self.broken();
-            }
-            self.picture[part as usize - 1] = Some(text);
+        match body {
+            Body::First(Ok(v)) if parts == 1 => return Part::Over(Ok(v)),
+            Body::First(Ok(v)) if v["image"].is_object() => self.first = Some(v),
+            Body::First(Err(e)) => return Part::Over(Err(e)),
+            Body::Picture(text) => self.picture[part as usize - 1] = Some(text),
+            // No answer, or a picture is said to follow where the answer has none.
+            Body::First(Ok(_)) | Body::Wrong => return self.broken(),
         }
         if self.picture.iter().any(Option::is_none) {
             return Part::More;
         }
-        let Some(mut v) = self.first.take() else {
-            return Part::More;
-        };
-        let data: String = self.picture.drain(..).flatten().collect();
-        v["image"]["data"] = json!(data);
-        Part::Over(Ok(v))
+        match self.first.take() {
+            Some(v) => Part::Whole(v, self.picture.drain(..).flatten().collect()),
+            None => Part::More,
+        }
     }
 }
 
@@ -425,6 +452,8 @@ impl WebCalls {
         text: String,
         now: Instant,
     ) -> Result<bool, CtlError> {
+        let size = text.len();
+        let body = Body::read(part, text);
         let mut desks = self.lk();
         let d = Self::held(&mut desks, tab, conn)?;
         d.settle(now);
@@ -432,14 +461,20 @@ impl WebCalls {
         let Some(i) = d.calls.iter().position(|c| c.taken && c.id == id) else {
             return Ok(false);
         };
-        match d.calls[i].take_part(part, parts, text) {
-            Part::More => Ok(true),
-            Part::Over(r) => {
-                let c = d.calls.remove(i);
-                let _ = c.done.send(r);
-                Ok(false)
+        let (first, picture) = match d.calls[i].take_part(part, parts, size, body) {
+            Part::More => return Ok(true),
+            Part::Over(r) => (r, None),
+            Part::Whole(v, pieces) => (Ok(v), Some(pieces)),
+        };
+        let c = d.calls.remove(i);
+        drop(desks);
+        let _ = c.done.send(first.map(|mut v| {
+            if let Some(pieces) = picture {
+                v["image"]["data"] = json!(pieces.concat());
             }
-        }
+            v
+        }));
+        Ok(false)
     }
 }
 
@@ -613,6 +648,12 @@ mod tests {
     fn an_answer_with_a_wrong_part_or_size_is_dropped() {
         let (w, t0) = bound();
         let big = "A".repeat(WEB_PART + 1);
+        // It fits as it came, but not as it is written to the agent.
+        let grows = format!(
+            r#"{{"result": {{"n": [{}1]}}}}"#,
+            "9e15,".repeat(WEB_FIRST_MAX / 8)
+        );
+        assert!(grows.len() < WEB_FIRST_MAX);
         let huge = json!({"result": {"t": "A".repeat(WEB_FIRST_MAX)}}).to_string();
         for (n, of, text) in [
             (0, 0, look_text()),
@@ -620,6 +661,7 @@ mod tests {
             (0, WEB_PARTS_MAX + 1, look_text()),
             (0, u64::MAX, look_text()),
             (0, 1, huge),
+            (0, 1, grows),
             (0, 1, "[]".into()),
             (0, 1, r#"{"result": 3}"#.into()),
             (0, 1, r#"{"error": {"code": 3}}"#.into()),
@@ -644,6 +686,36 @@ mod tests {
         assert!(!part(&w, "nope", 0, 1, r#"{"result": {}}"#, t0));
         assert!(!part(&w, &c.id, 0, 1, r#"{"result": {}}"#, t0));
         assert!(c.answer.try_recv().is_err(), "it still waits");
+    }
+
+    /// Nothing asked about the call since its time was up: each way in looks at the time itself.
+    #[test]
+    fn a_call_whose_time_is_up_is_over_for_every_method() {
+        let (w, t0) = bound();
+        let c = taken_look(&w, t0);
+        assert!(!part(&w, &c.id, 0, 1, r#"{"result": {}}"#, t0 + secs(55)));
+        assert_eq!(why(&c), LATE);
+
+        let old: Vec<Waiting> = (0..WEB_CALLS_MAX)
+            .map(|_| submit(&w, Method::BrowserLook, t0))
+            .collect();
+        assert!(w.news(TAB, t0 + secs(8)).is_none(), "nothing waits now");
+        assert!(old.iter().all(|c| why(c) == NOT_TAKEN));
+
+        let old: Vec<Waiting> = (0..WEB_CALLS_MAX)
+            .map(|_| submit(&w, Method::BrowserLook, t0))
+            .collect();
+        submit(&w, Method::BrowserLook, t0 + secs(8));
+        assert!(
+            old.iter().all(|c| why(c) == NOT_TAKEN),
+            "their places are free"
+        );
+    }
+
+    /// The largest answer that is taken still fits the agent's line: one that did not would close its connection.
+    #[test]
+    fn the_largest_answer_fits_the_agents_line() {
+        const { assert!(WEB_FIRST_MAX + WEB_ANSWER_MAX + 1024 < flare_ctl::proto::MAX_LINE) };
     }
 
     #[test]

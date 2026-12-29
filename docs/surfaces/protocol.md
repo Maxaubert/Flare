@@ -1455,7 +1455,7 @@ shell tab of the host. Shared limits are in `crates/flare-ctl/src/remote.rs`.
   for a quick answer; the viewer checks everything again itself, since a host can lie. `left_ms` is the time left, never
   a clock time.
 - `remote.web.answer {tab, id, part, parts, text}` -> `{tab, id, wanted}`. One part of the answer to a call. Part 0 is
-  JSON text, at most 2 MiB: `{"result": {...}}` as the method answers it, or `{"error": {"code", "message"}}`. A picture
+  JSON text, at most 2 MiB, also when the host writes its numbers out again: `{"result": {...}}` as the method answers it, or `{"error": {"code", "message"}}`. A picture
   comes after it: `result.image` then has every field but `data`, and parts 1 to `parts - 1` are the pieces of `data`
   (base64), each at most 64 KiB so typing goes on between them. At most 193 parts and 12 MiB in all. Parts may come in
   any order, `parts` is the same in each, and a part that came before is ignored. `wanted` is false when the host takes

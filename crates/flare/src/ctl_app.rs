@@ -9161,6 +9161,8 @@ mod tests {
         });
         a_followed_tab(&host, "tab-1", 2);
         web_ready(&d, 2, true).unwrap();
+        // The one that lost the tab takes nothing back by leaving.
+        web_ready(&d, 1, false).unwrap();
         assert_eq!(code_of(take(1)), code::BUSY);
         assert!(take(2).is_ok());
     }
@@ -9197,7 +9199,19 @@ mod tests {
             (Method::RemoteWebReady, json!({"tab": "tab-1"})),
             (Method::RemoteWebReady, json!({"tab": "tab-1", "on": 1})),
             (Method::RemoteWebReady, json!({"on": true})),
+            (
+                Method::RemoteWebReady,
+                json!({"tab": "tab-1", "on": true, "eval": true}),
+            ),
             (Method::RemoteWebTake, json!({"tab": "tab-1", "max": 1})),
+            (
+                Method::RemoteWebAnswer,
+                json!({"tab": "tab-1", "id": "x", "part": 0, "parts": 1, "text": "", "more": 1}),
+            ),
+            (
+                Method::RemoteWebAnswer,
+                json!({"tab": "tab-1", "id": "", "part": 0, "parts": 1, "text": ""}),
+            ),
             (
                 Method::RemoteWebAnswer,
                 json!({"tab": "tab-1", "part": 0, "parts": 1, "text": ""}),
