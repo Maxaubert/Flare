@@ -11,7 +11,6 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::RecvTimeoutError;
-use std::time::Instant;
 
 use flare_ctl::remote::{WEB_ID_MAX, WEB_PARAMS_MAX};
 use flare_ctl::{CallContext, CtlError, Grant, Method, code};
@@ -97,7 +96,7 @@ impl AppDispatcher {
             Err(e) => return Some(Err(e)),
         };
         // None when the viewer went since: the call goes on as if it had never been there.
-        let call = match web.submit(tab, method, params, Instant::now())? {
+        let call = match web.submit(tab, method, params, (self.clock)())? {
             Ok(c) => c,
             Err(e) => return Some(Err(e)),
         };
@@ -115,7 +114,7 @@ impl AppDispatcher {
             } else if ctx.cancel.is_set() {
                 "the caller went away"
             } else {
-                web.settle(tab, Instant::now());
+                web.settle(tab, (self.clock)());
                 continue;
             };
             web.cancel(tab, &call.id);
@@ -158,7 +157,7 @@ impl AppDispatcher {
             Method::RemoteWebTake => {
                 let calls: Vec<Value> = host
                     .web()
-                    .take(&tab, ctx.conn, Instant::now())?
+                    .take(&tab, ctx.conn, (self.clock)())?
                     .into_iter()
                     .map(|c| {
                         json!({
@@ -185,7 +184,7 @@ impl AppDispatcher {
                     part,
                     parts,
                     text.to_string(),
-                    Instant::now(),
+                    (self.clock)(),
                 )?;
                 Ok(json!({"tab": tab, "id": id, "wanted": wanted}))
             }

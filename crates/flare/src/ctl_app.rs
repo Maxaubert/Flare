@@ -746,7 +746,7 @@ pub struct AppDispatcher {
     decor_plugin_rate: Mutex<HashMap<String, flare_ctl::session::Bucket>>,
     /// `sidebar.set` per section and `actions.set` per plugin (design 13), spent here like the decor limit.
     surface_rate: Mutex<HashMap<String, flare_ctl::session::Bucket>>,
-    /// The decor limit's clock (a test passes a still one).
+    /// The clock of the decor limit and of the browser calls in remote tabs (a test passes its own).
     clock: fn() -> Instant,
     /// Remote sessions (PR 2): the bridge key and the tabs remote viewers follow. Without it no token is the bridge and
     /// the `remote.*` methods are neither listed nor answered.
@@ -3484,7 +3484,7 @@ impl AppDispatcher {
                     "gap": r.gap,
                 });
                 // The viewer hears here that its browser is asked for; it is there only while there is something to say.
-                if let Some(web) = host.web().news(&tab, Instant::now()) {
+                if let Some(web) = host.web().news(&tab, (self.clock)()) {
                     v["web"] = web;
                 }
                 Ok(v)
@@ -8953,6 +8953,17 @@ mod tests {
         ]
     }
 
+    /// [`remote_rig`] with a clock that goes, so a call that gets no answer ends and a failed test does not hang.
+    fn web_rig() -> (
+        AppDispatcher,
+        Arc<Mutex<Vec<String>>>,
+        Arc<crate::remote_host::RemoteHost>,
+    ) {
+        let (mut d, ops, host) = remote_rig();
+        d.clock = Instant::now;
+        (d, ops, host)
+    }
+
     /// Waits until the tab's viewer hears that a call waits, and takes it.
     fn take_one(d: &AppDispatcher, conn: u64) -> Value {
         let end = Instant::now() + Duration::from_secs(5);
@@ -8995,7 +9006,14 @@ mod tests {
         let told = |d: &AppDispatcher| -> Vec<_> {
             web_calls()
                 .into_iter()
-                .chain([(Method::BrowserOpen, json!({"url": "file:///x"}))])
+                .chain([
+                    (Method::BrowserOpen, json!({"url": "file:///x"})),
+                    // Too long for a viewer, not for this window.
+                    (
+                        Method::BrowserPress,
+                        json!({"key": "a", "modifiers": vec!["Shift"; 100_000]}),
+                    ),
+                ])
                 .map(|(m, p)| {
                     let e = d.call(&agent, m, p).expect_err("the window refuses");
                     (m.name(), e.code, e.message)
@@ -9007,7 +9025,7 @@ mod tests {
         web_ready(&d, 1, true).unwrap();
         web_ready(&d, 1, false).unwrap();
         assert_eq!(told(&d), want);
-        assert_eq!(r.ops.lock().unwrap()[..12], plain.ops.lock().unwrap()[..]);
+        assert_eq!(r.ops.lock().unwrap()[..13], plain.ops.lock().unwrap()[..]);
         let out = d
             .call(
                 &bridge(1),
@@ -9024,7 +9042,7 @@ mod tests {
     /// computer, and the viewer's answer is the agent's.
     #[test]
     fn a_ready_viewer_gets_the_agents_browser_calls_and_its_answer_is_the_agents() {
-        let (d, ops, host) = remote_rig();
+        let (d, ops, host) = web_rig();
         a_followed_tab(&host, "tab-1", 1);
         web_ready(&d, 1, true).unwrap();
         let agent = ctx(Some("tab-1"), Grant::Agent { eval: true });
@@ -9078,7 +9096,7 @@ mod tests {
     /// viewer. Neither do the agent's other panels, its hooks' own questions, or a script while the switch here is off.
     #[test]
     fn only_the_agents_own_browser_calls_go_to_the_viewer() {
-        let (d, ops, host) = remote_rig();
+        let (d, ops, host) = web_rig();
         a_followed_tab(&host, "tab-1", 1);
         web_ready(&d, 1, true).unwrap();
         let plugin = Grant::Mod {
@@ -9120,7 +9138,7 @@ mod tests {
     /// A viewer that lost the tab is told so by `take`, in another word than one that never had it.
     #[test]
     fn remote_output_says_what_the_viewers_browser_is_asked_for() {
-        let (d, _, host) = remote_rig();
+        let (d, _, host) = web_rig();
         a_followed_tab(&host, "tab-1", 1);
         assert_eq!(code_of(web_ready(&d, 2, true)), code::NO_TAB);
         let take = |conn| {
@@ -9169,7 +9187,7 @@ mod tests {
 
     #[test]
     fn a_waiting_browser_call_ends_when_flare_quits_or_the_viewer_goes() {
-        let (d, _, host) = remote_rig();
+        let (d, _, host) = web_rig();
         a_followed_tab(&host, "tab-1", 1);
         let agent = agent_in_tab();
         let end = |go: &dyn Fn()| {
@@ -9189,10 +9207,35 @@ mod tests {
         );
     }
 
+    /// A viewer that went silent asks for nothing any more, so the agent's own worker looks at the time: with nobody to
+    /// take the call it ends after 8 s.
+    #[test]
+    fn a_browser_call_ends_by_itself_when_the_viewer_is_silent() {
+        /// The time of the call, and 8 s later at every look after it.
+        fn jumps() -> Instant {
+            static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            let later = ASKED.swap(true, Ordering::SeqCst);
+            still() + Duration::from_secs(if later { 8 } else { 0 })
+        }
+        let (mut d, _, host) = web_rig();
+        d.clock = jumps;
+        a_followed_tab(&host, "tab-1", 1);
+        web_ready(&d, 1, true).unwrap();
+        let agent = agent_in_tab();
+        let cancel = agent.cancel.clone();
+        // So a call that never ends fails the test and does not hang it.
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(5));
+            cancel.set();
+        });
+        let e = d.call(&agent, Method::BrowserLook, json!({})).unwrap_err();
+        assert!(e.message.ends_with("nothing was done"), "{}", e.message);
+    }
+
     /// Wrong params are `bad_params`, and nothing these methods answer closes the connection that follows the tab.
     #[test]
     fn the_viewers_browser_methods_check_their_params() {
-        let (d, _, host) = remote_rig();
+        let (d, _, host) = web_rig();
         a_followed_tab(&host, "tab-1", 1);
         web_ready(&d, 1, true).unwrap();
         for (m, p) in [

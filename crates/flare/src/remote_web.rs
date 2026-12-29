@@ -662,6 +662,12 @@ mod tests {
             (0, u64::MAX, look_text()),
             (0, 1, huge),
             (0, 1, grows),
+            // Too long as it came, though not as it is written.
+            (
+                0,
+                1,
+                format!(r#"{{"result": {{}}{}}}"#, " ".repeat(WEB_FIRST_MAX)),
+            ),
             (0, 1, "[]".into()),
             (0, 1, r#"{"result": 3}"#.into()),
             (0, 1, r#"{"error": {"code": 3}}"#.into()),
