@@ -35,7 +35,9 @@ The window has one view for every chat (`Slot::chat`, `crates/flare/src/web_ctl/
   empty. When it ends once more, its place says so with Try again. Only that click gives it one more time by itself, so it
   cannot go round and round. A page that could not start (no Runtime, a failed load, no `ready` in 30 s) waits for the click.
 - **One call fills the page:** `WebCtl::chat_show(tab, theme, chat, draft)` sends `theme`, `chat` with `all`, `draft` (with
-  its files), and then what was typed meanwhile. In another order the draft would take letters away. `focus` comes last, by
+  its files), and then what was typed meanwhile. In another order the draft would take letters away. **A real chat always
+  gets `draft`, with an empty `text` when it has none:** the page waits for it to put back words for a card that went
+  meanwhile. Only the test page has none. `focus` comes last, by
   itself. Until then the page gets no keyboard, and what the person types is held. `WebCtl::chat_wants` says which chat the
   page should draw and does not.
 - **The page is on screen only while it draws a chat.** Before the first `chat`, also after a crash, its place says that it
@@ -95,6 +97,8 @@ A kind that the page does not know is drawn as nothing.
 - One message for each chat. A question takes the field and the message waits. Words for a permission or a plan that goes
   away unanswered become a part of the message, after an empty line. Words for a question of the agent do not: they may be
   secret.
+- Words for a card, answers and picks that were not sent live in the page alone. They are there again after another chat, but
+  a crash takes them: an answer can be secret, so it is never sent as a draft.
 - "/" as the first word opens the menu. `offers` says what stands there while the list is empty: "Looking for commands" or
   "The commands could not be read." With `ready` and no command there is no menu. A command that is typed in full is sent
   with Enter; Tab completes one.
@@ -125,10 +129,10 @@ there (the names are in `tools/chat-page/chats.js`). Its tests, in a headless Ed
 | `ready` | | The page is loaded: the app sends `theme`, then `chat` with `all` |
 | `say` | `text`, `files` (ids) | 200,000 characters. While a turn runs it goes into that turn. The app forgets the chat's draft and its attached files: no empty `draft` follows |
 | `stop` | | |
-| `reply` | `id`, `how`: `allow`, `chat`, `deny`; `words` with `deny`; `mode` with `allow` of a plan. When the question is gone by now, the app puts `words` in the chat's draft | `words` 20,000 characters |
+| `reply` | `id`, `how`: `allow`, `chat`, `deny`; `words` with `deny`; `mode` with `allow` of a plan. When the question is gone by now, `words` must not be lost: the chat in front gets them as `insert`, one behind in its stored draft | `words` 20,000 characters |
 | `answers` | `id`, `answers`: a list of picks for each question | 20 questions |
 | `model`, `mode` | `id` | One of the ids in the head. Shift+Tab in the field asks for the next mode, but never for `bypassPermissions` |
-| `draft` | `text` | What is typed and not sent, at most every 300 ms, and at once before another chat takes the field. While a question has the field it is the message that was put away, never the answer. A crash can take the last 300 ms |
+| `draft` | `text` | What is typed and not sent, at most every 300 ms, and at once before another chat takes the field. While a question has the field it is the message that was put away, never the answer. A crash can take the last 300 ms of it |
 | `paste` | | The clipboard holds no text: the app looks for a picture and answers with `files` |
 | `drop_file` | `id` | Take an attached file away |
 | `pick_files` | | The app opens its file window |
