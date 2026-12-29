@@ -507,6 +507,82 @@ fn a_page_of_the_computer_puts_nothing_over_other_windows() {
     p.end();
 }
 
+/// A page of the computer writes nothing to the clipboard, also with a function that it took from a frame in a new window
+/// before the browser had given Flare that window. (Nothing is copied here: the page's own listener stops what gets by.)
+#[test]
+fn a_page_of_the_computer_copies_nothing_with_a_function_of_a_new_window() {
+    let host = Site::start("host");
+    let w = walls(vec![(host.plain, host.plain)]);
+    let mut p = Panels::new();
+    let page = format!("http://localhost:{}/blank", host.plain);
+    let r = remote(Computer::new("a", "key"), &w);
+    for tab in ["a", "second"] {
+        p.host.open_remote(tab, &r, &page, AT, true);
+    }
+    p.host.open("mine", &page, AT, true);
+    p.is_at("second", &page);
+    let focus = r#"{"enabled":true}"#;
+    for (tab, own) in [("a", false), ("mine", true)] {
+        p.is_at(tab, &page);
+        p.host
+            .cdp(tab, 0, "Emulation.setFocusEmulationEnabled", focus);
+        p.click(tab, REALMS);
+        assert_eq!(p.say(tab, "natives"), "4", "{tab}: the instrument");
+        let state = "window.said = ''; navigator.permissions.query({ name: 'clipboard-write' }).then(s => { said = s.state; }); 1";
+        p.say(tab, state);
+        assert!(p.turn(SOON, |p| p.say(tab, "said") != "\"\""));
+        assert_eq!(p.say(tab, "said") == "\"denied\"", !own, "{tab}");
+
+        let listen = "window.saw = 0; addEventListener('copy', e => { saw++; e.preventDefault(); }); \
+             const t = document.createElement('p'); t.append('text'); document.body.append(t); getSelection().selectAllChildren(document.body);";
+        let copy = "taken.copy.call(document, 'copy')";
+        p.click(tab, &format!("{{ {listen} {copy}; }}"));
+        assert_eq!(p.say(tab, "saw"), if own { "1" } else { "0" }, "{tab}");
+        // A page that is written anew has lost its listeners.
+        p.click(
+            tab,
+            &format!("{{ document.open(); document.write('<body>'); document.close(); {listen} {copy}; }}"),
+        );
+        assert_eq!(p.say(tab, "saw"), if own { "1" } else { "0" }, "{tab}");
+        // The person's own Ctrl+C is no script's.
+        p.say(tab, "saw = 0");
+        let key = r#"{"type":"rawKeyDown","modifiers":2,"key":"c","code":"KeyC","windowsVirtualKeyCode":67,"commands":["copy"]}"#;
+        p.host.cdp(tab, 0, "Input.dispatchKeyEvent", key);
+        assert!(p.turn(SOON, |p| p.say(tab, "saw") == "1"), "{tab}: by hand");
+    }
+    // The window is Flare's by now, and so are the functions of the frame that was in it.
+    let own = "String(realms[3].Document.prototype.execCommand).includes('native code')";
+    assert!(p.turn(SOON, |p| p.say("a", own) == "false"));
+
+    // The denial is the browser's, for every page of it, and stays when a pop-up or another page of it closes.
+    let write = "window.said = ''; taken.writeText.call(navigator.clipboard, 'x') \
+         .then(() => { said += 'copied'; }, e => { said += e.message; }); \
+         taken.write.call(navigator.clipboard, [new ClipboardItem({ 'text/plain': new Blob(['x'], { type: 'text/plain' }) })]) \
+         .then(() => { said += 'copied'; }, e => { said += e.message; });";
+    for step in ["at once", "the pop-up closed", "the other page closed"] {
+        match step {
+            "the pop-up closed" => {
+                p.say("a", "up.close(); 1");
+                assert!(p.turn(SOON, |p| p.probe("a").popups.is_empty()));
+                p.wait();
+            }
+            "the other page closed" => {
+                p.host.close("second");
+                p.wait();
+            }
+            _ => {}
+        }
+        p.click("a", write);
+        p.turn(SOON, |p| p.say("a", "said.split('denied').length") == "3");
+        let said = p.say("a", "said");
+        assert!(
+            !said.contains("copied") && said.contains("denied"),
+            "{step}: {said}"
+        );
+    }
+    p.end();
+}
+
 /// The proxy with the way to the computer, given for the public side by mistake: there is no page at all.
 #[test]
 fn a_browser_with_the_proxy_of_the_other_side_shows_no_page() {

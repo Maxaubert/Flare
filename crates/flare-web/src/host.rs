@@ -208,7 +208,9 @@ enum Inbound {
         kind: EnvKind,
         /// The number the environment was asked for with: an answer for an attempt that was given up is let go.
         attempt: u64,
-        result: Result<ICoreWebView2Environment, String>,
+        result: Result<(ICoreWebView2Environment, Option<Keeper>), String>,
+        /// It is a browser that was kept, not a new one.
+        again: bool,
     },
     /// The mini-app's script wall was (or was not) installed in its view: only now may it navigate.
     Script {
@@ -264,6 +266,19 @@ struct Engine {
     /// A view could not be made on it (an error or no answer in time): it is never kept for reuse, so the next page
     /// gets a fresh browser, as before rule 1788.
     spoiled: bool,
+    /// A linked computer's browser: what denies its pages the clipboard for as long as the browser is used.
+    _keeper: Option<Rc<Keeper>>,
+}
+
+/// A view with no page that nobody sees. The browser forgets a denial made through the DevTools protocol for every page
+/// when the view that asked for it closes, so none of the pages' own views may be the one that asks.
+struct Keeper(ICoreWebView2Controller);
+
+impl Drop for Keeper {
+    fn drop(&mut self) {
+        // SAFETY: closing a controller we own.
+        let _ = unsafe { self.0.Close() };
+    }
 }
 
 thread_local! {
@@ -986,12 +1001,25 @@ impl WebHost {
                 if let Some((id, env)) = with_engines(|e| e.take(&dir)) {
                     log::info!("browser {id} ({}) used again", kind.word());
                     self.note(WebNote::engine("reuse", kind.word(), None));
+                    if matches!(kind, EnvKind::Remote(..)) {
+                        // Its denial of the clipboard went with the last use.
+                        let since = Instant::now();
+                        let attempt = id;
+                        self.state
+                            .envs
+                            .insert(kind, Env::Creating { since, attempt });
+                        self.wake_in(START_LIMIT);
+                        let done = self.env_answer(kind, id, true);
+                        hold_clipboard(env, self.parent(), done);
+                        return;
+                    }
                     self.state.envs.insert(
                         kind,
                         Env::Ready(Engine {
                             env,
                             id,
                             spoiled: false,
+                            _keeper: None,
                         }),
                     );
                     self.start_controller(slot);
@@ -1122,32 +1150,39 @@ impl WebHost {
                     kind,
                     attempt,
                     result,
+                    again,
                 } => {
                     let since = match self.state.envs.get(&kind) {
                         Some(Env::Creating { since, attempt: a }) if *a == attempt => *since,
                         _ => {
                             // Given up (past its time, or everyone left and came back): it is let go, and its
                             // folder waits for it like any other.
-                            if let Ok(env) = result {
+                            if let Ok((env, keeper)) = result {
                                 let engine = Engine {
                                     env,
                                     id: attempt,
                                     spoiled: false,
+                                    _keeper: keeper.map(Rc::new),
                                 };
-                                self.hear_exit(&engine);
+                                if !again {
+                                    self.hear_exit(&engine);
+                                }
                                 self.let_go(kind, engine, false);
                             }
                             continue;
                         }
                     };
                     match result {
-                        Ok(env) => {
+                        Ok((env, keeper)) => {
                             let engine = Engine {
                                 env,
                                 id: attempt,
                                 spoiled: false,
+                                _keeper: keeper.map(Rc::new),
                             };
-                            self.hear_exit(&engine);
+                            if !again {
+                                self.hear_exit(&engine);
+                            }
                             self.note(WebNote::engine(
                                 "ready",
                                 kind.word(),
@@ -1167,6 +1202,11 @@ impl WebHost {
                         }
                         Err(why) => {
                             self.state.envs.remove(&kind);
+                            if matches!(kind, EnvKind::Remote(..)) {
+                                // The browser may have started and only its wall failed: the folder waits for it.
+                                let dir = self.dir_of(kind);
+                                with_engines(|e| e.retire(attempt, &dir, None, Instant::now()));
+                            }
                             for s in self.slots_of(kind) {
                                 self.fail(&s, &why, false);
                             }
@@ -1344,20 +1384,18 @@ impl WebHost {
         if kind != EnvKind::Web {
             seal_against_overrides()?;
         }
-        let inbox = Rc::clone(&self.inbox);
-        let sink = Arc::clone(&self.sink);
+        let done = self.env_answer(kind, attempt, false);
+        let keeper_at = matches!(kind, EnvKind::Remote(..)).then(|| self.parent());
         let handler =
             CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(move |err, env| {
                 let result = match err {
                     Ok(()) => env.ok_or_else(|| "the browser gave no environment".to_string()),
                     Err(e) => Err(e.message()),
                 };
-                inbox.borrow_mut().push_back(Inbound::Env {
-                    kind,
-                    attempt,
-                    result,
-                });
-                sink(WebEvent::Pump);
+                match (result, keeper_at) {
+                    (Ok(env), Some(parent)) => hold_clipboard(env, parent, done),
+                    (result, _) => done(result.map(|env| (env, None))),
+                }
                 Ok(())
             }));
         let dir = self.dir_of(kind);
@@ -1386,6 +1424,20 @@ impl WebHost {
             )
         }
         .map_err(|e| e.message())
+    }
+
+    /// Hands the browser of `kind`, or why there is none, to the window's pump.
+    fn env_answer(&self, kind: EnvKind, attempt: u64, again: bool) -> EnvAnswer {
+        let (inbox, sink) = (Rc::clone(&self.inbox), Arc::clone(&self.sink));
+        Box::new(move |result| {
+            inbox.borrow_mut().push_back(Inbound::Env {
+                kind,
+                attempt,
+                result,
+                again,
+            });
+            sink(WebEvent::Pump);
+        })
     }
 
     /// The slots whose view runs in the browser of `kind`.
@@ -3152,6 +3204,89 @@ fn new_page(args: &ICoreWebView2NavigationStartingEventArgs) -> bool {
         && kind == COREWEBVIEW2_NAVIGATION_KIND_NEW_DOCUMENT
 }
 
+type EnvAnswer = Box<dyn FnOnce(Result<(ICoreWebView2Environment, Option<Keeper>), String>)>;
+
+/// Denies every page of a linked computer's browser the clipboard's functions, before it has a page, and hands it over:
+/// the browser itself refuses, so it does not matter which document's function a page calls. The person's own Ctrl+C asks
+/// for no permission. The two are the plain and the unchecked way to write: with the first alone, a function of a new
+/// window still copied (measured on WebView2 159). A browser that takes no such denial is not used.
+fn hold_clipboard(env: ICoreWebView2Environment, parent: HWND, done: EnvAnswer) {
+    let done = Rc::new(RefCell::new(Some(done)));
+    let held = env.clone();
+    let answer = Rc::clone(&done);
+    let handler =
+        CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |err, controller| {
+            let made = err.map_err(|e| e.message()).and_then(|()| {
+                let keeper = Keeper(controller.ok_or("the browser gave no view")?);
+                // SAFETY: a live controller.
+                let webview = unsafe {
+                    let _ = keeper.0.SetIsVisible(false);
+                    keeper.0.CoreWebView2()
+                };
+                Ok((keeper, webview.map_err(|e| e.message())?))
+            });
+            match made {
+                Ok((keeper, webview)) => deny_clipboard(&webview, held, keeper, answer),
+                Err(why) => answer_once(&answer, Err(why)),
+            }
+            Ok(())
+        }));
+    // SAFETY: `parent` is Flare's own live window on this thread; the handler is a live COM object.
+    // sync-ok: WebView2 objects are thread-affine to the UI STA; one call per linked computer's browser
+    if let Err(e) = unsafe { env.CreateCoreWebView2Controller(parent, &handler) } {
+        answer_once(&done, Err(e.message()));
+    }
+}
+
+fn answer_once(
+    done: &RefCell<Option<EnvAnswer>>,
+    result: Result<(ICoreWebView2Environment, Option<Keeper>), String>,
+) {
+    let taken = done.borrow_mut().take();
+    if let Some(done) = taken {
+        done(result.map_err(|why| format!("the clipboard's wall: {why}")));
+    }
+}
+
+/// The two calls of [`hold_clipboard`]: `env` is handed over once both are answered.
+fn deny_clipboard(
+    webview: &ICoreWebView2,
+    env: ICoreWebView2Environment,
+    keeper: Keeper,
+    done: Rc<RefCell<Option<EnvAnswer>>>,
+) {
+    let method = wide("Browser.setPermission");
+    let ready = Rc::new(RefCell::new(Some((env, Some(keeper)))));
+    let left = Rc::new(Cell::new(2));
+    for unchecked in [false, true] {
+        let (ready, left, answer) = (Rc::clone(&ready), Rc::clone(&left), Rc::clone(&done));
+        let h = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |err, _json| {
+            left.set(left.get() - 1);
+            match err {
+                Err(e) => answer_once(&answer, Err(e.message())),
+                Ok(()) if left.get() == 0 => {
+                    let ready = ready.borrow_mut().take();
+                    answer_once(&answer, ready.ok_or_else(|| "answered twice".to_string()));
+                }
+                Ok(()) => {}
+            }
+            Ok(())
+        }));
+        let ask = serde_json::json!({
+            "permission": { "name": "clipboard-write", "allowWithoutSanitization": unchecked },
+            "setting": "denied",
+        });
+        let ask = wide(&ask.to_string());
+        // SAFETY: a live view and handler; both texts are NUL-terminated and outlive the call.
+        let sent = unsafe {
+            webview.CallDevToolsProtocolMethod(PCWSTR(method.as_ptr()), PCWSTR(ask.as_ptr()), &h)
+        };
+        if let Err(e) = sent {
+            answer_once(&done, Err(e.message()));
+        }
+    }
+}
+
 /// Flare itself sends the view to `url`. In a linked computer's view that must not count as the person's click
 /// ([`crossing`]), and the browser calls every `Navigate` one; what the DevTools protocol asks for is none, and neither is
 /// where its server sends it on (measured on WebView2 159).
@@ -3615,6 +3750,12 @@ impl WebHost {
         let site = ask.site.clone();
         // Completed: the pop-up's page opens in its view.
         drop(ask);
+        if matches!(self.kind_of(&slot), EnvKind::Remote(..)) {
+            // Its opener may have put frames in it already, which the script of the view never ran in.
+            let ask = serde_json::json!({ "source": REMOTE_SCRIPT, "runImmediately": true });
+            let method = "Page.addScriptToEvaluateOnNewDocument";
+            native_ui::cdp_quiet(&webview, None, method, &ask.to_string());
+        }
         let quiet = matches!(self.kind_of(&slot), EnvKind::Remote(..));
         let live = Live::new(controller, webview, Vec::new(), quiet);
         // What showed until now (the page, or the pop-up below) waits hidden behind the new one.
