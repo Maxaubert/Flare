@@ -4560,3 +4560,12 @@ Rules 1989 to 2025. Spec: `docs/superpowers/specs`, the design round of 2026-12-
 
 - Type or paste text into a new or restored terminal tab at once: what you type before the shell is ready goes to it,
   in order. A tab that starts an agent does not keep it.
+
+## A linked computer's agent asks for a browser page: the host's half, 2026-12-29
+
+- **Off for now.** No Flare says yet that it takes such calls, so the agent of a hidden session hears what it always
+  heard.
+- **Once a viewer says it takes them,** the agent's own browser calls go to the computer where the person looks at the
+  tab, in order and each once. The answer comes back with its picture (rules 2086 to 2091).
+- **A viewer that is silent or gone holds nobody.** The agent hears whether nothing was done or whether it may have
+  happened. The protocol is in `docs/surfaces/protocol.md`.

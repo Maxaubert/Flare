@@ -12361,3 +12361,39 @@ behind the person's words. Held by `the_first_prompt_after_early_typing_is_not_a
 remote tab that resumes on its host or is brought back drop what is typed before their session exists: the agent can
 open with a question, and a key from before it was on the screen must not answer it. Held by
 `typing_never_waits_for_a_tab_that_starts_an_agent`.
+2086. **A hidden session's browser calls go to the viewer that says it takes them, and only the agent's own.**
+`AppDispatcher::forward_web` hands over a call only with the agent grant and the hidden tab's own token: the
+`browser.*` calls of the agent, `panel.close`, and `panel.state` with `tool: true`. A plugin that names the tab,
+`panel.open`, `view.*` and the hooks' own `panel.state` go on as before, and so does every call while no viewer said
+`remote.web.ready`. Only the method's own fields leave the host. Native: `crates/flare/src/ctl_remote_web.rs`. Held by
+`with_no_ready_viewer_a_hidden_tabs_agent_hears_what_it_always_heard`,
+`only_the_agents_own_browser_calls_go_to_the_viewer` and
+`a_ready_viewer_gets_the_agents_browser_calls_and_its_answer_is_the_agents`.
+2087. **A tab's browser calls belong to the connection that follows it and said ready, and go with it.**
+`RemoteHost::web_ready` asks and binds under the follows' lock. A detach, a lost connection or a closed tab ends the
+calls, also while another viewer still follows the tab. The last viewer to say ready has the tab; the other hears
+`busy` and stops asking, while a lost hold is `no_tab`. All three `remote.web.*` methods ride the bridge's anchor
+connection. Held by `a_tabs_browser_calls_go_with_the_connection_that_takes_them`,
+`the_last_viewer_to_say_ready_has_the_calls` and `a_broken_pipe_is_opened_again_for_a_call_that_changes_nothing`.
+2088. **A browser call is handed to a viewer once, and the agent hears the truth about it.** `remote.web.take` is
+never sent again, so a click never runs twice. "Nothing was done" is said only for a call nobody took; a taken one
+that is lost "may have happened, look again". A call waits 8 s to be taken and ends 5 s before its method's time on
+the channel. The agent's own worker looks at the time, so a viewer that went silent holds nobody. Held by
+`calls_are_handed_out_in_order_and_each_once`, `a_call_ends_at_its_pick_up_time_or_at_its_methods_time`,
+`a_call_whose_time_is_up_is_over_for_every_method` and `a_browser_call_ends_by_itself_when_the_viewer_is_silent`.
+2089. **A cancelled browser call is said at every poll until the viewer answers it or its time is over.**
+`remote.output` goes over pooled connections and two viewers may poll, so an id said once could be lost. The `web`
+field is there only while there is something to say. Held by
+`a_cancelled_call_is_said_until_the_viewer_answers_it_or_its_time_is_over` and
+`remote_output_says_what_the_viewers_browser_is_asked_for`.
+2090. **An answer that does not fit costs its call, never the link.** A wrong part, size or id is answered `wanted:
+false`, and a call it belongs to ends at once. No `remote.web.*` method answers with a code that closes a connection,
+since that would end the follow and the typing. The first part's limit also counts the text as the host writes it out
+again (`9e15` gets longer), so the largest answer still fits the agent's 16 MB line. A missing picture leaves the
+list: `image` goes and `image_error` says why. Held by `an_answer_with_a_wrong_part_or_size_is_dropped`,
+`the_largest_answer_fits_the_agents_line`, `a_late_picture_leaves_the_rest_of_the_answer`,
+`the_viewers_error_reaches_the_agent_and_never_closes_it` and
+`an_agents_browser_call_crosses_the_bridge_and_its_picture_comes_back_in_parts`.
+2091. **No big part is read or joined under the lock of the browser calls.** The window's thread takes that lock when
+a tab closes. `Body::read` parses and checks a part before the lock, and a whole picture is joined after it is free.
+Native: `crates/flare/src/remote_web.rs` (`WebCalls::answer`). Held by reading, no test.
