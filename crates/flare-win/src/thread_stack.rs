@@ -12,14 +12,14 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HMODULE};
+use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HMODULE};
 use windows_sys::Win32::System::LibraryLoader::{
     GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
     GetModuleFileNameW, GetModuleHandleExW,
 };
 use windows_sys::Win32::System::Threading::{
-    GetCurrentThreadId, OpenThread, ResumeThread, SuspendThread, THREAD_GET_CONTEXT,
-    THREAD_QUERY_INFORMATION, THREAD_SUSPEND_RESUME,
+    GetCurrentThreadId, GetThreadTimes, OpenThread, ResumeThread, SuspendThread,
+    THREAD_GET_CONTEXT, THREAD_QUERY_INFORMATION, THREAD_SUSPEND_RESUME,
 };
 
 /// `CONTEXT_FULL` for x86-64 (`CONTEXT_AMD64 | CONTROL | INTEGER | FLOATING_POINT`).
@@ -142,6 +142,19 @@ impl ThreadSampler {
             h: Arc::new(Handle(handle)),
             broken: AtomicBool::new(false),
         }
+    }
+
+    /// The processor time the thread has used so far, its own and Windows' for it, in milliseconds.
+    pub fn cpu_ms(&self) -> Option<u64> {
+        let zero = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        let (mut made, mut ended, mut kernel, mut user) = (zero, zero, zero, zero);
+        // SAFETY: the handle is open with the right to ask, and the four times are valid for the call.
+        let ok = unsafe { GetThreadTimes(self.h.0, &mut made, &mut ended, &mut kernel, &mut user) };
+        let ticks = |t: FILETIME| u64::from(t.dwHighDateTime) << 32 | u64::from(t.dwLowDateTime);
+        (ok != 0).then(|| (ticks(kernel) + ticks(user)) / 10_000)
     }
 
     /// The instruction addresses of the thread's stack, innermost first, or `None` when it
@@ -490,6 +503,22 @@ mod tests {
         assert!(!h.is_null());
         let sampler = ThreadSampler::from_raw_handle(h);
         assert!(sampler.raw_frames().is_none());
+    }
+
+    #[test]
+    fn the_processor_time_grows_with_work_and_a_dead_handle_has_none() {
+        let s = ThreadSampler::for_current_thread().unwrap();
+        let from = s.cpu_ms().unwrap();
+        let t = Instant::now();
+        while s.cpu_ms().unwrap() < from + 30 {
+            assert!(t.elapsed() < Duration::from_secs(20), "no time was counted");
+            std::hint::black_box(t.elapsed());
+        }
+        assert!(
+            ThreadSampler::from_raw_handle(null_mut())
+                .cpu_ms()
+                .is_none()
+        );
     }
 
     #[test]

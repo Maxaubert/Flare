@@ -50,6 +50,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::appctl::{AppCtl, Backends, CloseDecision, Deps, KeyOutcome, Post, TermPorts, UiMsg};
 use crate::backend::BackendOutcome;
+use crate::click_watch::{Areas, ClickWatch, Dead, Ran};
 use crate::config::{Args, RendererChoice};
 use crate::drawer_paint::DrawerPaint;
 use crate::e2e;
@@ -3423,6 +3424,7 @@ fn install_window_filter(app: &AppWindow, st: FilterState) -> Rc<KeyPath> {
             }
         })
     };
+    let clicks = Rc::new(RefCell::new(ClickWatch::default()));
     // untimed: winit events arrive per pixel, so the handler keeps its own cheap path
     app.window().on_winit_window_event(move |window, event| {
         // The GPU device is gone (rule 1824): no frame before there is a new one.
@@ -3523,8 +3525,21 @@ fn install_window_filter(app: &AppWindow, st: FilterState) -> Rc<KeyPath> {
             }
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
+                button,
                 ..
             } => {
+                if matches!(button, MouseButton::Left)
+                    && let Some(a) = weak.upgrade()
+                {
+                    let (x, y) = (
+                        (cursor.get().0 / scale) as f32,
+                        (cursor.get().1 / scale) as f32,
+                    );
+                    let area = click_areas(&a).at(x, y);
+                    clicks
+                        .borrow_mut()
+                        .press(x, y, area, ran_so_far(), Instant::now());
+                }
                 reapply.borrow_mut().user_acted();
                 with_ctl(&mut |c| c.on_pointer_down());
                 EventResult::Propagate
@@ -3534,6 +3549,20 @@ fn install_window_filter(app: &AppWindow, st: FilterState) -> Rc<KeyPath> {
                 button: MouseButton::Left,
                 ..
             } => {
+                let (x, y) = (
+                    (cursor.get().0 / scale) as f32,
+                    (cursor.get().1 / scale) as f32,
+                );
+                let click = clicks.borrow_mut().release(x, y, Instant::now());
+                if let Some(c) = click {
+                    let clicks = clicks.clone();
+                    slint::Timer::single_shot(crate::click_watch::SETTLE, move || {
+                        let dead = clicks.borrow_mut().judge(c, ran_so_far(), Instant::now());
+                        if let Some(d) = dead {
+                            dead_click_crumb(&d);
+                        }
+                    });
+                }
                 // The left button up ends a splitter drag wherever the pointer is, before Slint sees it:
                 // Slint drops its grab on any button's release, so this is the drag's one sure end.
                 if let Some(a) = weak.upgrade() {
@@ -3716,6 +3745,42 @@ fn phase_from_winit(mac: bool, delta: WheelDelta, winit_phase: TouchPhase) -> Sc
         TouchPhase::Moved => ScrollPhase::Changed,
         TouchPhase::Ended | TouchPhase::Cancelled => ScrollPhase::Ended,
     }
+}
+
+/// The window's areas now, for the word a dead click carries.
+fn click_areas(a: &AppWindow) -> Areas {
+    Areas {
+        overlay: a.get_overlay_open(),
+        settings: a.get_front_kind() == 1,
+        sidebar_w: a.get_sidebar_slot_visual(),
+        panel: a.get_panel_shown(),
+        drawer: a.get_drawer_shown(),
+        drawer_top: a.get_drawer_top(),
+        grid: (a.get_grid_left(), a.get_grid_top()),
+        grid_right: a.get_grid_right(),
+    }
+}
+
+fn ran_so_far() -> Ran {
+    Ran {
+        acts: crate::diag_ctl::acts(),
+        losses: crate::diag_ctl::losses().0,
+    }
+}
+
+/// The `click-dead` crumb (rule 2046): fixed words and numbers only.
+fn dead_click_crumb(d: &Dead) {
+    use crate::diag_ctl::txt;
+    let mut f = vec![
+        ("area", txt(d.click.area)),
+        ("x", (d.click.x.round() as i64).into()),
+        ("y", (d.click.y.round() as i64).into()),
+        ("n", d.n.into()),
+    ];
+    if d.busy {
+        f.push(("lost", txt(crate::diag_ctl::losses().1)));
+    }
+    crate::diag_ctl::crumb("click-dead", &f);
 }
 
 #[cfg(test)]

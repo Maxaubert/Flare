@@ -27,6 +27,7 @@ mod cli_claude;
 mod cli_install;
 mod cli_open;
 mod cli_sessions;
+mod click_watch;
 mod clip_flow;
 mod code_rows;
 mod codex_usage;

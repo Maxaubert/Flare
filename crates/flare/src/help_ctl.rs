@@ -300,6 +300,8 @@ impl HelpCtl {
                         crate::diag_ctl::timed(stringify!($reg), || {
                             $body;
                         });
+                    } else {
+                        crate::diag_ctl::lost(stringify!($reg));
                     }
                 });
             }};
