@@ -229,6 +229,29 @@ pub(super) struct Room {
     lists: Arc<AtomicUsize>,
 }
 
+/// As Flare's own end: a test that is over while an agent starts would leave that one behind, suspended for ever, and no
+/// build could write this program again.
+impl Drop for Room {
+    fn drop(&mut self) {
+        let desk = self.w.f.ctl.try_borrow().ok();
+        let desk = desk.and_then(|c| c.chats.as_ref().map(|c| c.desk()));
+        if let Some(runs) = desk.and_then(|d| d.try_borrow().ok().map(|d| d.runs())) {
+            runs.close();
+            runs.wait(LONG); // sync-ok: test code
+        }
+    }
+}
+
+#[test]
+fn a_test_that_ends_leaves_no_agent_behind() {
+    let r = room();
+    r.say(&r.id, "hello");
+    r.until("the start", |r| r.running() == 1);
+    let runs = r.desk().borrow().runs();
+    drop(r);
+    assert_eq!(runs.count(), 0);
+}
+
 pub(super) fn window_with_chats() -> Room {
     #[cfg(target_os = "macos")]
     flare_proc::guard::use_test_entry("appctl::tests::mods_tests::plugin_install::guard_entry")

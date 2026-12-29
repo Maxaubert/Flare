@@ -27,8 +27,11 @@ pub fn start_folder(folder: &Path) -> Result<PathBuf, Bad> {
     }
     // Without that prefix Windows drops a dot or a space at a name's end: that is another folder, and nobody said yes to it.
     #[cfg(windows)]
-    if plain != folder && std::fs::canonicalize(&plain).ok() != std::fs::canonicalize(folder).ok() {
-        return Err(Bad::Missing);
+    {
+        let real = |p: &Path| std::fs::canonicalize(p).ok(); // sync-ok: a chat's own worker
+        if plain != folder && real(&plain) != real(folder) {
+            return Err(Bad::Missing);
+        }
     }
     #[cfg(windows)]
     if std::os::windows::ffi::OsStrExt::encode_wide(plain.as_os_str()).count() > LONGEST {
