@@ -1919,6 +1919,8 @@ struct FarForm {
     /// The keys the link was given, as their bytes, and whether the host refuses them.
     sent: std::cell::RefCell<Vec<u8>>,
     refuses: std::cell::Cell<bool>,
+    /// Each page after a key arrives in two pieces, the rest 200 ms later.
+    pieces: std::cell::Cell<bool>,
 }
 
 impl FarForm {
@@ -1959,6 +1961,7 @@ impl FarForm {
             n: std::cell::Cell::new(1000),
             sent: std::cell::RefCell::default(),
             refuses: std::cell::Cell::new(false),
+            pieces: std::cell::Cell::new(false),
         };
         far.show(&far.sim.borrow().rows());
         far
@@ -2028,13 +2031,23 @@ impl FarForm {
             &json!({"t": "call", "id": n, "method": "tabs.answer", "params": p}).to_string(),
         );
         let mut got = None;
+        let mut rest = None;
         self.f.pump_until("the answer's reply", |_| {
             self.host_types(q);
             let all = self.keys();
             if self.sim.borrow_mut().take(&all) {
                 let rows = self.sim.borrow().rows();
-                self.show(&rows);
+                if self.pieces.get() {
+                    self.show(&rows[..rows.len() / 2]);
+                    rest = Some(std::time::Instant::now() + Duration::from_millis(200));
+                } else {
+                    self.show(&rows);
+                }
                 each(self);
+            }
+            if rest.is_some_and(|at| std::time::Instant::now() >= at) {
+                rest = None;
+                self.show(&self.sim.borrow().rows());
             }
             got = bg_posts(&self.slot, "bridge")
                 .into_iter()
@@ -2109,6 +2122,8 @@ fn a_form_on_a_linked_machine_is_answered_page_by_page() {
     assert_eq!(code_of_reply(&v), "not_found", "{v}");
     assert_eq!(far.keys(), all);
 
+    // A page that comes over the link in pieces is not a page the form left.
+    far.pieces.set(true);
     far.host_asks(2, Screen::Choice(Q_FEATURES));
     let q = far.listed();
     let v = far.answer(

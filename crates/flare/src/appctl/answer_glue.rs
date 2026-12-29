@@ -234,6 +234,7 @@ impl AppCtl {
             id: q["id"].as_str()?.to_string(),
             kind: q["kind"].as_str()?.to_string(),
             fate: KeyFate::default(),
+            wrong: 0,
             digit,
         })
     }
@@ -485,7 +486,19 @@ impl AppCtl {
         // The form is over only on a positive reading (rule 1510): Claude's prompt box is up under the transcript. Not
         // `prompt_text` (any two rules: a question page has them too), nor the indicator (another hook can move it).
         let gone = now.is_none() && flare_agent::question::prompt_box_up(&rows);
-        match check_step(&r.plan, r.next, now.as_ref(), gone) {
+        let mut check = check_step(&r.plan, r.next, now.as_ref(), gone);
+        if let Some(far) = r.far.as_mut() {
+            // One look can find a page half drawn: only a page that stays wrong stops the answer.
+            if matches!(check, StepCheck::Wrong(_)) {
+                far.wrong += 1;
+                if far.wrong < plugin_answer::REMOTE_WRONG_LOOKS {
+                    check = StepCheck::Wait;
+                }
+            } else {
+                far.wrong = 0;
+            }
+        }
+        match check {
             StepCheck::Wait => {
                 r.waits += 1;
                 let most = if self.hub.is_remote(&tab) {

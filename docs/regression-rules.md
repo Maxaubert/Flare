@@ -12556,7 +12556,8 @@ each hidden session to `remote.status` as `asks`, what its own `tabs.list` gives
 the hooks run there. The viewer reads it again from known fields only, cleaned and capped, its options whole or not at all
 (`pending_question::from_host`). The digest, the plan and every key's result are read off this window's own copy of the
 screen, so a host's word that is a poll behind gives no digest and nothing is pressed. Every check of a local answer stays,
-with a trip's time added: 2 s quiet, about 3.6 s for a key's result, 17 s in all (under the bridge's 20 s a call). The link
+with a trip's time added: 2 s quiet, about 3.6 s for a key's result, 17 s in all (under the bridge's 20 s a call). A page
+comes over the link in pieces, so only one that reads wrong on 4 looks in a row (about 0.5 s) stops an answer. The link
 must be live and not silent before each key, and a key never waits for a link that comes back: it goes as
 `Errand::Answer`, one `remote.input` with the question's id and kind, dropped after 2 s. The host types it only while its
 own pending question and its screen still show that question (the "Submit answers" page counts, though it has no hint of

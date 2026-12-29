@@ -1146,6 +1146,7 @@ Hook 'question'
 Paint
 while ($page -lt 4) {
   $k = [Console]::ReadKey($true); $c = $k.KeyChar
+  [IO.File]::AppendAllText($PSCommandPath + '.keys', "$($k.Key)=$([int]$c) ")
   $text = $page -eq 2 -and $cur -eq 3
   if ($k.Key -eq 'DownArrow') { $cur = [Math]::Min($cur + 1, $(if ($page -eq 1) { 5 } elseif ($page -eq 3) { 2 } else { 3 })) }
   elseif ($k.Key -eq 'UpArrow') { $cur = [Math]::Max($cur - 1, 1) }
@@ -1289,8 +1290,12 @@ fn answer_on(ctx: &mut Ctx, host: &mut App, alpha: &Path) -> Result<(), String> 
         let got = front_rows_within(ctx, &mut a, "the whole form answered", 90_000, |t| {
             t.contains("GOT color=")
         });
-        for l in log() {
-            println!("    the plugin: {l}");
+        if got.is_err() {
+            for l in log().iter().take(12) {
+                println!("    the plugin: {l}");
+            }
+            let keys = std::fs::read_to_string(host.profile.join("answer-form.ps1.keys"));
+            println!("    the keys that reached the form: {keys:?}");
         }
         ctx.ok(
             got?.contains("GOT color=Blue ticks=True/False/True name=Over the link last=1"),

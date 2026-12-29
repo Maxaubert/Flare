@@ -46,6 +46,9 @@ pub const FORM_RUN_MS: u64 = 12_000;
 pub const REMOTE_QUIET_MS: u64 = 2000;
 pub const REMOTE_FORM_WAITS: u32 = 30;
 pub const REMOTE_FORM_RUN_MS: u64 = 17_000;
+/// How many looks in a row must show a wrong page before the answer stops there (about half a second): the screen of a
+/// linked machine comes in pieces, so one look can find a page half drawn. No key is pressed meanwhile.
+pub const REMOTE_WRONG_LOOKS: u32 = 4;
 /// How long a key may wait for its link before it is dropped.
 pub const REMOTE_KEY_MS: u64 = 2000;
 
@@ -81,6 +84,8 @@ pub struct FarKeys {
     pub id: String,
     pub kind: String,
     pub fate: KeyFate,
+    /// Looks in a row that showed a wrong page ([`REMOTE_WRONG_LOOKS`]).
+    pub wrong: u32,
     /// An answer of one digit: the reply once the host typed it. Its plan has no steps.
     pub digit: Option<serde_json::Value>,
 }
