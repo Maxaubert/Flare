@@ -829,8 +829,13 @@ pub struct AppCtl {
     account_moves: crate::account_moves::Moves,
     /// The account the account toast's Undo goes back to (rule 1667).
     account_undo: Option<String>,
-    /// The Claude tabs whose turn last stopped at the rate limit (rule 1733): a tab new here is a limit seen.
-    limit_tabs: std::collections::HashSet<String>,
+    /// The Claude tabs, a session another computer opened here too, whose turn last stopped at the rate limit (rule
+    /// 1733), each with its count of prompts: one new here is a limit seen, also when it stopped again in one batch.
+    limit_tabs: std::collections::HashSet<accounts_glue::Turn>,
+    /// Those of them that were taken for the limit of the account in use.
+    limit_refused: std::collections::HashSet<accounts_glue::Turn>,
+    /// Every tab's count of prompts when the live login last changed: a turn no newer may have run on the old one.
+    limit_turns: std::collections::HashSet<accounts_glue::Turn>,
     /// The usage call runs for switching by itself while the quick view does not show Claude (rule 1733).
     auto_poll: bool,
     /// The messages Flare types by itself into an idle Claude: the waits, their cap and their timer.
@@ -1499,6 +1504,8 @@ impl AppCtl {
             account_moves: crate::account_moves::Moves::default(),
             account_undo: None,
             limit_tabs: std::collections::HashSet::new(),
+            limit_refused: std::collections::HashSet::new(),
+            limit_turns: std::collections::HashSet::new(),
             auto_poll: false,
             auto_msg,
             leaving: accounts_glue::Leaving::default(),

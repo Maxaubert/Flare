@@ -15,7 +15,7 @@ use crate::accounts::{
     AccountRead, Accounts, AccountsIo, DEFAULT_ID, Email, Io, Login, Status, initial, multi,
 };
 use crate::appctl::{Post, UiMsg};
-use crate::auto_switch::{Decision, Facts, Reading};
+use crate::auto_switch::{Decision, Facts, LIMIT_PCT, REFUSED_S, Reading, Refusal, Wait};
 use crate::live_switch::{Done, Fail, Watch, Watched};
 use crate::usage_api::{EVERY_S, FRESH_S, Failure, Held, Pacer};
 use crate::usage_feed::{AgentKind, AiUsage};
@@ -259,7 +259,10 @@ struct AutoState {
     /// The account in use's last reading, and a call seen refused for the limit since the last switch (a tab's
     /// `rate_limit` stop, or the relay's 429 when it runs).
     live_reading: Option<Reading>,
-    rejected: bool,
+    refused: Option<Refusal>,
+    /// The accounts left on a refused call, when, and whether only their Fable limit was meant: they count as spent
+    /// until a reading shows room again, so no two accounts are switched back and forth.
+    left: HashMap<String, (i64, bool)>,
     /// The other accounts' readings, when they were last asked for, and whether a read runs.
     readings: HashMap<String, Reading>,
     read_at: Option<i64>,
@@ -267,6 +270,18 @@ struct AutoState {
     /// When the live login last changed: calls still under way then run on the old login, so for
     /// [`READINGS_WAIT_S`] what they say of the use is not the account in use's.
     moved_at: Option<i64>,
+    /// For the log: why it switches, or why not (fixed words), each once per change. `said` is the last one.
+    notes: Vec<&'static str>,
+    said: Option<&'static str>,
+}
+
+impl AutoState {
+    fn note(&mut self, why: &'static str) {
+        if self.said != Some(why) {
+            self.said = Some(why);
+            self.notes.push(why);
+        }
+    }
 }
 
 /// An account's last good reading, kept while Flare runs.
@@ -327,6 +342,9 @@ fn steady_clock() -> Arc<dyn Fn() -> i64 + Send + Sync> {
 /// and 1733): calls under way when the login changed end on the old one (a stream can run for a while), and with the
 /// relay on its settle time is 35 s of that.
 pub const READINGS_WAIT_S: i64 = 45;
+
+/// The automatic switch looks at least this often while the account in use is at a limit.
+const AUTO_LOOK_S: i64 = 60;
 
 /// A live switch waiting for the one under way (rule 1660).
 #[derive(Debug)]
@@ -587,7 +605,7 @@ impl AccountsHub {
     /// A call refused for the limit was seen since the last switch (rule 1733).
     #[cfg(test)]
     pub fn limit_rejected(&self) -> bool {
-        self.auto.rejected
+        self.auto.refused.is_some()
     }
 
     /// A person's pick or Undo (rule 1667): it runs now, or right after the switch under way (never dropped).
@@ -688,8 +706,10 @@ impl AccountsHub {
         self.watched_at = i64::MIN / 2;
     }
 
-    /// The account in use's use, from the quick view's usage call (rule 1666).
-    pub fn usage_seen(&mut self, r: Reading) {
+    /// The account in use's use, from the quick view's usage call (rule 1666). `room`: the answer proves room in the
+    /// 5-hour and the weekly limit ([`crate::usage_api::shows_room`]). It judges a refused call seen before it: with
+    /// room that was a short limit of the server, and nothing is switched for it.
+    pub fn usage_seen(&mut self, r: Reading, room: bool) {
         if self.readings_stale() {
             return;
         }
@@ -697,19 +717,87 @@ impl AccountsHub {
         if !r.spent() {
             self.auto.said_full = false;
         }
+        if let Some(x) = &mut self.auto.refused {
+            if room && !r.spent_for(x.fable) {
+                self.auto.refused = None;
+                self.auto.note("short-limit");
+            } else {
+                x.judged = true;
+            }
+        }
+    }
+
+    /// The usage call of the account in use gave no reading: a refused call counts as the limit without one.
+    pub fn usage_failed(&mut self) {
+        if let Some(x) = &mut self.auto.refused {
+            x.judged = true;
+        }
     }
 
     /// A call of the account in use was refused for its limit (rules 1666 and 1733: a tab's `rate_limit` stop, or the
-    /// relay's 429): the other accounts are read again now.
-    pub fn limit_seen(&mut self) {
-        if self.readings_stale() {
-            return;
+    /// relay's 429): the other accounts are read again now. `fable`: the tab is on Fable. `ours`: its turn began after
+    /// the last switch, so it is no call that ended on the old login. `ask`: a usage reading may come soon enough to
+    /// judge it. False when it is not taken for the account in use's.
+    pub fn limit_seen(&mut self, fable: bool, ours: bool, ask: bool) -> bool {
+        if !ours && self.readings_stale() {
+            return false;
         }
+        let at = (self.clock)();
         // The other accounts are read again once per stretch at the limit, not at every refused call.
-        if !self.auto.rejected {
+        let x = self.auto.refused.get_or_insert_with(|| {
             self.auto.read_at = None;
+            Refusal {
+                at,
+                fable: false,
+                other: false,
+                judged: false,
+            }
+        });
+        x.fable |= fable;
+        x.other |= !fable;
+        x.judged |= !ask;
+        true
+    }
+
+    /// No tab is stopped on the refused calls any more (used again, or closed): they switch nothing.
+    pub fn limit_gone(&mut self) {
+        self.auto.refused = None;
+    }
+
+    /// Account `id` has room for a tab on Fable, as far as is known.
+    pub fn fable_room(&self, id: &str) -> bool {
+        !(self.auto.readings.get(id)).is_some_and(Reading::fable_spent)
+    }
+
+    /// Why the automatic switch did or did nothing since the last take, for the log.
+    pub fn take_auto_notes(&mut self) -> Vec<&'static str> {
+        std::mem::take(&mut self.auto.notes)
+    }
+
+    /// In how many seconds the automatic switch looks again by itself, while the account in use is at a limit: nothing
+    /// else wakes a window whose tabs have all stopped. None: it waits for nothing, or an answer on its way wakes it.
+    pub fn auto_wake_in(&self) -> Option<i64> {
+        let spent = self.auto.live_reading.is_some_and(|r| r.spent());
+        if !(spent || self.auto.refused.is_some()) || self.switch_pending() {
+            return None;
         }
-        self.auto.rejected = true;
+        let now = (self.clock)();
+        let judged = self.auto.refused.filter(|r| !r.judged);
+        [
+            judged.map(|r| r.at + crate::auto_switch::JUDGE_S),
+            (self.auto.last_switch).map(|t| t + crate::auto_switch::COOL_DOWN_S),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|t| t - now)
+        .filter(|s| *s > 0)
+        .chain([AUTO_LOOK_S])
+        .min()
+    }
+
+    /// "Switch account at the limit" can do something here: the live switch is on, with two or more Claude accounts.
+    pub fn can_auto_switch(&self) -> bool {
+        self.loaded && self.live_mode() && self.store.claude.several()
     }
 
     /// A live switch runs or waits, or the readings that decide about one are under way: the automatic messages wait.
@@ -719,7 +807,7 @@ impl AccountsHub {
 
     /// A reading after the reset showed room again: the refused call of before the reset switches nothing any more.
     pub fn limit_over(&mut self) {
-        self.auto.rejected = false;
+        self.auto.refused = None;
         self.auto.live_reading = self.auto.live_reading.filter(|r| !r.spent());
     }
 
@@ -920,7 +1008,12 @@ impl AccountsHub {
 
     fn limits_keep(&mut self, key: Key, used: AccountUse, at: i64, email: Option<Email>) {
         if key.0 == CLAUDE {
-            self.auto.readings.insert(key.1.clone(), used.reading());
+            let r = used.reading();
+            let left = self.auto.left.get(&key.1);
+            if left.is_some_and(|(_, fable)| !r.empty() && !r.spent_for(*fable)) {
+                self.auto.left.remove(&key.1);
+            }
+            self.auto.readings.insert(key.1.clone(), r);
         }
         self.limits.failed.remove(&key);
         self.limits.kept.insert(key, Kept { used, at, email });
@@ -1017,7 +1110,8 @@ impl AccountsHub {
     /// left out and keeps its last reading.
     pub fn auto_step(&mut self, on: bool) -> Effect {
         if !on || !self.live_mode() || !self.loaded {
-            self.auto.rejected = false;
+            self.auto.refused = None;
+            self.auto.said = None;
             return Effect::Nothing;
         }
         let now = (self.clock)();
@@ -1029,6 +1123,13 @@ impl AccountsHub {
         ] {
             *at = at.map(|t| t.min(now));
         }
+        if let Some(x) = &mut self.auto.refused {
+            x.at = x.at.min(now);
+        }
+        self.auto.left.retain(|_, (at, _)| {
+            *at = (*at).min(now);
+            now - *at < REFUSED_S
+        });
         let live = self.store.active_id(CLAUDE).to_string();
         let order: Vec<String> = self
             .store
@@ -1065,28 +1166,53 @@ impl AccountsHub {
         if self.live_busy || self.auto.reading || asking {
             return Effect::Nothing;
         }
+        let mut readings = self.auto.readings.clone();
+        for (id, (_, fable)) in &self.auto.left {
+            let r = readings.entry(id.clone()).or_default();
+            if *fable {
+                r.fable = Some(LIMIT_PCT);
+            } else {
+                r.five_hour = Some(LIMIT_PCT);
+            }
+        }
         let d = crate::auto_switch::decide(&Facts {
             on,
             live: &live,
             live_reading: self.auto.live_reading.as_ref(),
-            rejected: self.auto.rejected,
+            refused: self.auto.refused,
             order: &order,
-            readings: &self.auto.readings,
+            readings: &readings,
             now,
             last_switch: self.auto.last_switch,
         });
         match d {
-            Decision::Hold => Effect::Nothing,
+            Decision::Hold(why) => {
+                match why {
+                    Wait::Nothing => self.auto.said = None,
+                    Wait::Usage => self.auto.note("asks-usage"),
+                    Wait::CoolDown => self.auto.note("cool-down"),
+                }
+                Effect::Nothing
+            }
             Decision::Switch(to) => {
+                self.auto.note("switches");
                 self.auto.last_switch = Some(now);
                 self.live_switch(&to, true);
                 Effect::Nothing
             }
-            Decision::NowhereToGo if !self.auto.said_full => {
-                self.auto.said_full = true;
-                Effect::AllAtLimit
+            // The account still works for every other model: the tab's own words say what is spent.
+            Decision::NowhereToGo { fable: true } => {
+                self.auto.note("no-room-fable");
+                Effect::Nothing
             }
-            Decision::NowhereToGo => Effect::Nothing,
+            Decision::NowhereToGo { fable: false } => {
+                self.auto.note("no-room");
+                if std::mem::replace(&mut self.auto.said_full, true) {
+                    Effect::Nothing
+                } else {
+                    Effect::AllAtLimit
+                }
+            }
         }
     }
 
@@ -2070,7 +2196,13 @@ impl AccountsHub {
                         }
                         if moved {
                             self.auto.live_reading = None;
-                            self.auto.rejected = false;
+                            if let Some(x) = self.auto.refused.take()
+                                && auto
+                            {
+                                let left = ((self.clock)(), x.only_fable());
+                                self.auto.left.insert(from.clone(), left);
+                            }
+                            self.auto.said = None;
                             self.auto.moved_at = Some((self.clock)());
                             self.watch_after_switch();
                         }
@@ -2093,6 +2225,9 @@ impl AccountsHub {
                         );
                         self.live_lost = true;
                         self.auto.live_reading = None;
+                        if auto {
+                            self.auto.note("no-live-login");
+                        }
                         if !auto && self.store.active_id(CLAUDE) != to {
                             self.switch(CLAUDE, &to)
                         } else {
@@ -2102,6 +2237,9 @@ impl AccountsHub {
                     }
                     Err(f) => {
                         log::warn!("accounts: a live switch did not happen: {f:?}");
+                        if auto {
+                            self.auto.note("failed");
+                        }
                         if quiet {
                             Effect::Redraw
                         } else {
@@ -3507,13 +3645,18 @@ mod tests {
             Reading {
                 five_hour: Some(10),
                 weekly: Some(20),
+                ..Reading::default()
             },
         ));
         // What `quick_api` hands in from the OAuth usage call.
-        h.usage_seen(Reading {
-            five_hour: Some(40),
-            weekly: Some(100),
-        });
+        h.usage_seen(
+            Reading {
+                five_hour: Some(40),
+                weekly: Some(100),
+                ..Reading::default()
+            },
+            false,
+        );
         h.auto_step(true);
         settle(&mut h, &seen);
         h.auto_step(true);
@@ -3615,12 +3758,17 @@ mod tests {
             Reading {
                 five_hour: Some(10),
                 weekly: Some(20),
+                ..Reading::default()
             },
         ));
-        h.usage_seen(Reading {
-            five_hour: Some(100),
-            weekly: Some(40),
-        });
+        h.usage_seen(
+            Reading {
+                five_hour: Some(100),
+                weekly: Some(40),
+                ..Reading::default()
+            },
+            false,
+        );
         assert_eq!(h.auto_step(false), Effect::Nothing);
         assert!(
             io.calls().iter().all(|c| !c.starts_with("usage")),
@@ -3653,15 +3801,105 @@ mod tests {
                 Reading {
                     five_hour: Some(100),
                     weekly: Some(0),
+                    ..Reading::default()
                 },
             ));
         }
-        h.limit_seen();
+        h.limit_seen(false, false, false);
         h.auto_step(true);
         settle(&mut h, &seen);
         assert_eq!(h.auto_step(true), Effect::AllAtLimit);
         assert_eq!(h.auto_step(true), Effect::Nothing, "said once");
         assert_eq!(h.store().active_id("claude"), DEFAULT_ID);
+    }
+
+    fn steps(h: &mut AccountsHub, seen: &Seen) {
+        for _ in 0..3 {
+            h.auto_step(true);
+            settle(h, seen);
+        }
+    }
+
+    /// Rule 1733: the reading after a refused call decides. Room: no switch; none to be had: a switch at once.
+    #[test]
+    fn a_refused_call_is_judged_by_the_reading_after_it() {
+        let half = Reading {
+            five_hour: Some(50),
+            weekly: Some(50),
+            ..Reading::default()
+        };
+        let (mut h, _io, seen, now) = timed_hub(true);
+        assert!(h.limit_seen(false, true, true));
+        steps(&mut h, &seen);
+        assert_eq!(h.store().active_id(CLAUDE), DEFAULT_ID, "it waits");
+        assert!(h.auto_wake_in().is_some_and(|s| s > 0 && s <= 60));
+        h.usage_seen(half, true);
+        assert!(!h.limit_rejected());
+        assert_eq!(h.auto_wake_in(), None);
+        now.fetch_add(crate::auto_switch::JUDGE_S, Ordering::SeqCst);
+        steps(&mut h, &seen);
+        assert_eq!(h.store().active_id(CLAUDE), DEFAULT_ID);
+        assert_eq!(h.take_auto_notes(), ["asks-usage", "short-limit"]);
+        // The next one, and the usage call gives nothing.
+        assert!(h.limit_seen(false, true, true));
+        h.usage_failed();
+        steps(&mut h, &seen);
+        assert_eq!(h.store().active_id(CLAUDE), WORK);
+        assert_eq!(h.take_auto_notes(), ["switches"]);
+        crate::accounts::set_active_dir(CLAUDE, None);
+    }
+
+    /// The account left on a refused call, with old numbers that still show room, is not the way back.
+    #[test]
+    fn two_refused_accounts_are_not_switched_back_and_forth() {
+        let (mut h, io, seen, now) = timed_hub(true);
+        set_use(&io, SIDE, 100);
+        set_use(&io, DEFAULT_ID, 100);
+        h.auto.readings.insert(
+            DEFAULT_ID.into(),
+            Reading {
+                five_hour: Some(80),
+                ..Reading::default()
+            },
+        );
+        fail(&io, DEFAULT_ID, Failure::Network);
+        h.limit_seen(false, true, false);
+        steps(&mut h, &seen);
+        assert_eq!(h.store().active_id(CLAUDE), WORK);
+        now.fetch_add(crate::auto_switch::COOL_DOWN_S + 1, Ordering::SeqCst);
+        h.limit_seen(false, true, false);
+        steps(&mut h, &seen);
+        assert_eq!(h.store().active_id(CLAUDE), WORK, "nowhere to go");
+        crate::accounts::set_active_dir(CLAUDE, None);
+    }
+
+    /// A tab stopped on Fable's own limit switches to an account with room there, and nowhere when there is none.
+    #[test]
+    fn a_fable_stop_looks_for_room_for_fable() {
+        let with = |fable: u8| Reading {
+            five_hour: Some(10),
+            weekly: Some(10),
+            fable: Some(fable),
+        };
+        for (work, side, want) in [(100, 20, SIDE), (100, 100, DEFAULT_ID)] {
+            let (mut h, io, seen, _) = timed_hub(true);
+            io.usages.lock().unwrap().clear();
+            for (id, fable) in [(WORK, work), (SIDE, side)] {
+                io.usages
+                    .lock()
+                    .unwrap()
+                    .push((id.to_string(), with(fable)));
+            }
+            h.usage_seen(with(100), true);
+            steps(&mut h, &seen);
+            assert_eq!(h.store().active_id(CLAUDE), DEFAULT_ID, "no tab stopped");
+            h.limit_seen(true, true, true);
+            h.usage_seen(with(100), true);
+            steps(&mut h, &seen);
+            assert_eq!(h.store().active_id(CLAUDE), want);
+            assert_eq!(h.fable_room(WORK), work < 100);
+            crate::accounts::set_active_dir(CLAUDE, None);
+        }
     }
 
     // ---- review (2026-12-16): what a break-it pass found ----
@@ -3795,6 +4033,7 @@ mod tests {
             Reading {
                 five_hour: Some(five),
                 weekly: Some(20),
+                ..Reading::default()
             },
         ));
     }
@@ -3845,7 +4084,7 @@ mod tests {
         open_round(&mut h, &seen);
         assert_eq!((asked(&io, WORK), asked(&io, SIDE)), (1, 1));
         now.store(T + 59, Ordering::SeqCst);
-        h.limit_seen();
+        h.limit_seen(false, false, false);
         assert_eq!(
             h.auto_step(true),
             Effect::AllAtLimit,
@@ -3951,7 +4190,7 @@ mod tests {
         assert_eq!((asked(&io, WORK), asked(&io, SIDE)), (2, 2));
         assert!(!h.auto.readings.contains_key(WORK));
         assert_eq!(kept_at(&h, WORK), Some(T), "the popover still has it");
-        h.limit_seen();
+        h.limit_seen(false, false, false);
         h.auto_step(true);
         settle(&mut h, &seen);
         assert_eq!(h.store().active_id(CLAUDE), SIDE);
@@ -4267,10 +4506,11 @@ mod tests {
                 Reading {
                     five_hour: Some(10),
                     weekly: Some(10),
+                    ..Reading::default()
                 },
             ));
         }
-        h.limit_seen();
+        h.limit_seen(false, false, false);
         h.auto_step(true);
         settle(&mut h, &seen);
         h.auto_step(true);
@@ -4278,11 +4518,15 @@ mod tests {
         assert_eq!(h.store().active_id("claude"), "3fa9c2d1");
         // Within the settle time the old login's calls still end at the limit; then the cool-down passes.
         now.fetch_add(10, std::sync::atomic::Ordering::SeqCst);
-        h.limit_seen();
-        h.usage_seen(Reading {
-            five_hour: Some(100),
-            weekly: Some(100),
-        });
+        h.limit_seen(false, false, false);
+        h.usage_seen(
+            Reading {
+                five_hour: Some(100),
+                weekly: Some(100),
+                ..Reading::default()
+            },
+            false,
+        );
         now.fetch_add(
             crate::auto_switch::COOL_DOWN_S,
             std::sync::atomic::Ordering::SeqCst,

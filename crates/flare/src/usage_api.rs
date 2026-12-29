@@ -919,6 +919,12 @@ impl<R: Reading> ApiPoller<R> {
         lock(&self.pacer).held(self.now())
     }
 
+    /// In how many seconds the next try can go; None when it does not run.
+    pub fn next_in(&self) -> Option<i64> {
+        self.running
+            .then(|| (lock(&self.pacer).next_at() - self.now()).max(0))
+    }
+
     /// [`ApiPoller::fresh_account_held`] for an account nothing is known of.
     #[cfg(test)]
     pub fn fresh_account(&mut self) {
