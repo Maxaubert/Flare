@@ -451,6 +451,62 @@ fn a_page_of_the_computer_has_fewer_rights_than_one_of_the_person() {
     p.end();
 }
 
+/// The functions of the page, of a frame in it, of a new window and of a frame in that, all before the browser has given
+/// Flare the window: `window.realms`. What the last one has of the browser's own is taken at once: `window.taken`.
+const REALMS: &str = "{ const frame = d => { const f = d.createElement('iframe'); d.body.append(f); return f.contentWindow; }; \
+     window.up = window.open('', 'up', 'width=300,height=200'); window.realms = [window, frame(document), up, frame(up.document)]; \
+     const last = realms[3], c = last.Clipboard.prototype; window.taken = { write: c.write, writeText: c.writeText, \
+       copy: last.Document.prototype.execCommand, over: last.HTMLVideoElement.prototype.requestPictureInPicture }; \
+     window.natives = Object.values(taken).filter(f => String(f).includes('native code')).length; }";
+
+/// No page of the computer opens a window over the others: not a page in one, not a video, not the share window. The
+/// browser itself has them turned off, so it does not matter whose function is called, or that the video is in a closed
+/// shadow root, where no listener of the window hears of it.
+#[test]
+fn a_page_of_the_computer_puts_nothing_over_other_windows() {
+    let host = Site::start("host");
+    let w = walls(vec![(host.plain, host.plain)]);
+    let mut p = Panels::new();
+    let page = format!("http://localhost:{}/blank", host.plain);
+    let r = remote(Computer::new("a", "key"), &w);
+    p.host.open_remote("a", &r, &page, AT, true);
+    p.host.open("mine", &page, AT, true);
+    for (tab, own) in [("a", false), ("mine", true)] {
+        p.is_at(tab, &page);
+        p.click(tab, REALMS);
+        for has in [
+            "'documentPictureInPicture' in r",
+            "'share' in r.navigator",
+            "r.document.pictureInPictureEnabled",
+        ] {
+            let n = p.say(tab, &format!("realms.filter(r => {has}).length"));
+            assert_eq!(n, if own { "4" } else { "0" }, "{tab}: {has}");
+        }
+        p.say(
+            tab,
+            "window.said = ''; const c = document.createElement('canvas'), g = c.getContext('2d'); setInterval(() => g.fillRect(0, 0, 9 * Math.random(), 9), 30); \
+             const v = document.createElement('video'), at = document.createElement('div'); v.muted = true; v.srcObject = c.captureStream(); \
+             document.body.append(at); at.attachShadow({ mode: 'closed' }).append(v); window.v = v; v.play().then(() => { said = 'plays'; }); 1",
+        );
+        assert!(p.turn(SOON, |p| p.say(tab, "said") == "\"plays\""), "{tab}");
+        p.click(
+            tab,
+            "taken.over.call(v).then(() => { said = 'over'; }, e => { said = e.name; })",
+        );
+        let answer = if own {
+            "\"over\""
+        } else {
+            "\"NotSupportedError\""
+        };
+        assert!(
+            p.turn(SOON, |p| p.say(tab, "said") == answer),
+            "{tab}: {}",
+            p.say(tab, "said")
+        );
+    }
+    p.end();
+}
+
 /// The proxy with the way to the computer, given for the public side by mistake: there is no page at all.
 #[test]
 fn a_browser_with_the_proxy_of_the_other_side_shows_no_page() {

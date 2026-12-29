@@ -55,7 +55,8 @@ function guard(w){
 var D=w.Document;if(call(has,S,[D]))return;call(add,S,[D]);D=D.prototype;
 var C=w.Clipboard;if(C){put(C.prototype,'write',refuse);put(C.prototype,'writeText',refuse);}
 var V=w.HTMLVideoElement;if(V)put(V.prototype,'requestPictureInPicture',refuse);
-if(w.Navigator)put(w.Navigator.prototype,'share',refuse);
+var X=w.DocumentPictureInPicture;if(X)put(X.prototype,'requestWindow',refuse);
+var N=w.Navigator;if(N&&'share' in N.prototype)put(N.prototype,'share',refuse);
 var x=D.execCommand;put(D,'execCommand',function execCommand(){
 if(arguments.length){var n=arguments[0]=str(arguments[0]);n=call(low,n,[]);if(n==='copy'||n==='cut')return false;}
 return call(x,this,arguments);});
