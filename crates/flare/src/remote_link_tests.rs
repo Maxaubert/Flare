@@ -829,20 +829,43 @@ fn a_paste_taken_with_a_size_the_link_breaks_under_is_sent_after() {
     assert!(r.live.take_unsent().is_empty(), "it was sent");
 }
 
-/// Rule 224: the link breaks under one call of a long take. The calls after it were never tried, so they go once the
-/// link is back; the one under way may be on the host already, so it is not sent twice and the window is told of it.
+/// Rules 224 and 1210: the link breaks under the first call of a long take. What follows is the rest of that text and
+/// its Enter: sent alone it would run half of it. None of it goes later, and the window is told of every paste.
 #[test]
-fn the_calls_after_the_one_the_link_broke_under_are_sent_later() {
+fn nothing_goes_after_the_call_the_link_broke_under_and_its_pastes_are_told() {
     let mut r = rig();
     r.live_on();
     lk(&r.host).break_on = Some(Method::RemoteInput);
-    let first = "x".repeat(MAX_INPUT_BYTES);
+    let long = "x".repeat(MAX_INPUT_BYTES + 10);
     r.writer
-        .write_all(format!("{}{}", framed(&first), framed("blue")).as_bytes())
+        .write_all(format!("{}\r{}", framed(&long), framed("blue")).as_bytes())
         .unwrap();
-    wait_for("the second call", || !r.host.typed("h1").is_empty());
+    wait_for("the next link", || {
+        lk(&r.host).connects == 2 && r.live.link() == LinkState::Live
+    });
+    r.writer.write_all(b"y").unwrap();
+    let y = Intent::Text("y".into());
+    wait_for("the next key", || r.host.typed("h1").contains(&y));
+    assert_eq!(r.host.typed("h1"), vec![y]);
+    assert_eq!(r.live.take_unsent().concat(), format!("{long}blue"));
+}
+
+/// Rule 1615 with rule 224: words taken together with the new drawing after a silence are kept when the link breaks
+/// under that snapshot.
+#[test]
+fn a_paste_taken_with_a_redraw_the_link_breaks_under_is_sent_after() {
+    let mut r = rig();
+    r.live_on();
+    lk(&r.host).latency = Duration::from_millis(120);
+    let n = r.host.calls("remote.output");
+    wait_for("a poll", || r.host.calls("remote.output") > n + 1);
+    lk(&r.host).break_on = Some(Method::RemoteSnapshot);
+    r.live.want_redraw();
+    r.writer.write_all(framed("blue").as_bytes()).unwrap();
+    wait_for("the break", || lk(&r.host).break_on.is_none());
+    lk(&r.host).latency = Duration::ZERO;
+    wait_for("the paste", || !r.host.typed("h1").is_empty());
     assert_eq!(r.host.typed("h1"), vec![Intent::Paste("blue".into())]);
-    assert_eq!(r.live.take_unsent().concat(), first);
 }
 
 /// Rule 224: a host that asks for less haste typed nothing: the call goes again. Any other refusal is told to the

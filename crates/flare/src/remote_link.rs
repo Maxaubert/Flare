@@ -1345,8 +1345,6 @@ pub struct KeptTyping {
     lost: bool,
     /// The pastes among what was dropped, until they are taken: dictated words may be in them (rule 224).
     gone: Vec<String>,
-    /// When the oldest of what was last taken was typed.
-    taken_from: Option<Instant>,
 }
 
 impl KeptTyping {
@@ -1405,13 +1403,11 @@ impl KeptTyping {
     pub fn take(&mut self, now: Instant, max_age: Duration) -> (Vec<RemoteIntent>, bool) {
         self.forget_old(now, max_age);
         let lost = self.lost;
-        let oldest = self.typed.front().map(|(at, _, _)| *at);
         let typed = std::mem::take(&mut self.typed)
             .into_iter()
             .map(|(_, i, _)| i)
             .collect();
         self.reset();
-        self.taken_from = oldest;
         (typed, lost)
     }
 
@@ -1487,13 +1483,6 @@ impl Worker {
     fn put_back(&mut self, typed: Vec<RemoteIntent>, at: &[Instant]) {
         self.kept
             .keep(typed, at, Instant::now(), self.t.typing_kept);
-    }
-
-    /// The calls of a take that were not tried, back to the kept typing with the age they had.
-    fn put_back_calls(&mut self, left: impl Iterator<Item = Vec<Intent>>, at: Instant) {
-        let rest: Vec<RemoteIntent> = left.flatten().filter_map(unwire).collect();
-        let when = vec![at; rest.len()];
-        self.put_back(rest, &when);
     }
 
     /// File work asked while the link is down is told so at once, not held for a link that may take 30 s to return.
@@ -1864,7 +1853,6 @@ impl Worker {
     /// live call does (`send_typing`): it may have been typed on the host already.
     fn send_kept(&mut self, link: &mut dyn Link, tab: &str) -> Result<(), LinkError> {
         let (typed, lost) = self.kept.take(Instant::now(), self.t.typing_kept);
-        let at = self.kept.taken_from.unwrap_or_else(Instant::now);
         if lost {
             self.say(&format!(
                 "Some typing while the link to {} was down was not sent (older than {} s, or over {} KB).",
@@ -1874,8 +1862,7 @@ impl Worker {
             ));
         }
         self.tell_gone();
-        self.send_typing(link, tab, typed, at, &mut false)
-            .map(|_| ())
+        self.send_typing(link, tab, typed, &mut false).map(|_| ())
     }
 
     /// What a failed call means: the session gone on the host drops the typing kept for it and is looked for once
@@ -2210,11 +2197,10 @@ impl Worker {
             let mode = crate::remote_wheel::pacing(self.pc, link.host_os(), self.agent.as_deref())
                 .filter(|_| self.mouse_on);
             let now = Instant::now();
-            let oldest = out.typed_at.first().copied().unwrap_or(now);
             let typed = self.wheel.pace(out.intents, &out.typed_at, now, mode);
             let wheeled = typed.iter().any(crate::remote_wheel::is_wheel);
             let typed = self.pace.pace(typed, now);
-            let sent = self.send_typing(link, tab, typed, oldest, &mut busy);
+            let sent = self.send_typing(link, tab, typed, &mut busy);
             if wheeled {
                 self.wheel.sent(Instant::now());
             }
@@ -2346,16 +2332,16 @@ impl Worker {
 
     /// The typing as `remote.input` calls. A host that knows no mouse intent (an older Flare, rule 1317) refuses the
     /// call whole: the call goes again without them, and this link sends none after. A refusal for the rate is tried
-    /// again. Any other refusal drops that call's typing, and its pastes are told to the window (rule 224); a broken link
-    /// or a gone tab is handed back, with the calls not tried yet kept for the next attach. True when the host took a
-    /// call with a key, text or a paste in it: something whose echo the polls can wait for (rule 1392). `at`: when the
-    /// oldest of it was typed, the age it is kept by if it goes back.
+    /// again. Any other refusal drops that call's typing, and its pastes are told to the window (rule 224). A broken link
+    /// or a gone tab is handed back, and nothing after the call it broke under is sent later: that can be the rest of a
+    /// text cut in two, or its Enter, and the first half may never have come (rule 1210: no hole). Its pastes are told
+    /// too. True when the host took a call with a key, text or a paste in it: something whose echo the polls can wait
+    /// for (rule 1392).
     fn send_typing(
         &mut self,
         link: &mut dyn Link,
         tab: &str,
         mut typed: Vec<RemoteIntent>,
-        at: Instant,
         busy: &mut bool,
     ) -> Result<bool, LinkError> {
         let mut keyed = false;
@@ -2380,11 +2366,10 @@ impl Worker {
                 ) {
                     Ok(v) => {
                         keyed |= batch.iter().any(|i| !matches!(i, Intent::Mouse(_)));
-                        let told = self.mouse_taken(link, tab, &batch, &v);
-                        if told.is_err() {
-                            self.put_back_calls(&mut left, at);
+                        if let Err(e) = self.mouse_taken(link, tab, &batch, &v) {
+                            self.give_up(left.flat_map(|b| pastes_of(&b)).collect());
+                            return Err(e);
                         }
-                        told?;
                         break;
                     }
                     Err(LinkError::Refused(e)) if self.mouse_on && refuses_mouse(&e) => {
@@ -2410,9 +2395,9 @@ impl Worker {
                         break;
                     }
                     Err(e) => {
-                        // This call may be typed there already, so it never goes twice; the ones after it were not tried.
-                        self.give_up(pastes_of(&batch));
-                        self.put_back_calls(&mut left, at);
+                        // This call may be typed there already, so it never goes twice.
+                        let rest = left.flat_map(|b| pastes_of(&b));
+                        self.give_up(pastes_of(&batch).into_iter().chain(rest).collect());
                         return Err(e);
                     }
                 }
@@ -2498,16 +2483,6 @@ fn pastes_of(batch: &[Intent]) -> Vec<String> {
             _ => None,
         })
         .collect()
-}
-
-/// A wire intent as the tab typed it. A mouse event is never kept, so it has no way back (rule 1317).
-fn unwire(i: Intent) -> Option<RemoteIntent> {
-    Some(match i {
-        Intent::Key(k) => RemoteIntent::Key(crate::ctl_app::key_event_of(k)),
-        Intent::Text(t) => RemoteIntent::Text(t),
-        Intent::Paste(p) => RemoteIntent::Paste(p),
-        Intent::Mouse(_) => return None,
-    })
 }
 
 /// The e2e's loopback command (`FLARE_E2E_REMOTE_COMMAND`, a JSON list of strings), read only under `--e2e`.

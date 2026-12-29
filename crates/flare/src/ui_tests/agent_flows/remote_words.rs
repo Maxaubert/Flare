@@ -376,3 +376,19 @@ fn words_the_link_could_not_send_are_copied() {
     r.turns(3);
     assert_eq!(r.copied().as_deref(), Some("mine"));
 }
+
+/// The same for words that waited for an answer: placed, given up by the link, copied.
+#[test]
+fn placed_words_the_link_could_not_send_are_copied() {
+    let mut r = Far::new();
+    r.asks();
+    r.dictate("blue ");
+    r.answered();
+    r.until("the words", |r| !r.out.is_empty());
+    r.until("the hold over", |r| r.d.held() == 0);
+    r.live.add_unsent(vec!["blue ".into()]);
+    let news = r.f.ctl.borrow().take_unsent_words();
+    r.d.unsent(news);
+    r.until("the copy", |r| r.copied().is_some());
+    assert_eq!(r.copied().as_deref(), Some("blue "));
+}

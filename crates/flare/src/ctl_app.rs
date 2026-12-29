@@ -3189,7 +3189,7 @@ pub fn list_folder(dir: &std::path::Path) -> Result<Value, CtlError> {
 }
 
 /// A checked key intent as the key event the encoder takes.
-pub(crate) fn key_event_of(k: flare_ctl::remote::KeyIntent) -> flare_term::keys::KeyEvent {
+fn key_event_of(k: flare_ctl::remote::KeyIntent) -> flare_term::keys::KeyEvent {
     flare_term::keys::KeyEvent {
         pressed: true,
         key: k.key,
