@@ -784,6 +784,19 @@ test('the model by the field has its good name, whatever its row says', 'done', 
   assert.equal(await name(), 'Model');
 });
 
+test('the model menu shows how full the context is, and nothing while nobody knows', 'done', async (p) => {
+  const meter = () => p.run(() => { const c = document.querySelector('#menu .context'); return c && [c.lastChild.textContent, c.children[1].className, c.querySelector('i').style.width]; });
+  await press(p, '.model');
+  assert.deepEqual(await meter(), ['62k / 200k', 'track', '31%']);
+  // It follows while the menu is open.
+  await head(p, { context: { used: 165000, max: 200000 } });
+  assert.deepEqual(await meter(), ['165k / 200k', 'track high', '82.5%']);
+  await head(p, { context: { used: 1200000, max: 1000000 } });
+  assert.deepEqual(await meter(), ['1.2M / 1M', 'track full', '100%']);
+  await head(p, { context: null });
+  assert.equal(await meter(), null);
+});
+
 test('the model menu asks once for the list', 'done', async (p) => {
   await head(p, { commands: [], offers: 'none', models: [{ id: 'opus', name: 'Opus', about: '' }, { id: 'sonnet', name: 'Sonnet', about: '' }] });
   await clear(p);

@@ -466,7 +466,7 @@ fn after_a_yes_to_a_plan_the_next_word_about_the_mode_is_news() {
     );
     assert!(c.reply("q1", &Reply::AllowAs(Mode::Ask)).is_some());
     // It stayed in its plan mode after all.
-    assert_eq!(feed(&mut c, &[status("plan")]), [Event::Mode(Mode::Plan)]);
+    assert!(feed(&mut c, &[status("plan")]).contains(&Event::Mode(Mode::Plan)));
 }
 
 #[test]

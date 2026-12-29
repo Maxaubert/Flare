@@ -983,7 +983,7 @@ pub const APP_OPTIONS: [RowDef; 57] = [
     RowDef {
         id: "chat-new-tabs",
         label: "New agent tabs open in",
-        sub: "New tabs open in Chat too when you pick it.",
+        sub: "With Chat new tabs open there too.",
         section: "chat",
         page: "agents",
         icon: "newtab",

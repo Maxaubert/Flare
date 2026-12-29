@@ -702,20 +702,24 @@ mod tests {
     fn a_refused_model_goes_back_to_the_last_one_that_was_taken() {
         let mut c = Chat::default();
         assert_eq!(c.model_pick(), None);
-        c.pick_model("a");
-        assert_eq!(c.model_pick(), Some("a"), "it shows at once");
+        c.pick_model("claude-nova-7");
+        assert_eq!(
+            c.model_pick(),
+            Some("claude-nova-7"),
+            "it shows at once"
+        );
         let no = |id: &str| {
             Event::Refused(Refusal::Model {
                 id: id.into(),
                 why: "Not\nyours".into(),
             })
         };
-        play(&mut c, &[no("a")]);
+        play(&mut c, &[no("claude-nova-7")]);
         assert_eq!(c.model_pick(), None);
         let Some(Item::Note(n)) = c.items.last() else {
             panic!("nobody was told");
         };
-        assert!(n.contains("model a") && n.ends_with(": Not yours"), "{n}");
+        assert!(n.contains("model Nova 7 was") && n.ends_with(": Not yours"), "{n}");
         c.pick_model("b");
         play(&mut c, &[Event::Model("b".into())]);
         c.pick_model("d");
