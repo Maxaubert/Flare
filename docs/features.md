@@ -8,6 +8,8 @@ are added as milestones land.
 - **A lost GPU device is replaced while Flare runs (2026-12-23, #380, rule 1824, Windows).** A graphics driver update or
   reset no longer ends Flare: the window keeps its last picture for about a second and draws on. While Windows has no
   adapter at all the sessions run on and the picture stands still.
+- **A graphics card that stops answering no longer fills the memory (2026-12-27, #495, rule 2034, Windows).** Flare sends
+  it no new frame until it answers. The picture stands still meanwhile, and the sessions run on.
 - **The window can be resized while a phone's picture moves (2026-12-23, #380, rule 1826).** Such a resize could
   end Flare, also with a healthy graphics driver. On macOS it was read in the source only, and not run on a Mac.
 - **A change of the screen's scale never ends Flare (2026-12-29, rule 2200).** A window that keeps its size in pixels

@@ -5,6 +5,8 @@
 //! renderer the next frame ends the app ("buffer ... is too small"). So each window is told its size at its new scale.
 //! Look at that TODO at every Slint update: when `slint_alone_keeps_the_old_layout` fails, this can go.
 
+use i_slint_core::lengths::LogicalSize;
+use i_slint_core::window::WindowInner;
 use slint::platform::WindowEvent as SlintEvent;
 use slint::winit_030::winit::event::WindowEvent;
 
@@ -25,9 +27,11 @@ fn at_scale(w: &slint::Window, scale: f32) {
         scale_factor: scale,
     });
     if size.width > 0 && size.height > 0 {
-        w.dispatch_event(SlintEvent::Resized {
-            size: size.to_logical(scale),
-        });
+        // Only the layout. Slint's own `Resized` also sizes the surface, which waits for the graphics card without a
+        // limit (rule 2034), and the surface has its size already.
+        let size = size.to_logical(scale);
+        WindowInner::from_pub(w)
+            .set_window_item_geometry(LogicalSize::new(size.width, size.height));
     }
 }
 

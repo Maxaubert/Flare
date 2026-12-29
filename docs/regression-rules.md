@@ -10578,6 +10578,8 @@ window, the shells and the web views stay. On the CPU adapter, or on another car
 better one after 5 s, then ever more seldom, down to once a minute (ten looks on a real GPU, without end on the CPU
 adapter). An error on a healthy device still panics, except while a window is fitted: a refused surface counts as a loss
 and is tried again. What must not be forgotten:
+    - wgpu unloads Direct3D 12 with its last instance. A raw device that is let go after that ends Flare with an access
+      violation, so the library is pinned at the first raw device (`keep_direct3d`).
     - Direct3D 12 has one device per adapter in a process, and Windows gives no new one (`0x887A0005`) while ANYTHING
       holds the removed one. A held device sends Flare to another card, then to the CPU adapter, then nowhere. A PC that
       lists one card more than once hides the fault, so the tests compare the adapter's LUID and not its name.
@@ -12254,6 +12256,42 @@ own grey. An id never changes its colour: a saved pick keeps its name. Held by
 `every_list_runs_from_black_to_white_and_then_through_the_rainbow` and
 `the_background_has_very_dark_greys_below_flares_own` (`named_colours.rs`).
 
+## Logs that name a cause, 2026-12-27
+
+2045. **A stutter's line says where the time went.** Of 1,243 `main-lag` lines of one week, 1,229 named no work of 50 ms
+or more, so nobody could tell a slow driver from a slow Flare. The watchdog now takes the UI thread's stack as soon as
+the beat is late enough for a lag (before, only after 2 s), at most once for a lag and never in a minute that already has
+its 20 lines. The line carries `in` (the library the thread was in, without Windows' own plumbing), `stack` (12 frames),
+`cpu` (the processor time the thread used, Windows only) and `late` (the watchdog was late too, so the whole PC was).
+Held by `a_lag_names_the_library_the_thread_waited_in_and_the_time_it_worked`,
+`a_lag_of_the_whole_pc_says_how_late_the_watchdog_was` and `a_lag_line_never_blames_the_plumbing` (`stall_flow.rs`).
+
+2046. **A click that did nothing leaves a line, and never what was on the screen.** A left click after which no handler of
+the window ran within 250 ms writes a `click-dead` crumb: a fixed word for the area, the place in the window, the number
+of the try on that spot, and in `lost` the handler that was dropped because the app was busy. That drop was silent. A
+plain click in a terminal is never one. Held by the tests of `click_watch.rs` and
+`only_a_handler_of_a_click_counts_as_an_answer` (`diag_ctl.rs`).
+
+2047. **A failed resume says why.** `resume-failed` carries `why` (`not-found`: the agent said so itself, `no-screen`: it
+never showed, `ended-early`: it ended before anything was typed) and `ms` since the tab's shell started. Held by
+`a_failed_resume_has_a_fixed_reason` (`accounts_glue.rs`).
+
+2034. **A graphics card that does not answer gets no more frames.** Issue #495 (2026-12-26): the card hung, every frame
+took one second and Flare grew by 1 GB a minute until the PC was restarted. wgpu waits one second for the swap chain, and
+its Direct3D 12 code then drops the answer "timed out" and goes on as if it had a buffer (`acquire_texture` in wgpu-hal
+30.0.1 and 30.0.2), so whole frames went to a queue that stood still, and wgpu keeps what a frame uses until the card is
+done with it. Native (`gpu_pace.rs`, Windows, GPU renderer): `hold_frame` counts the frames the card has not finished
+(`on_submitted_work_done`). With two of them out and the oldest over 250 ms old, no frame reaches Slint until the card
+answers; the window asks again every 50 ms and the UI thread stays free. A wait for the buffer that ran into wgpu's second
+is followed by a pause of 0.5 s, doubled up to 2 s. The crumbs `gpu-stall` and `gpu-stall-end` are in the diagnostics log.
+A new size of a window waits as well (`hold_resize`): wgpu sizes a surface only when the card is done with everything and
+has no time limit there. Windows tells the size again (`flare_win::size_again`) before the next frame.
+`ready` does not ask this: a window that is to be shown for the first time is only held back when there is no device. At
+every wgpu update read `acquire_texture` again. macOS gets a real "timed out" from wgpu, so it piles up nothing. Held by
+`frames_go_on_while_the_card_keeps_up`, `a_card_that_falls_behind_gets_nothing_until_it_answers`,
+`a_screen_that_takes_no_frame_is_asked_with_a_growing_pause` and `a_real_queue_that_stands_still_gets_no_more_frames`
+(`gpu_pace.rs`).
+
 2029. **An update's download ends in "ready", and nothing restarts before the press.** Issue #502 (2026-12-26). One press
 used to download, install and quit. Now Download only downloads: it asks nothing and stops no agent, and the tabs keep
 running. The restart is a press of its own and asks first when an agent works. No stage that comes by itself takes the
@@ -12473,7 +12511,8 @@ open with a question, and a key from before it was on the screen must not answer
 new scale and keeps the old logical size until a new size comes, and none has to come (a maximised window, a screen that
 wakes at another scale). With the software renderer the next frame at a larger scale ends the app. So
 `scale_guard::follow` tells the main window and the dictation widget their size at the new scale before Slint hears of
-the event, also when the GPU does not draw them. In the main window it comes after the saved size is set again. It does
+the event, also when the GPU does not draw them. It sets the layout only: a `Resized` of Slint also sizes the
+surface, which can wait for the graphics card without end (rule 2034). In the main window it comes after the saved size is set again. It does
 nothing when `SLINT_SCALE_FACTOR` is set, since Slint does not follow the system then. Held by
 `a_window_whose_scale_alone_changes_is_drawn_at_its_size`. `slint_alone_keeps_the_old_layout` shows the fault in Slint:
 when it fails after an update of Slint, the guard may go.

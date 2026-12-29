@@ -355,6 +355,8 @@ impl UpdateCtl {
                         && let Ok(mut $c) = rc.try_borrow_mut()
                     {
                         crate::diag_ctl::timed(stringify!($on), || $body)
+                    } else {
+                        crate::diag_ctl::lost(stringify!($on));
                     }
                 });
             }};
