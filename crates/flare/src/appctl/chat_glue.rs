@@ -69,6 +69,9 @@ mod on {
     /// How often it is looked if a tab's shell runs by now, while a chat waits for it.
     const SHELL_MS: u64 = 100;
     const SHELL_TIMER: &str = "chat.shell";
+    /// How long the page's answers wait for a click once its chat comes back in front, as the page itself waits with a new
+    /// question.
+    const BACK_HOLD_MS: u64 = 600;
     /// The text size that the page is drawn for.
     const PAGE_PX: f32 = 14.0;
 
@@ -83,6 +86,8 @@ mod on {
         theme: Option<Theme>,
         /// The page's document is set.
         doc: bool,
+        /// The chat that was in front at the last look.
+        front: Option<String>,
         /// A chat's mark moved: the rest of the window follows once the chats' acts are done.
         told: bool,
         /// The chats that are to go on under the Claude account in use.
@@ -119,6 +124,7 @@ mod on {
                 quiet_at: None,
                 theme: None,
                 doc: false,
+                front: None,
                 told: false,
                 moves: HashSet::new(),
             });
@@ -312,7 +318,7 @@ mod on {
                     self.chat_settle();
                 }
                 Act::Words(tab, words) => {
-                    if self.chat_front().as_deref() == Some(&tab) {
+                    if self.chat_front().as_deref() == Some(&tab) || self.chat_shows(desk, &tab) {
                         self.web.chat_insert(&tab, &words);
                     } else {
                         desk.borrow_mut().draft_more(&tab, &words);
@@ -332,11 +338,24 @@ mod on {
             }
         }
 
-        /// The page draws this chat now, for the person to see.
+        /// The page draws this chat now. Also behind a terminal tab: nothing fills the page anew when its tab comes back, so
+        /// it hears all there too.
         fn chat_shows(&self, desk: &RefCell<Desk>, tab: &str) -> bool {
-            self.web.chat_draws(tab)
-                && self.chat_front().as_deref() == Some(tab)
-                && desk.borrow().page.chat() == tab
+            self.web.chat_draws(tab) && desk.borrow().page.chat() == tab
+        }
+
+        /// The chat of `front` may have come back in front in a page that drew it all the time. A question that came
+        /// meanwhile is new to the person: a click that was meant for something else is no answer.
+        pub(in crate::appctl) fn chat_came(&mut self, front: Option<&str>) {
+            let Some(c) = &mut self.chats else { return };
+            if c.front.as_deref() == front {
+                return;
+            }
+            c.front = front.map(str::to_string);
+            if let Some(tab) = front.filter(|t| self.web.chat_draws(t)) {
+                let hold = json!({"t": "hold", "chat": tab, "ms": BACK_HOLD_MS});
+                self.web.chat_post(&hold.to_string());
+            }
         }
 
         /// The tab's mark, its question's words, its context and its model are what the chat says.

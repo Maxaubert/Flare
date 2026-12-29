@@ -160,6 +160,8 @@ mod on {
             let any = self.model.has_chats();
             let ctx = self.key_context();
             self.chat_page_doc();
+            // Before the page is on screen again.
+            self.chat_came(front.as_deref());
             self.web.sync_chat(&app, front.as_deref(), any, ctx);
             let wants = self.web.chat_wants().map(str::to_string);
             if let Some(tab) = wants.filter(|_| self.web.chat_is_heard()) {

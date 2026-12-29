@@ -60,7 +60,7 @@ The window has one view for every chat (`Slot::chat`, `crates/flare/src/web_ctl/
 | `edit` | `key`, `shift`, `word` | A key that the window got in the page's place, for the field: `Backspace`, `Delete`, `ArrowLeft`, `ArrowRight`, `Home`, `End`, `ArrowUp`, `ArrowDown`, `PageUp`, `PageDown` or `SelectAll`. `shift: true`: it selects. `word: true`: by words, and with `Home` and `End` the start or end of the whole text |
 | `files` | `files` | The attached files now: `{id, name, kind: "image" or "file", bytes, thumb}`; `thumb` is a small `data:image/png` |
 | `focus` | | The field takes the keys |
-| `hold` | `ms` | Answer buttons wait this long before they take a click |
+| `hold` | `ms` | Answer buttons wait this long before they take a click. Sent when the chat comes back from behind a terminal tab: the page drew it all the time and heard all of it, but the person did not see it |
 | `copied` | `ok` | The answer to `copy` |
 | `unsent` | `all`: `[{id, text, files: [name]}]` | Messages that the agent never took, because a stop or its end came first. Each comes once, after the `chat` that marks them. The page puts the texts in an **empty** field, with an empty line between two. If there is text in the field, that text stays and the messages only keep their mark in the chat. The app sends `files` too when it still has them. If another chat is in front, the app adds the texts to this chat's draft and sends no `unsent` |
 

@@ -788,13 +788,51 @@ fn a_draft_waits_in_its_chat_and_so_does_a_message_that_comes_back_behind() {
     assert_eq!(words, draft.as_str());
 }
 
+/// The page still draws a chat whose tab went behind a terminal, and nothing fills it anew when the tab comes back: it has
+/// to hear all of it meanwhile.
+#[test]
+fn a_chat_behind_a_terminal_is_up_to_date_when_it_comes_back() {
+    let r = room();
+    let first = r.w.id.clone();
+    r.w.bring(&first);
+    r.say(&r.id, "run");
+    let q = r.asked(&r.id);
+    r.later(30);
+    let last = |r: &Room| r.said(&r.id, "chat").pop().unwrap();
+    assert_eq!(last(&r)["state"], "needs");
+    assert_eq!(last(&r)["asks"][0]["id"], q);
+    // The card is new to the person when the tab comes back: a click waits.
+    assert!(r.said(&r.id, "hold").is_empty());
+    r.w.bring(&r.id);
+    assert_eq!(r.said(&r.id, "hold").len(), 1);
+    r.w.turn();
+    assert_eq!(r.said(&r.id, "hold").len(), 1, "once");
+    // Words of a no that came too late, and a message that nobody took, are in the field and not in a draft that the page
+    // never asks for.
+    r.later(600);
+    r.reply(&r.id, &q, "allow");
+    r.answered(&r.id, "It said yes");
+    r.w.bring(&first);
+    r.page(&json!({"t": "reply", "chat": r.id, "id": q, "how": "deny", "words": "late"}));
+    r.say(&r.id, "deaf");
+    r.until("the message", |r| r.step(&r.id) == Step::On);
+    let desk = r.desk();
+    let n = desk.borrow().talk(&r.id).unwrap().number();
+    let dies = flare_chat::Event::Closed { error: None };
+    let m = UiMsg::Chat(ChatMsgBox(ChatMsg::Event(r.id.clone(), n, dies)));
+    r.w.f.ctl.borrow_mut().on_msg(m);
+    assert_eq!(r.said(&r.id, "unsent").len(), 1);
+    assert_eq!(desk.borrow().talk(&r.id).unwrap().draft, "");
+    r.w.bring(&r.id);
+    assert_eq!(r.w.put_in(&r.id), "late");
+}
+
 /// The page says its draft once more as it goes to another chat, and that word can come after Flare put something in it.
 #[test]
 fn what_flare_put_in_a_draft_behind_stays_when_the_page_says_the_draft_late() {
     let r = room();
     let draft = |r: &Room| r.desk().borrow().talk(&r.id).unwrap().draft.clone();
-    let first = r.w.id.clone();
-    r.w.bring(&first);
+    let two = r.chat_in(r.dir.path());
     r.desk().borrow_mut().draft_more(&r.id, "not here");
     r.page(&json!({"t": "draft", "chat": r.id, "text": "half a line"}));
     assert_eq!(draft(&r), "half a line\n\nnot here");
@@ -803,6 +841,7 @@ fn what_flare_put_in_a_draft_behind_stays_when_the_page_says_the_draft_late() {
     // Sent just before the switch: only what was sent is gone.
     r.say(&r.id, "wait");
     assert_eq!(draft(&r), "not here");
+    assert_eq!(r.w.f.ctl.borrow().front_id(), Some(two));
     // The page has it from here on, and what it says is all of it.
     r.w.bring(&r.id);
     assert_eq!(r.said(&r.id, "draft").pop().unwrap()["text"], "not here");
