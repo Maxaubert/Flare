@@ -3081,6 +3081,7 @@ fn take_new_windows(webview: &ICoreWebView2, cx: PopupCtx, links: AppLinks) -> R
                 let _ = unsafe { args.SetHandled(true) };
             }
             PopupPlan::InPlace => {
+                // `Navigate` counts as a click, and there was one: without it the plan is a refusal.
                 let u = wide(&pdf_view(&uri));
                 // SAFETY: both are live; `u` is NUL-terminated and outlives the call.
                 unsafe {

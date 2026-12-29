@@ -215,6 +215,10 @@ fn answer(mut s: impl Read + Write, seen: &Seen, who: &str) -> io::Result<()> {
     if route == "/drop" && !seen.answers.load(Ordering::SeqCst) {
         return Ok(());
     }
+    // `/slow?<url>`: a redirect that takes its time.
+    if route == "/slow" {
+        std::thread::sleep(Duration::from_secs(4));
+    }
     // `/flip?<url>`: a page the first time, a redirect to the address from then on.
     let first = route == "/flip" && {
         let mut hits = seen.hits.lock().unwrap();
@@ -224,7 +228,7 @@ fn answer(mut s: impl Read + Write, seen: &Seen, who: &str) -> io::Result<()> {
     };
     match route {
         "/flip" if first => page(&mut s, "200 OK", "text/html", "", "flip"),
-        "/to" | "/flip" | "/drop" => {
+        "/to" | "/flip" | "/drop" | "/slow" => {
             let to = query
                 .replace("%3A", ":")
                 .replace("%2F", "/")
@@ -239,6 +243,11 @@ fn answer(mut s: impl Read + Write, seen: &Seen, who: &str) -> io::Result<()> {
             )
         }
         "/page" => page(&mut s, "200 OK", "text/html", "", include_str!("page.html")),
+        "/asked" => {
+            let of = |name| header(name).unwrap_or("nothing");
+            let said = format!("{} {}", of("cookie"), of("sec-fetch-site"));
+            page(&mut s, "200 OK", "text/html", "", &said)
+        }
         "/blank" => page(
             &mut s,
             "200 OK",

@@ -485,8 +485,8 @@ fn says(p: &mut Panels, tab: &str, what: &str) {
     assert!(there, "{tab}: {last}, not {want}");
 }
 
-/// No page of the computer opens a page or the share window over the others: the browser has neither, in a document of
-/// any kind.
+/// No page of the computer opens a page, the share window, the colour picker of the whole screen or a list of this PC's
+/// devices over the others: the browser has none of them, in a document of any kind.
 #[test]
 fn a_page_of_the_computer_opens_no_page_over_other_windows() {
     let host = Site::start("host");
@@ -498,7 +498,15 @@ fn a_page_of_the_computer_opens_no_page_over_other_windows() {
         &format!("http://localhost:{}/blank", host.plain),
     );
     for (tab, own) in [("a", false), ("mine", true)] {
-        for has in ["'documentPictureInPicture' in r", "'share' in r.navigator"] {
+        for has in [
+            "'documentPictureInPicture' in r",
+            "'share' in r.navigator",
+            "'EyeDropper' in r",
+            "'usb' in r.navigator",
+            "'hid' in r.navigator",
+            "'serial' in r.navigator",
+            "'bluetooth' in r.navigator",
+        ] {
             let n = p.say(tab, &format!("realms.filter(r => {has}).length"));
             assert_eq!(n, if own { "4" } else { "0" }, "{tab}: {has}");
         }
@@ -731,6 +739,20 @@ fn a_public_server_never_sends_flares_own_visit_on_to_the_computer() {
     let to = |label: &str| format!("location = '{}'; 1", sent_on(&public, "to", &hit(label)));
     p.say("t", &to("script"));
     refused(&mut p, "script");
+    // A link to a new window opens in the panel, but only after a click.
+    let link = |label: &str| {
+        let to = sent_on(&public, "to", &hit(label));
+        format!(
+            "{{ const a = document.createElement('a'); a.target = '_blank'; a.href = '{to}'; document.body.append(a); a.click(); }}"
+        )
+    };
+    p.say("t", &link("link"));
+    p.wait();
+    assert!(!host.seen.hit("link") && p.probe("t").popups.is_empty());
+    p.click("t", &link("clicked-link"));
+    p.is_at("t", &hit("clicked-link"));
+    p.host.navigate("t", &format!("{public}/blank"));
+    p.is_at("t", &format!("{public}/blank"));
     p.click("t", &to("click"));
     p.is_at("t", &hit("click"));
     p.end();
@@ -760,6 +782,18 @@ fn flares_own_visit_is_never_taken_for_a_click() {
     p.host.navigate("t", &both);
     p.wait();
     assert!(!host.seen.hit("both"));
+
+    // A click just before Flare goes, and one while a slow server lets Flare wait.
+    p.click("t", "1");
+    p.host
+        .navigate("t", &sent_on(&public, "to", &format!("{own}/hit/after")));
+    assert!(p.hears(|e| matches!(e, WebEvent::Refused { url, .. } if url.ends_with("/after"))));
+    p.host
+        .navigate("t", &sent_on(&public, "slow", &format!("{own}/hit/slow")));
+    p.click("t", "1");
+    assert!(p.hears(|e| matches!(e, WebEvent::Refused { url, .. } if url.ends_with("/slow"))));
+    p.wait();
+    assert!(!host.seen.hit("after") && !host.seen.hit("slow"));
 
     // A page that failed, then a place in it.
     let drop = sent_on(&public, "drop", &format!("{own}/hit/place"));
@@ -923,5 +957,66 @@ fn two_pages_that_send_each_other_the_person_are_stopped() {
         times += 1;
     }
     assert!(times > 5, "a sign-in goes to and fro a few times: {times}");
+    p.end();
+}
+
+/// A public frame that the computer's page puts into a new window at once, before Flare has that window and its walls,
+/// is never loaded. The same frame with a page of the computer is.
+#[test]
+fn a_new_window_shows_no_public_frame_before_flare_has_it() {
+    let (host, site) = (Site::start("host"), Site::start("public"));
+    let w = walls(vec![(host.plain, host.plain)]);
+    let mut p = Panels::new();
+    let own = format!("http://localhost:{}", host.plain);
+    let public = format!("http://public.example.com:{}", site.plain);
+    let r = remote(Computer::new("studio", "key"), &w);
+    p.host
+        .open_remote("t", &r, &format!("{own}/blank"), AT, true);
+    p.is_at("t", &format!("{own}/blank"));
+    p.click(
+        "t",
+        &format!(
+            "{{ const up = window.open('', 'up', 'width=300,height=200').document; \
+               const put = (t, a) => up.body.append(Object.assign(up.createElement(t), a)); \
+               for (const [who, at] of [['own', '{own}'], ['public', '{public}']]) {{ \
+                 put('iframe', {{ src: `${{at}}/hit/${{who}}` }}); \
+                 put('iframe', {{ srcdoc: `<iframe src=\"${{at}}/hit/${{who}}-nested\"></iframe>` }}); \
+                 put('object', {{ data: `${{at}}/hit/${{who}}-object`, type: 'text/html' }}); }} }}"
+        ),
+    );
+    let all = ["own", "own-nested", "own-object"];
+    assert!(
+        p.turn(SOON, |_| all.iter().all(|k| host.seen.hit(k))),
+        "the instrument: {:?}",
+        hits(&host)
+    );
+    p.wait();
+    assert_eq!(hits(&site), [""; 0]);
+    p.end();
+}
+
+/// The server of a page that Flare opens sees what it sees when the person types the address: no other site sent the
+/// person, so a sign-in kept for the site alone goes with it.
+#[test]
+fn a_page_that_flare_opens_gets_the_sign_in_that_only_its_own_site_may_use() {
+    let host = Site::start("host");
+    let w = walls(vec![(host.plain, host.plain)]);
+    let mut p = Panels::new();
+    let page = format!("http://localhost:{}/blank", host.plain);
+    let other = format!("http://127.0.0.1:{}/blank", host.plain);
+    let asked = format!("http://localhost:{}/asked", host.plain);
+    let r = remote(Computer::new("a", "key"), &w);
+    p.host.open_remote("a", &r, &page, AT, true);
+    p.host.open("mine", &page, AT, true);
+    for tab in ["a", "mine"] {
+        p.is_at(tab, &page);
+        p.say(tab, "document.cookie = 'kept=yes; SameSite=Strict'; 1");
+        p.host.navigate(tab, &other);
+        p.is_at(tab, &other);
+        p.host.navigate(tab, &asked);
+        p.is_at(tab, &asked);
+        let said = p.say(tab, "document.body.innerText");
+        assert_eq!(said, "\"kept=yes none\"", "{tab}");
+    }
     p.end();
 }

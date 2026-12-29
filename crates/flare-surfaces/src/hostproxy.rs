@@ -47,8 +47,9 @@ use crate::netproxy::{Limits, listen, on_this_pc, relay};
 ///   answer with no question to the person, and here that server is another computer. The list must name one: an empty
 ///   one counts as no list;
 /// * no page opens a window over the others: not one of a page's own, not a video's (the player's menu has it too), not
-///   Windows' share window. The person's agent on that computer can click, and such a window could look like one of
-///   Windows'. The browser has them turned off in every document, a new window's first blank one too.
+///   Windows' share window, not the colour picker of the whole screen, not a list of the devices on this PC. The
+///   person's agent on that computer can click, and such a window could look like one of Windows'. The browser has them
+///   turned off in every document, a new window's first blank one too.
 ///
 /// They stay the same for the life of the proxy, as a browser made again in its folder needs.
 pub fn browser_arguments(port: u16) -> String {
@@ -62,7 +63,8 @@ pub fn browser_arguments(port: u16) -> String {
 
 /// No window of a page over the others ([`browser_arguments`]). `--disable-features` would name them too, but the
 /// WebView2 loader has a list of its own there. No switch of that kind turns a video's off, a setting does.
-const NO_WINDOWS_ON_TOP: &str = "--disable-blink-features=DocumentPictureInPictureAPI,WebShare \
+const NO_WINDOWS_ON_TOP: &str = "--disable-blink-features=DocumentPictureInPictureAPI,WebShare,\
+     EyeDropperAPI,WebUSB,WebHID,Serial,WebBluetooth \
      --blink-settings=pictureInPictureEnabled=false";
 
 /// Which of a computer's two browsers a proxy serves.
@@ -758,7 +760,7 @@ mod tests {
             "--proxy-server=socks5://127.0.0.1:50123 ",
             "--proxy-bypass-list=<-loopback> ",
             "--host-resolver-rules=\"MAP * ~NOTFOUND, EXCLUDE 127.0.0.1\" ",
-            "--disable-blink-features=DocumentPictureInPictureAPI,WebShare ",
+            "--disable-blink-features=DocumentPictureInPictureAPI,WebShare,EyeDropperAPI,WebUSB,WebHID,Serial,WebBluetooth ",
             "--blink-settings=pictureInPictureEnabled=false ",
         ] {
             assert!(a.contains(part), "{part}: {a}");
