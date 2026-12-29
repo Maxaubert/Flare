@@ -3648,7 +3648,7 @@ Spec `docs/superpowers/specs/2026-11-24-panel-launcher-design.md`, rules 1384 to
 ## Remote machines: found again after an address change, and no endless Loading, 2026-11-25
 
 Max, 2026-11-25: the router gave the paired Mac Mini a new address, Flare kept the old one, and "Choose a folder on
-Maxs-Mac-Mini" stayed on "Loading..." with nothing to say. Rules 1373 and 1374.
+Sams-Mac-Mini" stayed on "Loading..." with nothing to say. Rules 1373 and 1374.
 
 - **A linked machine is found again.** When a paired machine's saved address does not answer (one 3 s check), and your
   ssh config has no other way to it (`ssh -G`, rule 1373), Flare asks the network (mDNS) for its `.local` names: the one
@@ -4556,3 +4556,13 @@ Rules 1989 to 2025. Spec: `docs/superpowers/specs`, the design round of 2026-12-
   and its drive.
 - Plan panel: when Claude asks to start its plan, the steps open beside the terminal with a tick each. Take steps away
   before Start, or press Change to write what should be different. Up, Down and Space work in the panel.
+
+- Dictate from any app (Windows): Flare notices when Windows does not pass the dictation key on and tries again by
+  itself. If it still fails, the key keeps working inside Flare and Settings says so.
+
+- The tooltip of a tab that waits for an answer names the question, for local tabs and for tabs on another machine.
+- End session and Compact session say why they wait or cannot act: text in the box, no prompt box, or a turn that
+  still runs.
+
+- Type or paste text into a new or restored terminal tab at once: what you type before the shell is ready goes to it,
+  in order. A tab that starts an agent does not keep it.

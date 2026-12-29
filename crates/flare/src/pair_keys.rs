@@ -408,12 +408,12 @@ pub(crate) mod tests {
     fn the_key_is_made_once_and_read_back_after() {
         let dir = tempfile::tempdir().unwrap();
         let files = PairFiles::new(dir.path());
-        let first = files.ensure_key("Max's PC").unwrap();
+        let first = files.ensure_key("Sam's PC").unwrap();
         assert!(first.starts_with("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI"));
         assert!(files.key_path().exists());
         assert_eq!(files.ensure_key("other").unwrap(), first, "made once");
         let pubtext = std::fs::read_to_string(files.key_path().with_extension("pub")).unwrap();
-        assert!(pubtext.trim_end().ends_with(" Max's-PC"));
+        assert!(pubtext.trim_end().ends_with(" Sam's-PC"));
         // Rule 1277: the private half lets its owner alone in (mode 600; on Windows one ACE, nothing inherited).
         assert!(flare_win::private_file::is_private(&files.key_path()).unwrap());
         #[cfg(windows)]
@@ -506,8 +506,8 @@ pub(crate) mod tests {
         let (_, line) = openssh_key_files(&[9u8; 32], "x", 1);
         let key = parse_public_key(&line, &[ED25519]).unwrap();
         assert_eq!(
-            authorized_line(&line, "Max's Mac mini").unwrap(),
-            format!("{} flare-pair:Max's-Mac-mini", key.line())
+            authorized_line(&line, "Sam's Mac mini").unwrap(),
+            format!("{} flare-pair:Sam's-Mac-mini", key.line())
         );
         assert_eq!(
             authorized_line(&line, " \t").unwrap(),

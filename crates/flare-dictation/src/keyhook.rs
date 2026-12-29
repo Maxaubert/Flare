@@ -9,11 +9,16 @@
 //! ONE HOOK FOR EVERY COPY OF THE APP: a hook installs only while this process holds the lock file
 //! `%TEMP%\Flare-dictation-key.lock` (opened with no sharing; Windows closes it when the process ends).
 //! The first copy started owns the key, a later one reports `Waiting` and takes over within the 500 ms poll
-//! when the first lets go.
+//! when the first lets go. A copy that runs where no keyboard is (session 0, a hidden desktop) never takes it.
+//!
+//! READY IS NOT ENOUGH: a hook that is in can still hear nothing (issue 492), so the thread's timer checks that the
+//! binding's keys arrive and puts the hook in again (`keywatch.rs`).
 
 // Off Windows the hook is `macos/keyhook.rs` (port phase 7); some of the Windows half's imports go unused there.
 #![cfg_attr(not(windows), allow(unused_imports))]
 use crate::keyfeed::{code_of_vk, vk_of_code, HookEvent};
+#[cfg(windows)]
+use crate::keywatch::{Front, Sys, Verdict, Watch};
 use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -27,15 +32,32 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 #[cfg(windows)]
-use windows_sys::Win32::Foundation::{GetLastError, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GetLastError, ERROR_ACCESS_DENIED, HANDLE, LPARAM, LRESULT, WPARAM,
+};
+#[cfg(windows)]
+use windows_sys::Win32::Security::{
+    GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
+};
 #[cfg(windows)]
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 #[cfg(windows)]
-use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+#[cfg(windows)]
+use windows_sys::Win32::System::SystemInformation::GetTickCount;
+#[cfg(windows)]
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, GetCurrentThreadId, OpenProcess,
+    OpenProcessToken, SetThreadPriority, PROCESS_QUERY_LIMITED_INFORMATION,
+    THREAD_PRIORITY_HIGHEST,
+};
 #[cfg(windows)]
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
+    GetAsyncKeyState, GetLastInputInfo, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
+    KEYEVENTF_KEYUP, LASTINPUTINFO,
 };
+#[cfg(windows)]
+use windows_sys::Win32::UI::Input::{RegisterRawInputDevices, RAWINPUTDEVICE, RIDEV_REMOVE};
 #[cfg(windows)]
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, PeekMessageW,
@@ -398,6 +420,7 @@ struct Active {
     shared: Arc<Shared>,
     state: HookState,
     tx: Sender<HookEvent>,
+    watch: Watch,
 }
 
 #[cfg(windows)]
@@ -491,6 +514,7 @@ unsafe extern "system" fn hook_proc(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                 return (false, false);
             };
             let keys = a.shared.keys.lock().unwrap_or_else(|p| p.into_inner());
+            a.watch.on_key(vk, down, keys.contains(&vk), tick());
             let (ev, swallow, send_mask) = decide_with(
                 vk,
                 down,
@@ -677,6 +701,19 @@ fn run(
         let mut m: MSG = std::mem::zeroed();
         PeekMessageW(&mut m, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
         tid.store(GetCurrentThreadId(), Ordering::SeqCst);
+        // Windows skips a hook that answers late and in the end takes it out: a PC busy with a build must not hold
+        // this thread back. It sleeps between keys.
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+    }
+    if mode == Mode::Install && !has_keyboard() {
+        // A hook here goes in and hears nothing, and the lock would keep the key from the copy on the screen.
+        let _ = tx.send(HookEvent::NoDesktop);
+        let _ = tx.send(HookEvent::Waiting);
+        while wanted.load(Ordering::SeqCst) {
+            std::thread::sleep(WAIT_SLICE);
+        }
+        tid.store(0, Ordering::SeqCst);
+        return;
     }
     let mut told = false;
     let lock = loop {
@@ -724,6 +761,7 @@ fn run(
         shared,
         state: HookState::default(),
         tx: tx.clone(),
+        watch: Watch::new(tick()),
     });
     let hook = if mode == Mode::Install {
         install_hook()
@@ -742,6 +780,10 @@ fn run(
         return;
     }
     let _ = tx.send(HookEvent::Ready);
+    let mut sys = Windows {
+        hook,
+        rights: std::cell::Cell::new(None),
+    };
     // SAFETY: a plain message pump on this thread; a WM_QUIT (0) or an error (-1) ends it.
     unsafe {
         let mut m: MSG = std::mem::zeroed();
@@ -749,12 +791,17 @@ fn run(
         while GetMessageW(&mut m, std::ptr::null_mut(), 0, 0) > 0 {
             if m.message == WM_TIMER {
                 sweep_lost_ups();
+                if !tend(&ACTIVE, &mut sys) {
+                    break;
+                }
             }
         }
     }
-    // SAFETY: `hook` is the live handle installed above.
-    unsafe {
-        UnhookWindowsHookEx(hook);
+    if !sys.hook.is_null() {
+        // SAFETY: the handle of the hook that is in; one Windows took out only makes the call fail.
+        unsafe {
+            UnhookWindowsHookEx(sys.hook);
+        }
     }
     *lock_active() = None;
     drop(lock);
@@ -774,8 +821,209 @@ fn sweep_lost_ups() {
         let _ = a.tx.send(ev);
     }
 }
+
+/// One look at whether the hook hears the binding's keys, putting it in again when it does not. False when the new
+/// hook could not be put in. The state is free while the hook is changed: Windows may call the hook meanwhile.
+#[cfg(windows)]
+fn tend(active: &Mutex<Option<Active>>, sys: &mut dyn Sys) -> bool {
+    let lock = || active.lock().unwrap_or_else(|p| p.into_inner());
+    let verdict = {
+        let mut guard = lock();
+        let Some(a) = guard.as_mut() else { return true };
+        let keys = a.shared.keys.lock().unwrap_or_else(|p| p.into_inner());
+        a.watch.look(&keys, &a.state.down, SWEEP_MS, sys)
+    };
+    let (say, alive) = match verdict {
+        Verdict::Fine => return true,
+        Verdict::Say(ev) => (ev, true),
+        Verdict::Again(mut miss) => {
+            let removed = sys.put_in_again();
+            miss.removed = removed == Some(true);
+            (HookEvent::Miss(miss), removed.is_some())
+        }
+    };
+    if let Some(a) = lock().as_mut() {
+        if matches!(say, HookEvent::Miss(m) if m.again > 0) {
+            a.watch.put_in(sys.now());
+        }
+        let _ = a.tx.send(say);
+    }
+    alive
+}
+
+/// Windows' own side of the watch, with the hook that is in.
+#[cfg(windows)]
+struct Windows {
+    hook: HHOOK,
+    /// The process last asked about its rights, and the answer: every look asks, a process keeps its rights.
+    rights: std::cell::Cell<Option<(u32, bool)>>,
+}
+
+#[cfg(windows)]
+impl Sys for Windows {
+    fn now(&self) -> u32 {
+        tick()
+    }
+
+    fn last_input(&self) -> Option<u32> {
+        let mut info = LASTINPUTINFO {
+            cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+            dwTime: 0,
+        };
+        // SAFETY: an out pointer to a local whose size is set as the call requires.
+        (unsafe { GetLastInputInfo(&mut info) } != 0).then_some(info.dwTime)
+    }
+
+    fn key(&self, vk: u16) -> (bool, bool) {
+        // SAFETY: GetAsyncKeyState takes a plain virtual-key value and keeps nothing.
+        let s = unsafe { GetAsyncKeyState(vk as i32) } as u16;
+        (s & 0x8000 != 0, s & 1 != 0)
+    }
+
+    fn front(&self) -> Front {
+        match front_pid() {
+            None => Front::Nobody,
+            Some(pid) if pid == std::process::id() => Front::Own,
+            Some(_) => Front::Other,
+        }
+    }
+
+    fn front_higher(&self) -> bool {
+        let Some(pid) = front_pid().filter(|p| *p != std::process::id()) else {
+            return false;
+        };
+        if let Some((_, higher)) = self.rights.get().filter(|(p, _)| *p == pid) {
+            return higher;
+        }
+        let higher = more_rights(pid);
+        self.rights.set(Some((pid, higher)));
+        higher
+    }
+
+    fn put_in_again(&mut self) -> Option<bool> {
+        // SAFETY: the handle this thread put in; the call fails when Windows took the hook out already.
+        let removed = unsafe { UnhookWindowsHookEx(self.hook) } == 0;
+        self.hook = install_hook();
+        (!self.hook.is_null()).then_some(removed)
+    }
+}
+
+/// Whether process `pid` runs with administrator rights and this one does not.
+#[cfg(windows)]
+fn more_rights(pid: u32) -> bool {
+    // SAFETY: GetCurrentProcess returns a pseudo handle that needs no closing.
+    if elevated(unsafe { GetCurrentProcess() }) == Some(true) {
+        return false;
+    }
+    // SAFETY: opens a process by id for its public facts; the handle is closed below, once.
+    unsafe {
+        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if p.is_null() {
+            return GetLastError() == ERROR_ACCESS_DENIED;
+        }
+        // A token this process may not read belongs to one with more rights.
+        let higher = elevated(p).unwrap_or(true);
+        CloseHandle(p);
+        higher
+    }
+}
+
+/// Whether a process runs with administrator rights, or None when its token cannot be read.
+#[cfg(windows)]
+fn elevated(process: HANDLE) -> Option<bool> {
+    // SAFETY: the token is opened for reading, read into a local of its own size, and closed once.
+    unsafe {
+        let mut token: HANDLE = std::ptr::null_mut();
+        if OpenProcessToken(process, TOKEN_QUERY, &mut token) == 0 {
+            return None;
+        }
+        let mut e = TOKEN_ELEVATION { TokenIsElevated: 0 };
+        let mut len = 0;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            (&mut e as *mut TOKEN_ELEVATION).cast(),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut len,
+        );
+        CloseHandle(token);
+        (ok != 0).then_some(e.TokenIsElevated != 0)
+    }
+}
+
+/// Milliseconds since the system started, the clock of `GetLastInputInfo`.
+#[cfg(windows)]
+fn tick() -> u32 {
+    // SAFETY: takes nothing, returns a number.
+    unsafe { GetTickCount() }
+}
+
+/// Whether a keyboard's keys can reach this thread: not in session 0 (services, a start over SSH), and only on the
+/// desktop people see. What cannot be read counts as yes.
+#[cfg(windows)]
+fn has_keyboard() -> bool {
+    // SAFETY: out pointers to locals only; the desktop handle is this thread's own and needs no closing.
+    unsafe {
+        let mut session = u32::MAX;
+        let session =
+            (ProcessIdToSessionId(GetCurrentProcessId(), &mut session) != 0).then_some(session);
+        let mut name = [0u16; 64];
+        let mut len = 0u32;
+        let ok = GetUserObjectInformationW(
+            GetThreadDesktop(GetCurrentThreadId()),
+            UOI_NAME,
+            name.as_mut_ptr().cast(),
+            std::mem::size_of_val(&name) as u32,
+            &mut len,
+        );
+        let end = name.iter().position(|c| *c == 0).unwrap_or(name.len());
+        let desktop = (ok != 0).then(|| String::from_utf16_lossy(&name[..end]));
+        keyboard_at(session, desktop.as_deref())
+    }
+}
+
+#[cfg(windows)]
+fn keyboard_at(session: Option<u32>, desktop: Option<&str>) -> bool {
+    session != Some(0) && desktop.is_none_or(|d| d.eq_ignore_ascii_case("Default"))
+}
+
+#[cfg(windows)]
+const UOI_NAME: i32 = 2;
+
+// Two calls whose windows-sys feature nothing else needs.
+#[cfg(windows)]
+#[link(name = "user32")]
+extern "system" {
+    fn GetThreadDesktop(thread: u32) -> HANDLE;
+    fn GetUserObjectInformationW(
+        object: HANDLE,
+        index: i32,
+        info: *mut std::ffi::c_void,
+        len: u32,
+        needed: *mut u32,
+    ) -> i32;
+}
+
+/// winit asks for the keyboard's raw input for every process that uses it, and a process that does is reported not
+/// to get its own low-level hook's calls while its window is in front. Flare reads no raw keyboard, so it is let go
+/// before a hook goes in. Nothing to let go only makes the call fail.
+#[cfg(windows)]
+fn let_raw_keyboard_go() {
+    let keyboard = RAWINPUTDEVICE {
+        usUsagePage: 1,
+        usUsage: 6,
+        dwFlags: RIDEV_REMOVE,
+        hwndTarget: std::ptr::null_mut(),
+    };
+    // SAFETY: one fully initialised struct and its type's size; removal needs no window.
+    unsafe {
+        RegisterRawInputDevices(&keyboard, 1, std::mem::size_of::<RAWINPUTDEVICE>() as u32);
+    }
+}
+
 #[cfg(windows)]
 fn install_hook() -> HHOOK {
+    let_raw_keyboard_go();
     // SAFETY: `hook_proc` has the HOOKPROC signature; the module handle is this process's own.
     unsafe {
         SetWindowsHookExW(
@@ -1405,6 +1653,115 @@ mod tests {
         assert!(is_busy(&second.unwrap_err()));
         drop(first);
         assert!(take_lock(dir.path()).is_ok(), "let go, it is free again");
+    }
+
+    /// Windows' side for `tend`: Ctrl goes down at every second look and the hook never hears it.
+    #[cfg(windows)]
+    struct Unheard {
+        now: u32,
+        /// What putting it in again answers.
+        answer: Option<bool>,
+        put_in: u32,
+    }
+
+    #[cfg(windows)]
+    impl Sys for Unheard {
+        fn now(&self) -> u32 {
+            self.now
+        }
+        fn last_input(&self) -> Option<u32> {
+            Some(self.now)
+        }
+        fn key(&self, vk: u16) -> (bool, bool) {
+            (vk == LCTRL && self.now / SWEEP_MS % 2 == 1, false)
+        }
+        fn front(&self) -> Front {
+            Front::Own
+        }
+        fn front_higher(&self) -> bool {
+            false
+        }
+        fn put_in_again(&mut self) -> Option<bool> {
+            self.put_in += 1;
+            self.answer
+        }
+    }
+
+    #[cfg(windows)]
+    fn unheard(
+        answer: Option<bool>,
+    ) -> (
+        Mutex<Option<Active>>,
+        Unheard,
+        std::sync::mpsc::Receiver<HookEvent>,
+    ) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let shared = Arc::new(Shared::default());
+        *shared.keys.lock().unwrap() = keys(&[LCTRL, LWIN]);
+        let active = Mutex::new(Some(Active {
+            shared,
+            state: HookState::default(),
+            tx,
+            watch: Watch::new(0),
+        }));
+        let sys = Unheard {
+            now: 0,
+            answer,
+            put_in: 0,
+        };
+        (active, sys, rx)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_hook_that_hears_nothing_is_put_in_again_a_few_times_and_then_said_to_be_deaf() {
+        let (active, mut sys, rx) = unheard(Some(true));
+        for _ in 0..200 {
+            assert!(tend(&active, &mut sys));
+            sys.now += SWEEP_MS;
+        }
+        assert_eq!(sys.put_in, u32::from(crate::keywatch::MAX_AGAIN));
+        let said: Vec<(u8, bool, bool)> = rx
+            .try_iter()
+            .map(|e| match e {
+                HookEvent::Miss(m) => (m.again, m.removed, m.deaf),
+                other => panic!("unexpected {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            said,
+            vec![
+                (1, true, false),
+                (2, true, false),
+                (3, true, false),
+                (0, false, true)
+            ]
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_hook_that_cannot_be_put_in_again_ends_the_pump() {
+        let (active, mut sys, rx) = unheard(None);
+        let mut alive = true;
+        for _ in 0..4 {
+            alive = alive && tend(&active, &mut sys);
+            sys.now += SWEEP_MS;
+        }
+        assert!(!alive);
+        assert!(matches!(rx.try_recv(), Ok(HookEvent::Miss(_))));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn no_hook_goes_in_where_no_keyboard_is() {
+        assert!(keyboard_at(Some(1), Some("Default")));
+        assert!(!keyboard_at(Some(0), Some("Default")), "services and SSH");
+        assert!(
+            !keyboard_at(Some(1), Some("FlareTests")),
+            "a hidden desktop"
+        );
+        assert!(keyboard_at(None, None), "unknown never switches it off");
     }
 
     #[test]

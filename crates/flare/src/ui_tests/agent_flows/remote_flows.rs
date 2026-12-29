@@ -535,6 +535,13 @@ fn remote_status_says_question_while_a_permission_box_is_up() {
     until(&f, "the question", |f| {
         state(f).as_deref() == Some("question")
     });
+    // Its line goes to the opener under its own key (issue #393), never as the question tool's words.
+    until(&f, "the permission line", |f| {
+        ask(f, CtlOp::RemoteStatus).expect("the status")["tabs"][0]["permission_text"]
+            == "Do you want to proceed?"
+    });
+    let v = ask(&f, CtlOp::RemoteStatus).expect("the status");
+    assert!(v["tabs"][0].get("question_text").is_none());
     f.say("C:\\there", W);
     for _ in 0..10 {
         f.step(100);
@@ -572,6 +579,7 @@ fn a_remote_permission_prompt_is_one_question_and_one_notification() {
         live.set_status(HostStatus {
             state: state.into(),
             agent: Some("claude".into()),
+            permission: (state == "question").then(|| "Do you want to proceed?".into()),
             ..HostStatus::default()
         });
         f.ctl.borrow_mut().host_wake();
@@ -599,6 +607,9 @@ fn a_remote_permission_prompt_is_one_question_and_one_notification() {
     assert!(asks(), "a subagent's hook");
     says("question");
     assert!(!live.status_again_wanted());
+    until(&f, "the question in the tooltip", |f| {
+        f.row(1).tip == "mac: /Users/max/p\nQuestion: Do you want to proceed?"
+    });
     print(W);
     print(Q);
     print(W);
