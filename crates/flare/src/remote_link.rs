@@ -2334,8 +2334,8 @@ impl Worker {
     /// call whole: the call goes again without them, and this link sends none after. A refusal for the rate is tried
     /// again. Any other refusal, a broken link or a gone tab ends the take: nothing after that call is sent, since it can
     /// be the rest of a text cut in two, or its Enter, and the first half may never have come (rule 1210: no hole). The
-    /// pastes of all of it are told to the window (rule 224). True when the host took a call with a key, text or a paste in it: something whose echo the polls can wait
-    /// for (rule 1392).
+    /// pastes of all of it are told to the window (rule 224). True when the host took a call with a key, text or a paste
+    /// in it: something whose echo the polls can wait for (rule 1392).
     fn send_typing(
         &mut self,
         link: &mut dyn Link,

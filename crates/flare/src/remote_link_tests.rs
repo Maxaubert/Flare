@@ -903,8 +903,7 @@ fn nothing_goes_after_a_refused_call_of_the_same_take() {
         .unwrap();
     let told = std::cell::RefCell::new(String::new());
     wait_for("the word of it", || {
-        told.borrow_mut()
-            .push_str(&r.live.take_unsent().concat());
+        told.borrow_mut().push_str(&r.live.take_unsent().concat());
         told.borrow().len() == long.len()
     });
     r.writer.write_all(b"y").unwrap();
