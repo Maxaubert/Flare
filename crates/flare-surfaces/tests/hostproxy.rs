@@ -524,10 +524,14 @@ fn a_server_on_one_loopback_address_of_the_host_is_found() {
 /// time, also over a slow ssh.
 #[test]
 fn two_servers_on_one_port_of_the_host_are_told_apart() {
-    let door = door_that(Box::new(|a, c| {
+    // One ssh connection carries both answers, so they come in the order they were asked for, also on a busy PC.
+    let line = Mutex::new(());
+    let door = door_that(Box::new(move |a, c| {
+        let turn = line.lock().unwrap();
         std::thread::sleep(Duration::from_millis(150));
         let _ = c.write_all(&YES);
         let _ = c.write_all(if a[0] == 1 { b"four" } else { b"six6" });
+        drop(turn);
         let _ = c.read(&mut [0u8; 1]);
     }));
     let port = proxy(Arc::new(move || Ok(door)));
