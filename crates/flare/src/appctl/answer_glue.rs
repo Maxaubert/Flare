@@ -2,7 +2,7 @@
 //! window. The call's thread checked the params and the rate (`ctl_app`); here everything that can have changed is
 //! checked again, just before a key is written, and every outcome is logged (`plugin_answer`).
 //!
-//! - **Answer.** The tab is a strip shell tab of this machine where Claude runs, the plugin is still on in the
+//! - **Answer.** The tab is a strip shell tab where Claude runs (on a linked machine too, see below), the plugin is still on in the
 //!   generation that was checked and holds `input`, `tabs` and `sessions`, and this run keeps an actions log. The tab's
 //!   pending question still has the id the caller names, and is of the kind it names. The live rows show a prompt of
 //!   that kind whose digest is the one `tabs.list` gave (`flare_agent::live_prompt`), with the same words. That prompt
@@ -21,6 +21,9 @@
 //!   the plugin and Claude checked again, nobody else typed since the last key, the screen shows that key's result,
 //!   then the next key. Anything else stops the plan with nothing more pressed, logged as refused. While a plan runs
 //!   the tab takes no other answer, message or input from a plugin.
+//! - **A linked machine** (rule 2096). Its Flare reports the question in `remote.status`; the digest, the plan and every
+//!   key's result are read off this window's copy of the screen, with longer waits. A permission prompt there is never
+//!   answered from here, and no key is written while the link is down or silent.
 //! - **Send.** The tab is a Claude tab, here or on a linked machine (rule 2041), that asks nothing, with Claude's prompt
 //!   box on screen and empty (a grey suggestion is empty, rule 2040). The
 //!   log line is written first, then the text goes as a paste; its Enter follows after [`ENTER_AFTER_MS`] only if
@@ -42,6 +45,7 @@ use flare_agent::question::{looks_like_question, prompt_text};
 use flare_ctl::text::clean_text;
 use flare_ctl::{CtlError, Permission, code};
 use flare_term::handle::PluginInput;
+use flare_term::remote_pty::LinkState;
 use serde_json::{Value, json};
 
 use super::{AppCtl, UiMsg};
@@ -49,6 +53,7 @@ use crate::mods_ctl::{ModsMsg, ModsMsgBox};
 use crate::pending_question::{DETAIL_MAX, TEXT_MAX};
 use crate::plugin_answer::{
     self, ANSWER_QUIET_MS, ANSWERED_KEPT, AnswerReq, FORM_RUN_MS, FORM_WAITS, FormRun,
+    REMOTE_FORM_RUN_MS, REMOTE_FORM_WAITS, REMOTE_QUIET_MS,
 };
 use crate::plugin_sessions::ENTER_AFTER_MS;
 
@@ -242,6 +247,11 @@ impl AppCtl {
         m.form_seq += 1;
         let run = m.form_seq;
         let now = Instant::now();
+        let time = if self.hub.is_remote(&tab) {
+            REMOTE_FORM_RUN_MS
+        } else {
+            FORM_RUN_MS
+        };
         m.form_runs.insert(
             tab,
             FormRun {
@@ -254,7 +264,7 @@ impl AppCtl {
                 next: 0,
                 waits: 0,
                 last_key: now,
-                deadline: now + Duration::from_millis(FORM_RUN_MS),
+                deadline: now + Duration::from_millis(time),
             },
         );
         Ok(json!({"running": run}))
@@ -311,7 +321,12 @@ impl AppCtl {
         match check_step(&r.plan, r.next, now.as_ref(), gone) {
             StepCheck::Wait => {
                 r.waits += 1;
-                if r.waits > FORM_WAITS {
+                let most = if self.hub.is_remote(&tab) {
+                    REMOTE_FORM_WAITS
+                } else {
+                    FORM_WAITS
+                };
+                if r.waits > most {
                     let why = if r.next + 1 == r.plan.steps.len() {
                         "the result of the last key is unknown (the screen showed neither the form nor Claude's \
                          prompt box)"
@@ -500,14 +515,41 @@ impl AppCtl {
         self.mods.as_ref().and_then(|m| m.actions_logs.clone())
     }
 
-    /// [`AppCtl::plugin_scope`] for an answer, which only a tab of this machine takes: a remote tab's prompt has no
-    /// hooks' report here to check a digest against.
+    /// [`AppCtl::plugin_scope`] for an answer. A remote tab's machine must answer on a live link now, before every key
+    /// (rule 2096): a link that is down keeps what is typed and would press it later, on whatever shows then.
     fn answer_scope(&self, plugin: &str, tab: &str, generation: u64) -> Result<(), CtlError> {
         self.plugin_scope(plugin, tab, generation)?;
-        if self.hub.is_remote(tab) {
+        if self.hub.is_remote(tab)
+            && self
+                .model
+                .remote_live(tab)
+                .is_none_or(|l| l.silent() || l.link() != LinkState::Live)
+        {
             return Err(refuse(
                 code::UNAVAILABLE,
-                "that tab runs on another machine: its question is answered in its tab, though it takes messages",
+                "the other machine does not answer now, so nothing was pressed",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Whether a plugin may answer the question `q` of `tab`. A remote tab's needs its host's report of it (an older
+    /// Flare there sends none), and a permission prompt there is answered in its tab only (rule 2096).
+    fn answerable(&self, tab: &str, q: &Value) -> Result<(), CtlError> {
+        if !self.hub.is_remote(tab) {
+            return Ok(());
+        }
+        if !self.hub.host_reports_question(tab) {
+            return Err(refuse(
+                code::UNAVAILABLE,
+                "that tab runs on another machine whose Flare does not report its question: answer it in its tab, or \
+                 update Flare there",
+            ));
+        }
+        if !matches!(q["kind"].as_str(), Some("choice" | "review")) {
+            return Err(refuse(
+                code::UNAVAILABLE,
+                "a permission prompt on another machine is answered in its tab only",
             ));
         }
         Ok(())
@@ -566,6 +608,7 @@ impl AppCtl {
             .hub
             .pending_question(tab)
             .ok_or_else(|| refuse(code::NOT_FOUND, "the tab asks nothing now"))?;
+        self.answerable(tab, &pending)?;
         if pending["id"].as_str() != Some(id) {
             return Err(refuse(
                 code::NOT_FOUND,
@@ -616,8 +659,13 @@ impl AppCtl {
                 "that prompt was answered already, so nothing was pressed: list the tabs again",
             ));
         }
+        let quiet = if self.hub.is_remote(tab) {
+            REMOTE_QUIET_MS
+        } else {
+            ANSWER_QUIET_MS
+        };
         if h.last_typed()
-            .is_some_and(|t| t.elapsed() < Duration::from_millis(ANSWER_QUIET_MS))
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(quiet))
         {
             return Err(refuse(
                 code::BUSY,
@@ -782,9 +830,10 @@ impl AppCtl {
     /// (a `tabs.answer` names it), `screen`, the rows the digest covers (the whole box: decide on these, not on the
     /// hooks' `detail`), `detail_cut` when the hooks' preview was cut, and for a permission prompt the `answers` its
     /// choices allow (`allow_once`, `deny`). Only when the live prompt is of the question's kind and has its words;
-    /// never for a tab on another machine.
+    /// for a tab on another machine only a question its host reports and that may be answered from here (rule 2096), read
+    /// off this window's own copy of its screen.
     pub(super) fn add_live_prompt(&self, tab: &str, q: &mut Value) {
-        if self.hub.is_remote(tab) {
+        if self.answerable(tab, q).is_err() {
             return;
         }
         let Some(rows) = self.handle_of(tab).map(|h| h.question_rows()) else {

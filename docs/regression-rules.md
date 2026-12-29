@@ -12355,7 +12355,7 @@ dialog included), with the host's word for its state. That word can be behind, s
 `busy` there. The Enter waits 1200 ms, since the words show only after a trip there and back. A machine that does not
 answer is `unavailable`, checked again before the Enter. `session.read` gives such a tab's live screen rows as `screen`,
 only while Claude runs there (never a shell's rows or the history), since its transcript is on the other machine.
-`tabs.answer` stays for tabs of this machine only: no hook reports the prompt here. Held by
+`tabs.answer` for such a tab: rule 2096. Held by
 `a_message_goes_to_a_remote_claude` (`mods_tests/plugin_answer.rs`) and `sessions_and_reads_are_shaped_and_capped`
 (`relay.rs`). Source: Max, 2026-12-27.
 
@@ -12550,3 +12550,16 @@ behind the person's words. Held by `the_first_prompt_after_early_typing_is_not_a
 remote tab that resumes on its host or is brought back drop what is typed before their session exists: the agent can
 open with a question, and a key from before it was on the screen must not answer it. Held by
 `typing_never_waits_for_a_tab_that_starts_an_agent`.
+
+2096. **A question on a linked machine is answered from here, a permission prompt never.** The host adds the question of
+each hidden session to `remote.status` as `asks`, what its own `tabs.list` gives (id, kind, words, options, multi), since
+the hooks run there. The viewer reads it again from known fields only, cleaned and capped, its options whole or not at all
+(`pending_question::from_host`). The digest, the plan and every key's result are read off this window's own copy of the
+screen, so a host's word that is a poll behind gives no digest and nothing is pressed. Every check of a local answer stays,
+with a trip's time added: 2 s quiet, about 3.6 s for a key's result, 17 s in all (under the bridge's 20 s a call). No key is
+written unless the link is live and not silent, checked before each one: a link that is down keeps what is typed and
+would press it later. `unavailable`, with no digest listed: a permission prompt there, and a host whose older Flare sends
+no `asks`. Held by `a_form_on_a_linked_machine_is_answered_page_by_page`,
+`an_answer_to_a_linked_machine_is_refused_when_it_cannot_be_checked` (`mods_tests/plugin_answer.rs`),
+`a_hosts_question_is_read_again_from_known_fields_only` (`pending_question.rs`) and
+`remote_status_says_the_windows_own_marks_as_words` (`remote_flows.rs`). Source: Max, 2026-12-29.

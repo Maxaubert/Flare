@@ -1905,3 +1905,280 @@ fn the_last_key_is_done_only_when_the_form_is_known_gone() {
 }
 
 mod ask_layout;
+
+/// A Claude on a linked machine that asks the form, its screen drawn by the stand-in, the bridge plugin on.
+struct FarForm {
+    f: Fx,
+    slot: Slot,
+    tab: String,
+    sim: std::cell::RefCell<FormSim>,
+    live: flare_term::remote_pty::RemoteLive,
+    n: std::cell::Cell<u64>,
+}
+
+impl FarForm {
+    fn new() -> Self {
+        let f = fx_with(Opts {
+            saved: vec![("/srv/p", None)],
+            saved_remote: vec![0],
+            ..Opts::default()
+        });
+        f.start_restore_and_wait();
+        let slot = with_fake(&f);
+        let _w = world(&f, |r| {
+            bare_plugin(r, "bridge", &["input", "tabs", "sessions"])
+        });
+        f.ctl
+            .borrow_mut()
+            .set_plugin_helpers(f.dir.path().join("plugins-logs"), "p".into());
+        turn(&f, "bridge", true);
+        bg_up(&f, &slot, "bridge");
+        let tab = f.ids()[0].clone();
+        f.pump_until("the remote session", |f| {
+            f.ctl
+                .borrow()
+                .handle_of(&tab)
+                .is_some_and(|h| h.shell_id().is_some())
+        });
+        let live = f.ctl.borrow().model().remote_live(&tab).unwrap().clone();
+        live.set_link(flare_term::remote_pty::LinkState::Live);
+        let far = Self {
+            f,
+            slot,
+            tab,
+            sim: std::cell::RefCell::new(FormSim {
+                cursor: 1,
+                ..FormSim::default()
+            }),
+            live,
+            n: std::cell::Cell::new(1000),
+        };
+        far.sim.borrow_mut().seen = written(&far.f, "/srv/p").len();
+        far.show(&far.sim.borrow().rows());
+        far
+    }
+
+    fn show(&self, rows: &[String]) {
+        let h = self.f.ctl.borrow().handle_of(&self.tab).unwrap();
+        feed(&h, &paint(rows));
+    }
+
+    /// The host's `remote.status` of the tab, read as the link reads it.
+    fn host_says(&self, asks: Value) {
+        let mut t = json!({"tab": "h1", "state": "question", "kind": "claude", "question_text": asks["text"]});
+        if asks.is_object() {
+            t["asks"] = asks;
+        }
+        let st = crate::remote_status::status_of(&json!({"tabs": [t]}), "h1").unwrap();
+        self.live.set_status(st);
+        self.f.ctl.borrow_mut().host_wake();
+        self.f.pump();
+    }
+
+    /// The host's own reading of the page `screen` shows, as question number `seq`.
+    fn host_asks(&self, seq: u64, screen: crate::pending_question::Screen) -> Value {
+        let hook = crate::pending_question::HookQuestion::from_params(&form_report());
+        let q = crate::pending_question::pending_json("h1", 5, seq, screen, hook.as_ref());
+        self.host_says(q.clone());
+        q
+    }
+
+    /// The tab's question as the bridge plugin lists it now.
+    fn listed(&self) -> Value {
+        std::thread::sleep(Duration::from_millis(120)); // sync-ok: test code only
+        self.f.pump();
+        self.n.set(self.n.get() + 1);
+        let v = bg_call(
+            &self.f,
+            &self.slot,
+            "bridge",
+            self.n.get(),
+            "tabs.list",
+            json!({}),
+        );
+        v["result"]["tabs"]
+            .as_array()
+            .and_then(|a| a.iter().find(|t| t["id"] == self.tab.as_str()))
+            .map(|t| t["question"].clone())
+            .unwrap_or(Value::Null)
+    }
+
+    /// A `tabs.answer` for the listed question `q` while the stand-in takes the keys; `each` runs after each of them.
+    fn answer(&self, q: &Value, more: Value, each: impl Fn(&Self)) -> Value {
+        std::thread::sleep(Duration::from_millis(
+            crate::plugin_answer::REMOTE_QUIET_MS + 50,
+        )); // sync-ok: test code only
+        let mut p =
+            json!({"tab": self.tab, "id": q["id"], "digest": q["digest"], "kind": q["kind"]});
+        for (k, v) in more.as_object().unwrap() {
+            p[k] = v.clone();
+        }
+        self.n.set(self.n.get() + 1);
+        let n = self.n.get();
+        bg_message(
+            &self.f,
+            &self.slot,
+            "bridge",
+            &json!({"t": "call", "id": n, "method": "tabs.answer", "params": p}).to_string(),
+        );
+        let mut got = None;
+        self.f.pump_until("the answer's reply", |f| {
+            let all = written(f, "/srv/p");
+            if self.sim.borrow_mut().take(&all) {
+                let rows = self.sim.borrow().rows();
+                self.show(&rows);
+                each(self);
+            }
+            got = bg_posts(&self.slot, "bridge")
+                .into_iter()
+                .find(|v| v["t"] == "reply" && v["id"] == n);
+            got.is_some()
+        });
+        got.unwrap()
+    }
+
+    fn keys(&self) -> Vec<u8> {
+        written(&self.f, "/srv/p")
+    }
+}
+
+/// Rule 2096: a whole form on a linked machine is answered page by page from here: the host reports each question with
+/// its options, the digest and every key's result are read off this window's copy of the screen.
+#[test]
+fn a_form_on_a_linked_machine_is_answered_page_by_page() {
+    use crate::pending_question::Screen;
+    let far = FarForm::new();
+    far.host_asks(1, Screen::Choice(Q_COLOR));
+    let q = far.listed();
+    assert!(q["digest"].is_string(), "{q}");
+    assert_eq!(q["options"], json!([{"label": "Red"}, {"label": "Blue"}]));
+    let v = far.answer(&q, json!({"label": "Blue"}), |_| ());
+    assert_eq!(v["result"]["key"], 2, "{v}");
+    far.f
+        .pump_until("the digit", |_| far.keys().ends_with(b"2"));
+    let all = far.keys();
+    far.sim.borrow_mut().take(&all);
+    let rows = far.sim.borrow().rows();
+    far.show(&rows);
+    // The host's word is a poll behind the screen: the old question has no digest, and answering it presses nothing.
+    let behind = far.listed();
+    assert!(behind["digest"].is_null(), "{behind}");
+    let v = far.answer(&q, json!({"label": "Red"}), |_| ());
+    assert_eq!(code_of_reply(&v), "not_found", "{v}");
+    assert_eq!(far.keys(), all);
+
+    far.host_asks(2, Screen::Choice(Q_FEATURES));
+    let q = far.listed();
+    let v = far.answer(
+        &q,
+        json!({"labels": ["Free text", "single choice"]}),
+        |_| (),
+    );
+    assert_eq!(v["result"]["answered"], true, "{v}");
+    assert_eq!(&far.keys()[all.len()..], b" \x1b[B\x1b[B \x1b[C");
+
+    far.host_asks(3, Screen::Choice(Q_NAME));
+    let q = far.listed();
+    let v = far.answer(&q, json!({"text": "Dot run one"}), |_| ());
+    assert_eq!(v["result"]["answered"], true, "{v}");
+
+    far.host_asks(3, Screen::Review);
+    let q = far.listed();
+    assert_eq!(q["complete"], true, "{q}");
+    let v = far.answer(&q, json!({"action": "submit", "form": q["form"]}), |_| ());
+    assert_eq!(v["result"]["answered"], true, "{v}");
+    assert!(far.sim.borrow().done);
+}
+
+/// Rule 2096: nothing is pressed for a host that does not report its question, for a permission prompt, on a link that
+/// is down or silent, or twice for one prompt; a machine that falls silent in the middle of a form stops it there.
+#[test]
+fn an_answer_to_a_linked_machine_is_refused_when_it_cannot_be_checked() {
+    use crate::pending_question::Screen;
+    use flare_term::remote_pty::LinkState;
+    let far = FarForm::new();
+    let start = far.keys();
+    // An older Flare there: its words only.
+    far.host_says(json!(null));
+    let ask = far.host_asks(1, Screen::Choice(Q_COLOR));
+    let q = far.listed();
+    assert!(q["digest"].is_string(), "{q}");
+    let old = json!({"tabs": [{"tab": "h1", "state": "question", "kind": "claude", "question_text": Q_COLOR}]});
+    far.live
+        .set_status(crate::remote_status::status_of(&old, "h1").unwrap());
+    far.f.ctl.borrow_mut().host_wake();
+    far.f.pump();
+    assert!(far.listed()["digest"].is_null());
+    let v = far.answer(&q, json!({"label": "Red"}), |_| ());
+    assert_eq!(code_of_reply(&v), "unavailable", "{v}");
+    // A permission prompt there, on the screen and in the host's word.
+    let bash = crate::pending_question::HookQuestion::from_params(
+        &json!({"kind": "permission", "tool": "Bash", "detail": "echo hi"}),
+    );
+    far.show(&prompt("echo hi"));
+    far.host_says(crate::pending_question::pending_json(
+        "h1",
+        5,
+        9,
+        Screen::Permission("Do you want to proceed?"),
+        bash.as_ref(),
+    ));
+    let p = far.listed();
+    assert_eq!(p["kind"], "permission", "{p}");
+    assert!(p["digest"].is_null() && p["answers"].is_null(), "{p}");
+    let mut named = p.clone();
+    named["digest"] = q["digest"].clone();
+    let v = far.answer(
+        &named,
+        json!({"answer": "allow_once", "tool": "Bash"}),
+        |_| (),
+    );
+    assert_eq!(code_of_reply(&v), "unavailable", "{v}");
+    // The link is down, then the machine silent.
+    let rows = far.sim.borrow().rows();
+    far.show(&rows);
+    far.host_says(ask.clone());
+    far.live.set_link(LinkState::Down);
+    let v = far.answer(&q, json!({"label": "Red"}), |_| ());
+    assert_eq!(code_of_reply(&v), "unavailable", "{v}");
+    far.live.set_link(LinkState::Live);
+    far.live.set_silent(true);
+    let v = far.answer(&q, json!({"label": "Red"}), |_| ());
+    assert_eq!(code_of_reply(&v), "unavailable", "{v}");
+    far.live.set_silent(false);
+    assert_eq!(far.keys(), start, "nothing was pressed so far");
+    // Answered once; the same prompt again is refused.
+    far.host_says(ask.clone());
+    let q = far.listed();
+    let v = far.answer(&q, json!({"label": "Red"}), |_| ());
+    assert_eq!(v["result"]["key"], 1, "{v}");
+    far.show(&rows);
+    far.host_says(ask);
+    let v = far.answer(&q, json!({"label": "Red"}), |far| far.show(&rows));
+    assert_eq!(code_of_reply(&v), "not_found", "{v}");
+    let pressed = far.keys();
+    assert_eq!(pressed.len(), start.len() + 1);
+    // The machine falls silent after the first key of a form answer.
+    {
+        let mut s = far.sim.borrow_mut();
+        s.page = 1;
+        s.cursor = 1;
+        s.seen = pressed.len();
+    }
+    let rows = far.sim.borrow().rows();
+    far.show(&rows);
+    far.host_asks(2, Screen::Choice(Q_FEATURES));
+    let q = far.listed();
+    let v = far.answer(&q, json!({"labels": ["Free text"]}), |far| {
+        far.live.set_silent(true);
+    });
+    assert_eq!(code_of_reply(&v), "not_found", "{v}");
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("does not answer now"),
+        "{v}"
+    );
+    assert_eq!(far.keys().len(), pressed.len() + 3, "one arrow key only");
+}

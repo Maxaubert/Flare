@@ -250,9 +250,138 @@ pub fn pending_json(
     v
 }
 
+/// The question a linked machine says one of its tabs waits on (`asks` in `remote.status`, rule 2096), built again from
+/// the known fields only, each cleaned and capped here: the host's words are outside words. None when it has no usable
+/// id or kind. Its options and lists come whole or not at all, since an answer may press an option's number.
+pub fn from_host(v: &Value) -> Option<Value> {
+    // A text the host cut ends in "..." past its cap: cleaned again it must stay the same words.
+    let text = |v: &Value, key: &str, max: usize| text_field(v, key, max + 3);
+    let id = v["id"].as_str().filter(|i| {
+        !i.is_empty() && i.len() <= 40 && i.bytes().all(|b| b.is_ascii_alphanumeric())
+    })?;
+    let kind = v["kind"]
+        .as_str()
+        .filter(|k| ["choice", "review", "permission", "unknown"].contains(k))?;
+    let mut q = json!({"id": id, "kind": kind});
+    for (key, max) in [
+        ("text", TEXT_MAX),
+        ("tool", TOOL_MAX),
+        ("detail", DETAIL_MAX),
+    ] {
+        if let Some(t) = text(v, key, max) {
+            q[key] = json!(t);
+        }
+    }
+    if kind == "choice"
+        && let Some(multi) = v["multi"].as_bool()
+        && let Some(options) = v["options"].as_array().filter(|o| o.len() <= OPTIONS_MAX)
+        && let Some(options) = options
+            .iter()
+            .map(|o| {
+                let mut out = json!({"label": text(o, "label", LABEL_MAX)?});
+                if let Some(d) = text(o, "description", DESCRIPTION_MAX) {
+                    out["description"] = json!(d);
+                }
+                Some(out)
+            })
+            .collect::<Option<Vec<_>>>()
+    {
+        q["options"] = json!(options);
+        q["multi"] = json!(multi);
+        if let (Some(i), Some(n)) = (v["index"].as_u64(), v["total"].as_u64())
+            && 1 <= i
+            && i <= n
+            && n <= QUESTIONS_MAX as u64
+        {
+            q["index"] = json!(i);
+            q["total"] = json!(n);
+        }
+    }
+    if kind == "review" {
+        for (key, max) in [("questions", TEXT_MAX), ("headers", LABEL_MAX)] {
+            if let Some(all) = v[key].as_array().filter(|a| a.len() <= QUESTIONS_MAX)
+                && let Some(all) = all
+                    .iter()
+                    .map(|t| {
+                        t.as_str()
+                            .map(|t| clean_text(t, max + 3))
+                            .filter(|t| !t.is_empty())
+                    })
+                    .collect::<Option<Vec<_>>>()
+            {
+                q[key] = json!(all);
+            }
+        }
+    }
+    Some(q)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Rule 2096: what this end reports comes out the same on the other end, cut words too; anything else is dropped,
+    /// and options come whole or not at all.
+    #[test]
+    fn a_hosts_question_is_read_again_from_known_fields_only() {
+        let long = format!("{} b", "a".repeat(TEXT_MAX - 1));
+        let hook = HookQuestion::from_params(&json!({"kind": "choice", "questions": [
+            {"text": long, "header": "Long", "options": [{"label": "Red", "description": "warm"}, {"label": "Blue"}]},
+            {"text": "Which size?", "options": [{"label": "S"}, {"label": "L"}], "multi": true},
+        ]}));
+        for screen in [
+            Screen::Choice(&long),
+            Screen::Choice("Which size?"),
+            Screen::Review,
+            Screen::Unknown,
+        ] {
+            let q = pending_json("t1", 5, 1, screen, hook.as_ref());
+            assert_eq!(from_host(&q), Some(q));
+        }
+        let bash = HookQuestion::from_params(
+            &json!({"kind": "permission", "tool": "Bash", "detail": "ls"}),
+        );
+        let q = pending_json("t1", 5, 1, Screen::Permission("Go on?"), bash.as_ref());
+        assert_eq!(from_host(&q), Some(q));
+
+        let dirty = from_host(
+            &json!({"id": "q1", "kind": "choice", "text": "a\u{1b}[31m\nb", "digest": "d1",
+            "screen": ["x"], "answers": ["allow_once"], "multi": false, "index": 9, "total": 2,
+            "options": [{"label": "Red", "extra": 1}]}),
+        )
+        .unwrap();
+        assert_eq!(
+            dirty,
+            json!({"id": "q1", "kind": "choice", "text": "a [31m b", "options": [{"label": "Red"}], "multi": false})
+        );
+        let many: Vec<Value> = (0..=OPTIONS_MAX)
+            .map(|i| json!({"label": format!("o{i}")}))
+            .collect();
+        for bad in [
+            json!([{"label": "Red"}, {"label": ""}]),
+            json!(many),
+            json!("Red"),
+        ] {
+            let q =
+                from_host(&json!({"id": "q1", "kind": "choice", "multi": false, "options": bad}))
+                    .unwrap();
+            assert!(
+                q.get("options").is_none() && q.get("multi").is_none(),
+                "{q}"
+            );
+        }
+        for bad in [
+            json!(null),
+            json!("q1"),
+            json!({"kind": "choice"}),
+            json!({"id": "", "kind": "choice"}),
+            json!({"id": "q 1", "kind": "choice"}),
+            json!({"id": "q".repeat(41), "kind": "choice"}),
+            json!({"id": "q1", "kind": "run"}),
+        ] {
+            assert_eq!(from_host(&bad), None, "{bad}");
+        }
+    }
 
     fn ask_params() -> Value {
         json!({"kind": "choice", "questions": [

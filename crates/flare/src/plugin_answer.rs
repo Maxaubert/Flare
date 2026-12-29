@@ -41,6 +41,11 @@ pub const FORM_STEP_MS: u64 = 120;
 pub const FORM_WAITS: u32 = 12;
 /// How long a whole form answer may run (ms); past it the answer stops and the tab is free again.
 pub const FORM_RUN_MS: u64 = 12_000;
+/// The same three for a tab on a linked machine (rule 2096), where each key's result shows only after a trip there and
+/// back. The run stays under the session bridge's 20 s for one call.
+pub const REMOTE_QUIET_MS: u64 = 2000;
+pub const REMOTE_FORM_WAITS: u32 = 30;
+pub const REMOTE_FORM_RUN_MS: u64 = 17_000;
 
 /// A form answer being typed into a tab (several ticks, a typed answer, the review): its plan, made from one reading of
 /// the screen and logged before its first key, and how far it got. While one runs, the tab takes no other answer,

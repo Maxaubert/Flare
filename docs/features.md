@@ -4582,3 +4582,6 @@ Rules 1989 to 2025. Spec: `docs/superpowers/specs`, the design round of 2026-12-
 
 - Type or paste text into a new or restored terminal tab at once: what you type before the shell is ready goes to it,
   in order. A tab that starts an agent does not keep it.
+
+- Session bridge: a question of a Claude session on a linked computer can be answered too (one option, several, a typed
+  answer, Submit). Both computers need this version. A permission prompt there is still answered in its tab.

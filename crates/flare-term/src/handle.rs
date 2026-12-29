@@ -46,7 +46,7 @@ pub enum PluginInput<'a> {
     Enter,
     /// One digit key, 1 to 9, that picks a numbered choice of the question on screen (`tabs.answer`, session bridge
     /// phase 3): typed as a key, never a paste. Only the app's answer path sends it, after it read the choices on
-    /// screen; anything outside 1 to 9 writes nothing.
+    /// screen; anything outside 1 to 9 writes nothing. On a remote tab it crosses the link as typed text (rule 2096).
     Choose(u8),
     /// One key of a form answer (`tabs.answer` with several answers, a typed answer or the review; session bridge
     /// forms): an arrow, Space or Enter, encoded with the tab's cursor-key mode. Only the app's answer path sends it,
@@ -1017,7 +1017,7 @@ impl TermHandle {
                 self.sh.mark_typed();
             }
             PluginInput::Choose(n) => {
-                if !(1..=9).contains(&n) || self.is_remote() {
+                if !(1..=9).contains(&n) {
                     return false;
                 }
                 self.sh.finish_reveal();
@@ -1026,9 +1026,6 @@ impl TermHandle {
                 self.sh.mark_typed();
             }
             PluginInput::Key(k) => {
-                if self.is_remote() {
-                    return false;
-                }
                 let bytes = k.bytes(self.mode().app_cursor);
                 self.sh.finish_reveal();
                 self.sh.snap_to_bottom();
@@ -1039,7 +1036,6 @@ impl TermHandle {
                 if text.is_empty()
                     || text.chars().count() > flare_agent::form_widget::TEXT_MAX
                     || text.chars().any(char::is_control)
-                    || self.is_remote()
                 {
                     return false;
                 }

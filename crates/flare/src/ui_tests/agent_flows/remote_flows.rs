@@ -500,13 +500,32 @@ fn remote_status_says_the_windows_own_marks_as_words() {
     assert_eq!(t["kind"], "claude");
     assert_eq!(t["folder"], "C:\\there");
     assert_eq!(t["sized"], "viewer", "its opener sizes it from birth");
-    assert!(t.get("question_text").is_none());
+    assert!(t.get("question_text").is_none() && t.get("asks").is_none());
+    // A hidden session's own hooks report what it asks, and its opener gets the whole question (rule 2096).
+    let report = crate::pending_question::HookQuestion::from_params(
+        &serde_json::json!({"kind": "choice", "questions": [{"text": "Pick a colour?", "options": [{"label": "Red"}, {"label": "Blue"}]}]}),
+    );
+    let hooks = CtlOp::HookQuestion {
+        tab: id.clone(),
+        question: report.expect("a report"),
+        plan: None,
+    };
+    ask(&f, hooks).expect("the report");
     f.say("C:\\there", Q);
     f.say("C:\\there", &paint_owned(&screens("run2-01-question-1")));
     until(&f, "the question's words", |f| {
         let v = ask(f, CtlOp::RemoteStatus).expect("the status");
         v["tabs"][0]["state"] == "question" && v["tabs"][0]["question_text"] == "Pick a colour?"
     });
+    let v = ask(&f, CtlOp::RemoteStatus).expect("the status");
+    let st = crate::remote_status::status_of(&v, &id).expect("read by the opener");
+    let asks = st.asks.expect("the question");
+    assert_eq!(asks, v["tabs"][0]["asks"], "nothing lost on the way");
+    assert_eq!(asks["text"], "Pick a colour?");
+    assert_eq!(
+        asks["options"],
+        serde_json::json!([{"label": "Red"}, {"label": "Blue"}])
+    );
     // The words go to the opener only: nothing is said to Sonara on this machine (rule 1304).
     for _ in 0..10 {
         f.step(100);

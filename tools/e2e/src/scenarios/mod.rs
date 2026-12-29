@@ -657,6 +657,12 @@ pub const ALL: &[Scenario] = &[
         limit_secs: 300,
     },
     Scenario {
+        name: "remoteAnswer",
+        group: "ctl",
+        run: remote::remote_answer,
+        limit_secs: 300,
+    },
+    Scenario {
         name: "remoteOpen",
         group: "ctl",
         run: remote::remote_open,

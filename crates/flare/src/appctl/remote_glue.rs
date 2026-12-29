@@ -490,6 +490,11 @@ impl AppCtl {
                             let p: String = p.chars().take(QUESTION_MAX).collect();
                             v["permission_text"] = json!(p);
                         }
+                        // Rule 2096: the whole question with its options, so the opener's plugins can answer it. Its key
+                        // also tells the viewer that this host reports it: an older host has none.
+                        if let Some(q) = self.hub.pending_question(id) {
+                            v["asks"] = q;
+                        }
                     }
                     Some(TabState::Failed) => {
                         if let Some(k) = self.hub.failed_kind(id) {

@@ -231,6 +231,9 @@ pub struct HostStatus {
     /// The host answers `remote.compact` (rule 1581): its status carries `context`, null or not. An older host has
     /// neither, and its tabs get no Compact row.
     pub compact: bool,
+    /// The question the tab waits on as the host's `tabs.list` gives it (its id, options and the rest its hooks
+    /// reported), read and cleaned by the viewer's `pending_question::from_host` (rule 2096). None from an older host.
+    pub asks: Option<serde_json::Value>,
 }
 
 /// What a remote tab has reached, shared by its link (which writes it) and the window (which saves it in `tabs.json`):

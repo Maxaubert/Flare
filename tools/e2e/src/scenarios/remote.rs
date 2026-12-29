@@ -1099,3 +1099,228 @@ fn ui_on(ctx: &mut Ctx, host: &mut App, alpha: &Path) -> Result<(), String> {
     ctx.ok(quit, "the viewer quits");
     Ok(())
 }
+
+// ---- rule 2096: `remoteAnswer`, a plugin on the viewer answers a form that a session on the host asks ----
+
+/// The stand-in Claude's form, drawn as Claude Code draws it and moved by the keys that reach it: the hooks' report goes
+/// through the real `flare-mcp`, as Claude Code's own hook does. Then a permission prompt, which nothing may answer.
+const ANSWER_FORM: &str = r#"param([string]$Mcp)
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
+$e = [string][char]27; $bell = [string][char]7
+function Hook($state) { [Console]::Write($e + ']777;flare-agent;state=' + $state + $bell) }
+function Tell($json) {
+  $f = [IO.Path]::GetTempFileName(); [IO.File]::WriteAllText($f, $json)
+  cmd /c "`"$Mcp`" --hook-context --question < `"$f`"" | Out-Null
+  Remove-Item $f
+}
+$line = [string][char]0x2500 * 60
+$page = 0; $cur = 1; $color = ''; $name = ''; $typed = ''; $ticks = @($false, $false, $false)
+$feat = @('Single choice', 'Multi select', 'Free text')
+function Row($n, $words) { $m = if ($script:cur -eq $n) { [string][char]0x276F } else { ' ' }; "$m $n. $words" }
+function Box($on) { if ($on) { [string][char]0x2612 } else { [string][char]0x2610 } }
+function Show($rows) { [Console]::Write($e + '[2J' + $e + '[3J' + $e + '[H' + ($rows -join "`r`n")) }
+function Paint {
+  $any = $ticks -contains $true
+  $r = @(([string][char]0x276F + ' Test the link with a form.'), $line,
+    ([string][char]0x2190 + "  $(Box $color) Color  $(Box $any) Features  $(Box $name) Name  " + [char]0x2714 + ' Submit  ' + [char]0x2192), '')
+  $foot = @('', 'Enter to select ' + [char]0xB7 + ' Tab/Arrow keys to navigate ' + [char]0xB7 + ' Esc to cancel')
+  if ($page -eq 0) {
+    $r += @('Pick a color?', '', (Row 1 'Red'), (Row 2 'Blue'), (Row 3 'Type something.'), $line, (Row 4 'Chat about this')) + $foot
+  } elseif ($page -eq 1) {
+    $r += @('Which features?', '')
+    for ($i = 0; $i -lt 3; $i++) { $r += Row ($i + 1) ($(if ($ticks[$i]) { '[' + [char]0x2714 + '] ' } else { '[ ] ' }) + $feat[$i]) }
+    $r += @((Row 4 '[ ] Type something'), $(if ($cur -eq 5) { '  ' + [char]0x276F + ' Next' } else { '     Next' }), $line, '  5. Chat about this') + $foot
+  } elseif ($page -eq 2) {
+    $r += @('What is its name?', '', (Row 1 'Bridge test'), (Row 2 'Form test'), (Row 3 $(if ($typed) { $typed } else { 'Type something.' })), $line, (Row 4 'Chat about this')) + $foot
+  } else {
+    $dot = ' ' + [char]0x25CF + ' '; $to = '   ' + [char]0x2192 + ' '
+    $picked = @(0..2 | Where-Object { $ticks[$_] } | ForEach-Object { $feat[$_] }) -join ', '
+    $r += @('Review your answers', '', ($dot + 'Pick a color?'), ($to + $color), ($dot + 'Which features?'), ($to + $picked),
+      ($dot + 'What is its name?'), ($to + $name), '', 'Ready to submit your answers?', '', (Row 1 'Submit answers'), (Row 2 'Cancel'))
+  }
+  Show $r
+}
+Hook 'working'
+Tell '{"hook_event_name":"PreToolUse","tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Pick a color?","header":"Color","multiSelect":false,"options":[{"label":"Red"},{"label":"Blue"}]},{"question":"Which features?","header":"Features","multiSelect":true,"options":[{"label":"Single choice"},{"label":"Multi select"},{"label":"Free text"}]},{"question":"What is its name?","header":"Name","multiSelect":false,"options":[{"label":"Bridge test"},{"label":"Form test"}]}]}}'
+Hook 'question'
+Paint
+while ($page -lt 4) {
+  $k = [Console]::ReadKey($true); $c = $k.KeyChar
+  $text = $page -eq 2 -and $cur -eq 3
+  if ($k.Key -eq 'DownArrow') { $cur = [Math]::Min($cur + 1, $(if ($page -eq 1) { 5 } elseif ($page -eq 3) { 2 } else { 3 })) }
+  elseif ($k.Key -eq 'UpArrow') { $cur = [Math]::Max($cur - 1, 1) }
+  elseif ($k.Key -eq 'RightArrow') { $page++; $cur = 1 }
+  elseif ($k.Key -eq 'Enter') {
+    if ($text -and $typed) { $name = $typed; $page = 3; $cur = 1 }
+    elseif ($page -eq 1 -and $cur -eq 5) { $page = 2; $cur = 1 }
+    elseif ($page -eq 3) { $page = 4 }
+  }
+  elseif ($text) { $typed += $c }
+  elseif ($page -eq 0 -and '12'.Contains([string]$c)) { $color = @('Red', 'Blue')[[int][string]$c - 1]; $page = 1; $cur = 1 }
+  elseif ($page -eq 1 -and $c -eq ' ' -and $cur -le 3) { $ticks[$cur - 1] = -not $ticks[$cur - 1] }
+  if ($page -lt 4) { Paint }
+}
+Hook 'working'
+$all = "GOT color=$color ticks=$($ticks -join '/') name=$name last=$cur"
+Show @($all, '', $line, ([string][char]0x276F + ' '), $line)
+Start-Sleep -Seconds 4
+Tell '{"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"echo hi"}}'
+Hook 'question'
+Show @($all, '', $line, ' Bash command', '', '   echo hi', '', ' Do you want to proceed?', (' ' + [char]0x276F + ' 1. Yes'), '   2. No', '', (' Esc to cancel ' + [char]0xB7 + ' Tab to amend'))
+$n = 0
+while ($true) { $k = [Console]::ReadKey($true); $n++; [Console]::Write("PRESSED $n ") }
+"#;
+
+/// The viewer's plugin: it answers each page of the form as `tabs.list` gives it, then tries the permission prompt.
+const ANSWER_PAGE: &str = r#"<!doctype html><script>
+const log = []; let form = null, tried = false, busy = false, lastDigest = null;
+const keep = () => window.flare.call('storage.set', { value: { log } }).catch(() => {});
+async function look() {
+  if (busy) return; busy = true;
+  try {
+    const { tabs } = await window.flare.call('tabs.list', {});
+    const t = tabs.find((t) => t.question);
+    const q = t && t.question;
+    if (!q) return;
+    if (q.kind === 'permission' && !tried) {
+      tried = true;
+      let r;
+      try { r = await window.flare.call('tabs.answer', { tab: t.id, id: q.id, digest: lastDigest, kind: 'permission', answer: 'allow_once', tool: q.tool || 'Bash' }); }
+      catch (e) { r = { code: e.code, message: e.message }; }
+      log.push({ kind: 'permission', digest: q.digest || null, answers: q.answers || null, r });
+      return keep();
+    }
+    if (!q.digest || q.digest === lastDigest) return;
+    const p = { tab: t.id, id: q.id, digest: q.digest, kind: q.kind };
+    if (q.kind === 'review') Object.assign(p, { action: 'submit', form: q.form });
+    else if (q.multi) p.labels = ['Free text', 'Single choice'];
+    else if (q.text === 'What is its name?') p.text = 'Over the link';
+    else p.label = 'Blue';
+    let r;
+    try { r = await window.flare.call('tabs.answer', p); lastDigest = q.digest; }
+    catch (e) { r = { code: e.code, message: e.message }; }
+    log.push({ kind: q.kind, text: q.text || null, r });
+    await keep();
+  } catch (e) { log.push({ failed: String(e && (e.message || e)) }); await keep(); }
+  finally { busy = false; }
+}
+setInterval(look, 700);
+</script>"#;
+
+const ANSWER_ID: &str = "answertest";
+
+fn answer_plugin(profile: &Path) -> Result<(), String> {
+    let folder = profile.join("plugins").join(ANSWER_ID);
+    let perms = ["input", "tabs", "sessions"];
+    let home = "https://example.com/answertest";
+    let manifest = json!({
+        "id": ANSWER_ID, "name": "Answer test", "version": "1.0.0", "protocol": 2,
+        "description": "The remoteAnswer scenario's plugin.", "author": "flare-e2e", "homepage": home,
+        "permissions": perms, "background": "bg.html",
+    });
+    let on = json!({"version": 1, "mods": {ANSWER_ID: {
+        "on": true, "permissions": perms, "author": "flare-e2e", "homepage": home,
+    }}});
+    std::fs::create_dir_all(&folder)
+        .and_then(|()| std::fs::write(folder.join("plugin.json"), manifest.to_string()))
+        .and_then(|()| std::fs::write(folder.join("bg.html"), ANSWER_PAGE))
+        .and_then(|()| std::fs::write(profile.join("mods.json"), on.to_string()))
+        .map_err(|e| format!("install the test plugin: {e}"))
+}
+
+/// `remoteAnswer` (rule 2096): a session on the host asks a form of three questions, and a plugin on the viewer answers
+/// it whole over the link: one option, two ticks, typed words, Submit. The permission prompt after it gets no digest,
+/// and an answer to it is refused with no key written.
+pub fn remote_answer(ctx: &mut Ctx) -> Result<(), String> {
+    let alpha = ctx.ensure_world().alpha.clone();
+    let mut host = ctx.launch(Launch {
+        folders: vec![alpha.clone()],
+        ..Launch::default()
+    })?;
+    let r = answer_on(ctx, &mut host, &alpha);
+    let left = host.close();
+    ctx.ok(left, "the host quits by itself");
+    r
+}
+
+fn answer_on(ctx: &mut Ctx, host: &mut App, alpha: &Path) -> Result<(), String> {
+    prompt(host)?;
+    let world = ctx.new_world();
+    answer_plugin(&world.profile)?;
+    let exe = ctx.exe.clone();
+    let mcp = exe.with_file_name("flare-mcp.exe");
+    if !mcp.is_file() {
+        return Err(format!("build flare-mcp first: {}", mcp.display()));
+    }
+    let script = host.profile.join("answer-form.ps1");
+    std::fs::write(&script, ANSWER_FORM).map_err(|e| format!("write the form: {e}"))?;
+    let mut a = ctx.launch_in(
+        &world,
+        Launch {
+            env: viewer_env(&exe, &host.profile, alpha, true),
+            ..Launch::default()
+        },
+    )?;
+    let store = world
+        .profile
+        .join("plugins-storage")
+        .join(format!("{ANSWER_ID}.json"));
+    let log = || -> Vec<Value> {
+        std::fs::read_to_string(&store)
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .and_then(|v| v["log"].as_array().cloned())
+            .unwrap_or_default()
+    };
+    let done = (|| -> Result<(), String> {
+        front_rows_until(ctx, &mut a, "the host's prompt in the remote tab", |t| {
+            t.contains("PS ")
+        })?;
+        type_line(&mut a, &agent_proc::command(&host.profile)?)?;
+        pass(ctx, agent_proc::SETTLE_MS);
+        type_line(
+            &mut a,
+            &format!(
+                "Set-ExecutionPolicy -Scope Process Bypass -Force; & '{}' '{}'",
+                script.display(),
+                mcp.display()
+            ),
+        )?;
+        let got = front_rows_within(ctx, &mut a, "the whole form answered", 90_000, |t| {
+            t.contains("GOT color=")
+        });
+        for l in log() {
+            println!("    the plugin: {l}");
+        }
+        ctx.ok(
+            got?.contains("GOT color=Blue ticks=True/False/True name=Over the link last=1"),
+            "the form on the host got the option, the two ticks, the typed words and Submit",
+        );
+        let tried = ctx.until(
+            "the plugin tries the permission prompt",
+            30_000,
+            &mut || log().iter().any(|l| l["kind"] == "permission"),
+        );
+        let p = log().into_iter().find(|l| l["kind"] == "permission");
+        ctx.ok(
+            tried
+                && p.as_ref().is_some_and(|p| {
+                    p["digest"].is_null()
+                        && p["answers"].is_null()
+                        && p["r"]["code"] == "unavailable"
+                }),
+            format!("a permission prompt on the host is refused, with no digest ({p:?})"),
+        );
+        pass(ctx, 2_000);
+        let rows = super::input_b::rows(&mut a);
+        ctx.ok(
+            rows.contains("Do you want to proceed?") && !rows.contains("PRESSED"),
+            "and no key reached it",
+        );
+        Ok(())
+    })();
+    let quit = a.close();
+    done?;
+    ctx.ok(quit, "the viewer quits");
+    Ok(())
+}
