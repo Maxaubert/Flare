@@ -180,6 +180,8 @@ fn write_pictures() {
         link(&f, &live, LinkState::Live);
         link(&f, &live, LinkState::Down);
         wait(&f, 1300);
+        // The terminal's own ground in place of the tests' red grid.
+        f.h.comp.set_grid_image(slint::Image::default());
         for (name, preview) in [("alone", ""), ("preview", "localhost:5173")] {
             f.h.comp.set_preview_chip_label(preview.into());
             f.h.advance(0);
