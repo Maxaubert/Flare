@@ -891,11 +891,36 @@ fn a_refused_paste_is_sent_again_or_told() {
     assert_eq!(r.host.typed("h1").len(), 1, "never twice");
 }
 
+/// A refused call is no different from a broken one for what comes after it: the rest of the text and its Enter stay.
+#[test]
+fn nothing_goes_after_a_refused_call_of_the_same_take() {
+    let mut r = rig();
+    r.live_on();
+    lk(&r.host).input_refusals = vec![code::UNAVAILABLE];
+    let long = "x".repeat(MAX_INPUT_BYTES + 10);
+    r.writer
+        .write_all(format!("{}\r", framed(&long)).as_bytes())
+        .unwrap();
+    let told = std::cell::RefCell::new(String::new());
+    wait_for("the word of it", || {
+        told.borrow_mut()
+            .push_str(&r.live.take_unsent().concat());
+        told.borrow().len() == long.len()
+    });
+    r.writer.write_all(b"y").unwrap();
+    let y = Intent::Text("y".into());
+    wait_for("the next key", || r.host.typed("h1").contains(&y));
+    assert_eq!(r.host.typed("h1"), vec![y]);
+}
+
 /// Rule 224: a paste kept too long for a link that stays down is told to the window as soon as it is dropped.
 #[test]
 fn a_paste_kept_too_long_is_told_while_the_link_is_still_down() {
     let t = Timing {
         typing_kept: Duration::from_millis(100),
+        // No second try of the link comes in this test, so only the wait itself can tell.
+        backoff_min: Duration::from_secs(60),
+        backoff_max: Duration::from_secs(60),
         ..fast()
     };
     let mut r = rig_timed(FakeHost::default(), None, t);

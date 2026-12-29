@@ -2332,10 +2332,9 @@ impl Worker {
 
     /// The typing as `remote.input` calls. A host that knows no mouse intent (an older Flare, rule 1317) refuses the
     /// call whole: the call goes again without them, and this link sends none after. A refusal for the rate is tried
-    /// again. Any other refusal drops that call's typing, and its pastes are told to the window (rule 224). A broken link
-    /// or a gone tab is handed back, and nothing after the call it broke under is sent later: that can be the rest of a
-    /// text cut in two, or its Enter, and the first half may never have come (rule 1210: no hole). Its pastes are told
-    /// too. True when the host took a call with a key, text or a paste in it: something whose echo the polls can wait
+    /// again. Any other refusal, a broken link or a gone tab ends the take: nothing after that call is sent, since it can
+    /// be the rest of a text cut in two, or its Enter, and the first half may never have come (rule 1210: no hole). The
+    /// pastes of all of it are told to the window (rule 224). True when the host took a call with a key, text or a paste in it: something whose echo the polls can wait
     /// for (rule 1392).
     fn send_typing(
         &mut self,
@@ -2391,8 +2390,10 @@ impl Worker {
                     }
                     Err(LinkError::Refused(e)) if e.code != code::NO_TAB => {
                         log::warn!("remote.input refused: {}", e.message);
-                        self.give_up(pastes_of(&batch));
-                        break;
+                        // Nothing after it goes either: it can be the rest of a cut text, or its Enter.
+                        let rest = left.flat_map(|b| pastes_of(&b));
+                        self.give_up(pastes_of(&batch).into_iter().chain(rest).collect());
+                        return Ok(keyed);
                     }
                     Err(e) => {
                         // This call may be typed there already, so it never goes twice.
