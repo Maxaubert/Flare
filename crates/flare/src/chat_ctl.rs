@@ -353,6 +353,8 @@ pub struct Talk {
     ending: Option<u64>,
     /// The number of the process that reads the "/" list.
     listing: Option<u64>,
+    /// The list waits for the tab's shell, since this time.
+    list_from: Option<u64>,
 }
 
 fn join(had: &mut String, more: &str) {
@@ -396,6 +398,7 @@ impl Talk {
             last: 0,
             ending: None,
             listing: None,
+            list_from: None,
         }
     }
 
@@ -515,6 +518,12 @@ impl Desk {
         all.filter(|(_, t)| matches!(t.step, Step::Shell(_)))
             .map(|(id, _)| id.clone())
             .collect()
+    }
+
+    /// The chats whose "/" list waits for it.
+    pub fn lists_waiting(&self) -> Vec<String> {
+        let all = self.talks.iter().filter(|(_, t)| t.list_from.is_some());
+        all.map(|(id, _)| id.clone()).collect()
     }
 
     pub fn acts(&mut self) -> Vec<Act> {
@@ -1142,17 +1151,27 @@ impl Desk {
     // ---- the "/" list ---------------------------------------------------------------------------------------------------
 
     /// Reads the list in a short process, in a folder that the person trusts. In any other one nothing starts, and nobody
-    /// is asked: the person only typed "/".
-    pub fn list(&mut self, tab: &str, parts: Option<Parts>) {
+    /// is asked: the person only typed "/". `parts` as in [`Desk::shell`], and so is the answer.
+    pub fn list(&mut self, tab: &str, parts: Option<Parts>, now: u64) -> bool {
         let Some(t) = self.talks.get_mut(tab) else {
-            return;
+            return true;
         };
+        let since = *t.list_from.get_or_insert(now);
+        // An agent that starts meanwhile says its own list.
+        let wanted = t.head.offers == Offers::Asked && matches!(t.step, Step::Off | Step::End);
+        if wanted && parts.is_none() && now.saturating_sub(since) < SHELL_MS {
+            return false;
+        }
+        t.list_from = None;
+        if !wanted {
+            return true;
+        }
         self.n += 1;
         let n = self.n;
         let Some(parts) = parts.filter(|_| self.runs.begin(n)) else {
             t.head.offers = Offers::Failed;
             self.touch(tab);
-            return;
+            return true;
         };
         t.listing = Some(n);
         let (out, post, runs) = (
@@ -1181,6 +1200,7 @@ impl Desk {
             self.runs.gone(n);
             self.listed(tab, n, None);
         }
+        true
     }
 
     pub fn listed(&mut self, tab: &str, n: u64, list: Option<Vec<Command>>) {

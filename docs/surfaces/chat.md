@@ -163,6 +163,7 @@ Claude there, is the folder there, is it trusted), Folder (the question), Start,
 - **The folder question** is a permission card of Flare's own (`flare-folder-<n>`). It never goes to Claude, and no feature can
   answer it. Trusted is: a yes here before (`flare.chat.folders`), or in Claude (`.claude.json` of the tab's account,
   exactly this folder). The setting is not read from a parent folder, so Flare can ask once more than Claude would.
+- The "/" list waits for the tab's shell too, 20 s at most.
 - "/" in a folder with no yes starts nothing and asks nothing: `offers` is `failed`.
 - A start that fails says why in the chat, and gives the messages back. It is not tried again by itself.
 - The mode is not given: the person's own Claude settings decide.

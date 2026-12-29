@@ -843,6 +843,18 @@ fn a_tab_whose_shell_never_runs_says_so() {
     assert_eq!(desk.borrow().waiting(), ["x"]);
     assert!(desk.borrow_mut().shell("x", None, SHELL_MS));
     r.failed("x", NO_SHELL);
+    // The "/" list waits for the shell as well, and no longer.
+    let offers = || desk.borrow().talk("x").unwrap().head.offers;
+    desk.borrow_mut().commands("x");
+    assert!(!desk.borrow_mut().list("x", None, 100));
+    assert!(!desk.borrow_mut().list("x", None, 99 + SHELL_MS));
+    assert_eq!(
+        (offers(), desk.borrow().lists_waiting()),
+        (Offers::Asked, vec!["x".to_string()])
+    );
+    assert!(desk.borrow_mut().list("x", None, 100 + SHELL_MS));
+    assert_eq!(offers(), Offers::Failed);
+    assert!(desk.borrow().lists_waiting().is_empty());
 }
 
 // ---- the rest of Flare ------------------------------------------------------------------------------------------------

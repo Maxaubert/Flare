@@ -205,6 +205,8 @@ mod on {
                 ChatMsg::Shell => {
                     let waits = desk.borrow().waiting();
                     waits.iter().for_each(|tab| self.chat_shell(&desk, tab));
+                    let lists = desk.borrow().lists_waiting();
+                    lists.iter().for_each(|tab| self.chat_list(&desk, tab));
                 }
             }
             self.chat_acts(&desk);
@@ -282,10 +284,7 @@ mod on {
         fn chat_act(&mut self, desk: &RefCell<Desk>, a: Act) {
             match a {
                 Act::Shell(tab) => self.chat_shell(desk, &tab),
-                Act::List(tab) => {
-                    let parts = self.chat_parts(desk, &tab);
-                    desk.borrow_mut().list(&tab, parts);
-                }
+                Act::List(tab) => self.chat_list(desk, &tab),
                 Act::Save(tab, session) => {
                     if let Some(chat) = self.model.chat_of(&tab) {
                         let agent = chat.agent;
@@ -378,6 +377,14 @@ mod on {
             let parts = self.chat_parts(desk, tab);
             let now = self.now();
             if !desk.borrow_mut().shell(tab, parts, now) {
+                self.chat_timer(SHELL_TIMER, SHELL_MS, || ChatMsg::Shell);
+            }
+        }
+
+        fn chat_list(&mut self, desk: &RefCell<Desk>, tab: &str) {
+            let parts = self.chat_parts(desk, tab);
+            let now = self.now();
+            if !desk.borrow_mut().list(tab, parts, now) {
                 self.chat_timer(SHELL_TIMER, SHELL_MS, || ChatMsg::Shell);
             }
         }
