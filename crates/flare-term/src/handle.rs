@@ -709,6 +709,8 @@ impl TermHandle {
             app_cursor: m.app_cursor,
             shift,
         };
+        // A report names the row of the program's screen, which starts below the history a scrolled view shows.
+        let row = row.saturating_sub(self.emu.lock().display_offset());
         let action = if lines {
             crate::wheel::wheel_lines_action(steps, &ctx, col, row)
         } else {
@@ -2749,6 +2751,22 @@ mod tests {
         wait_until("the report", || t.fake().written() == b"\x1b[M !!");
         assert!(t.h.last_typed().is_none());
         assert_eq!(t.h.with_emu_quiet(|e| e.display_offset()), off);
+    }
+
+    /// A wheel report from a view that is scrolled back names the row of the program's screen; over the history it names
+    /// the first one.
+    #[test]
+    fn a_wheel_report_from_a_scrolled_view_names_the_programs_row() {
+        let t = T::started();
+        t.fake().feed(b"\x1b[?1000h\x1b[?1006h");
+        wait_until("the mouse mode", || t.h.mode().sgr_mouse);
+        feed_lines(&t, 60);
+        t.h.scroll_view(3);
+        t.h.wheel(1, 2, 5, false);
+        t.h.wheel(1, 2, 1, false);
+        let want = b"\x1b[<64;3;3M\x1b[<64;3;1M";
+        wait_until("the reports", || t.fake().written().len() >= want.len());
+        assert_eq!(t.fake().written(), want);
     }
 
     #[test]
