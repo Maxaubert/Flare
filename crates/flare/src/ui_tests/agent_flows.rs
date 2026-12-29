@@ -1044,11 +1044,15 @@ fn a_permission_prompt_raises_question_then_the_approved_work_is_working() {
     f.say("C:\\a", &paint(&PERMISSION_BOX));
     f.say("C:\\a", Q);
     f.pump_until("question", |f| f.row(0).mark_state == 2);
+    f.until_step("the question in the tooltip", 50, 2_000, |f| {
+        f.row(0).tip == "C:\\a\nQuestion: Do you want to proceed?"
+    });
     assert_eq!(f.key(KeyEvent::new("Enter", "Enter")), KeyOutcome::Pty);
     f.say("C:\\a", clear());
     f.say("C:\\a", &title(T_SPIN));
     f.until_step("working", 50, 250, |f| f.in_set("working", 0));
     assert!(!f.in_set("question", 0));
+    assert_eq!(f.row(0).tip, "C:\\a");
 
     // No: Escape, an idle title; no Working, the question goes once the box is gone.
     let g = Fx::new();

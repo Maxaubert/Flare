@@ -485,6 +485,11 @@ impl AppCtl {
                             let q: String = q.chars().take(QUESTION_MAX).collect();
                             v["question_text"] = json!(q);
                         }
+                        // A key of its own: a viewer reads `question_text` as the question tool's words (rule 1441).
+                        if let Some(p) = self.hub.permission_text(id) {
+                            let p: String = p.chars().take(QUESTION_MAX).collect();
+                            v["permission_text"] = json!(p);
+                        }
                     }
                     Some(TabState::Failed) => {
                         if let Some(k) = self.hub.failed_kind(id) {

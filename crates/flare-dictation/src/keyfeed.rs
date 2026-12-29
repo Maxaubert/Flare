@@ -30,6 +30,54 @@ pub enum HookEvent {
     Ready,
     Failed,
     Waiting,
+    /// This copy runs where no keyboard is (session 0, a hidden desktop): it takes no hook and no lock.
+    NoDesktop,
+    /// Windows saw the binding's key go down and the hook did not (issue 492).
+    Miss(Miss),
+}
+
+/// How the hook missed the key, as the diag log names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MissKind {
+    /// It heard no key at all since it was put in.
+    Silent,
+    /// It heard keys before, then nothing more: Windows may have taken it out.
+    Quiet,
+    /// It hears other keys, not this one: another program's hook may keep it.
+    Partial,
+    /// The window in front runs with more rights: Windows keeps its keys from the hook.
+    Higher,
+}
+
+impl MissKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            MissKind::Silent => "silent",
+            MissKind::Quiet => "quiet",
+            MissKind::Partial => "partial",
+            MissKind::Higher => "higher",
+        }
+    }
+}
+
+/// A miss in fixed words and numbers, never which key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Miss {
+    pub kind: MissKind,
+    /// This copy's own window was in front.
+    pub own_front: bool,
+    /// Keys heard since the hook was put in.
+    pub seen: u32,
+    /// Since the last key heard, or since the hook was put in.
+    pub quiet_ms: u32,
+    /// The longest the hook's thread was kept from running: a slow answer makes Windows take a hook out.
+    pub late_ms: u32,
+    /// Windows had already taken the hook out.
+    pub removed: bool,
+    /// Which time it was put in again for this, 0 when it was not.
+    pub again: u8,
+    /// It was put in again often enough: the hook does not hear the key.
+    pub deaf: bool,
 }
 
 /// Prism Terminal's `VK` table, verbatim: the named keys, then F1 to F24, A to Z and 0 to 9.
@@ -254,7 +302,12 @@ impl KeyFeed {
                 };
                 self.run(evt, c)
             }
-            HookEvent::Digit(_) | HookEvent::Ready | HookEvent::Failed | HookEvent::Waiting => None,
+            HookEvent::Digit(_)
+            | HookEvent::Ready
+            | HookEvent::Failed
+            | HookEvent::Waiting
+            | HookEvent::NoDesktop
+            | HookEvent::Miss(_) => None,
         }
     }
 

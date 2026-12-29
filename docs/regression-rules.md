@@ -12302,6 +12302,70 @@ card, list and the area behind follow `open`, not what is still drawn. Held by
 `a_window_that_fades_out_lets_every_press_through` (`ui_tests/folder_window.rs`) and the Mac end to end test, which
 right-clicks the new tab at once.
 
+## Dictation: a hook that is ready hears the key, 2026-12-28
+
+2048. **A keyboard hook that says ready must also hear the key (Windows, issue 492).** The hook thread's 250 ms timer
+compares the binding's own keys as Windows has them with what the hook was told. A key Windows saw go down and the
+hook did not is a miss: the hook is put in again, at most 3 times until a binding key is heard, on the hook thread
+only. GetLastInputInfo is only a gate, never the proof: the mouse moves it too. Keys already down at the first look,
+keys of the lock screen, and keys of a window with more rights (also at the first look after it) never put it in
+again. Native: `flare-dictation` `keywatch.rs`, `keyhook.rs` (`tend`). Held by
+`a_hook_that_never_heard_a_key_windows_saw_is_put_in_again`, `the_mouse_alone_never_puts_the_hook_in_again`,
+`a_key_the_hook_heard_is_never_a_miss`, `keys_of_the_lock_screen_are_not_judged`,
+`a_window_with_more_rights_is_said_once_and_never_put_in_again`,
+`a_key_pressed_in_a_window_with_more_rights_is_no_miss_once_another_is_in_front` and
+`a_hook_that_hears_nothing_is_put_in_again_a_few_times_and_then_said_to_be_deaf`. Source: issue #492.
+
+2049. **A deaf hook gives the key back to the window.** After the last try the copy is no longer the service, the
+window reads the key, late hook keys start nothing, and the "Dictate from any app" row says so. The hook says ready
+again only once the key it heard is up. A new key or mode, or off and on, starts a fresh hook. Held by
+`a_deaf_hook_gives_the_key_to_the_window_until_it_is_ready_again`, `a_new_key_or_off_and_on_tries_a_deaf_hook_afresh`
+and `a_deaf_hook_leaves_the_key_to_the_window`. Source: issue #492.
+
+2050. **A recording the window's key began is ended by the window's key.** A hook that gets ready meanwhile (it was
+deaf, or another copy held the lock) gets the key only when that recording is over, and its keys start nothing until
+then. Native: `dictation_ctl.rs` (`on_hook`, `TimerKey::HookReady`). Held by
+`a_hook_that_gets_ready_during_the_windows_recording_waits_for_its_end`. Source: issue #492.
+
+2051. **A copy with no keyboard takes no hook and no lock.** In session 0 or on a desktop other than Default it logs
+`no desktop` and waits, so the copy on the screen gets the key. Held by `no_hook_goes_in_where_no_keyboard_is`.
+Source: issue #492.
+
+2052. **The hook's miss line holds fixed words and numbers, never which key** (`dictate-anywhere` with `hook` missed
+or deaf, `kind`, `front`, `seen`, `quiet_ms`, `late_ms`, `removed`, `again`). Source: issue #492.
+
+## What an asking or waiting tab says, 2026-12-28
+
+2056. **The tooltip of a tab that asks names the question, local and remote alike.** (Issue #393.) While the question
+mark shows, the tooltip has a line under the folder: "Question: " and the question tool's words or the permission
+prompt's "Do you want to ...?" line, as one clean line of at most 160 characters, or "Question" while the words are
+not known. With the question mark turned off there is no line; with no folder known the question is the first line. It
+is drawn again whenever what is asked changes: also when the next prompt has no line to show (the old one never stays)
+and when a plugin read the screen before the watch did. A host sends a permission prompt's line as `permission_text`
+in `remote.status`, apart from `question_text` (rule 1441) and only while the state is `question`, at most 500
+characters, cut again by the viewer. It is for the tooltip only: a plugin still reads a remote permission prompt as
+`unknown` (rule 1440), and it is never logged. An older host sends none and its tab says "Question". Codex's and agy's
+form words stay out of it (rules 1823 and 1980). Held by `an_asking_tabs_tooltip_names_the_question_local_or_remote`
+(`tabs_ui.rs`), `a_permission_prompts_line_reaches_the_tooltip_local_or_remote` (`agent_hub.rs`),
+`a_status_answer_carries_the_permission_line_apart_from_the_question` (`remote_status.rs`),
+`a_permission_prompt_raises_question_then_the_approved_work_is_working` (`agent_flows.rs`),
+`remote_status_says_question_while_a_permission_box_is_up` and
+`a_remote_permission_prompt_is_one_question_and_one_notification` (`remote_flows.rs`). Not held by a test: a real link
+between two machines.
+
+2057. **A session row says what really holds it.** (Issue #440; amends rules 1721, 1722 and 1813.) "After this turn"
+shows only while the agent works or asks. A compact, queued or not, that waits for the prompt box says "When the box
+is empty". "End session" is greyed with "Box is not empty" when text is in the box (a `!` alone too), and with "No
+prompt box" when a picker or a menu is in its place, since rule 1381 types nothing there and an End is never kept for
+after a draft. Not greyed: Claude's account dialog, a shell back at its prompt, and a tab where Flare itself types (a
+Remote Control job or a line of its own, `TabFacts::rc_job` and `own_line`), since an End waits for those. In the
+Flare mark's menu, Compact all counts a tab whose box is in the way as later, and End all shows "2 of 3", greyed with
+the reason when no tab can be ended. The runner's own checks stay as they were. Held by
+`a_box_in_the_way_is_named_and_no_turn_is`, `the_compact_row_shows_the_tabs_own_context` (`claude_sessions.rs`),
+`a_shell_prompt_of_claude_says_why_it_is_not_ended`, `a_draft_is_never_sent`, `no_prompt_box_gets_no_exit`,
+`a_shell_prompt_a_draft_or_a_picker_of_codex_or_agy_gets_nothing` (`claude_sessions_tests.rs`) and
+`a_limited_claude_is_continued_after_the_reset` (`auto_msg_tests.rs`).
+
 ## Typing before the shell is there, 2026-12-28
 
 2053. **What the person types while a tab's shell starts waits for that shell.** The tab takes keys before its session

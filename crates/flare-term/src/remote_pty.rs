@@ -217,6 +217,9 @@ pub struct HostStatus {
     pub session: Option<String>,
     /// The words of the question the host's screen shows, while it asks.
     pub question: Option<String>,
+    /// The "Do you want to ...?" line of the permission prompt the host's screen shows, while it asks. None from an
+    /// older host, which does not send it.
+    pub permission: Option<String>,
     /// The kind of the failure, while it failed.
     pub failed: Option<String>,
     /// The host's own window sizes the tab now: someone typed there last (remote sessions PR 7, rule 282). This
