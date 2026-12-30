@@ -749,6 +749,42 @@ impl AppCtl {
         }
     }
 
+    /// A remote tab's link and the agent its host last named, for dictation. None for a tab that runs here.
+    pub(crate) fn dictation_far(&self, id: &str) -> Option<crate::dictation_ctl::FarTab> {
+        use crate::dictation_ctl::{FarLink, FarTab};
+        use flare_agent::kinds::DetectedAgent;
+        use flare_term::remote_pty::LinkState;
+        if !self.hub.is_remote(id) {
+            return None;
+        }
+        let link = match self.model.remote_live(id) {
+            Some(l) if l.link() == LinkState::Ended => FarLink::Ended,
+            Some(l) if l.link() == LinkState::Live && !l.silent() => FarLink::Up,
+            _ => FarLink::Away,
+        };
+        let agent = self.hub.remote_agent(id).and_then(|k| match k {
+            DetectedAgent::Claude => Some("claude".to_string()),
+            DetectedAgent::Codex => Some("codex".to_string()),
+            DetectedAgent::Agy => Some("agy".to_string()),
+            DetectedAgent::Other => None,
+        });
+        Some(FarTab { link, agent })
+    }
+
+    /// The pastes the remote tabs' links gave up on, by tab: dictation copies its own words among them (rule 224).
+    pub(crate) fn take_unsent_words(&self) -> Vec<(String, Vec<String>)> {
+        self.model
+            .state
+            .tabs
+            .iter()
+            .filter(|t| t.remote.is_some())
+            .filter_map(|t| {
+                let lost = self.model.remote_live(&t.id)?.take_unsent();
+                (!lost.is_empty()).then(|| (t.id.clone(), lost))
+            })
+            .collect()
+    }
+
     /// Remote sessions PR 4 on the viewer (rule 294): a remote tab's link brought the host's status of it. Each remote
     /// tab's newest status is applied once; the hub turns it into marks (question and working, never a copied done).
     /// Rule 1279: the folder the host names (already a safe path, `remote_status::host_folder`) becomes the tab's, so

@@ -4589,3 +4589,6 @@ Rules 1989 to 2025. Spec: `docs/superpowers/specs`, the design round of 2026-12-
 
 - After a restart of the PC every Claude, Codex and Antigravity tab goes on with its conversation, also when Windows ends
   the agent some seconds before it tells Flare. An agent that you ended yourself stays ended.
+- A question of an agent in a tab on another computer: words you dictate while it is open wait and go into the prompt
+  after your answer, as in a local tab. When they cannot be sent they are copied and a note says so.
+- The mouse picks the right row of a program also while the view is scrolled back.

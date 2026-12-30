@@ -3334,7 +3334,9 @@ impl AppCtl {
 
     /// The tabs as the dictation send rules see them: the hub's, each named as the strip names it. A Claude whose screen
     /// shows a question the mark has not seen yet asks all the same (rule 1798), and so does a Codex or agy
-    /// that Flare types an End or a Compact into (rules 1800 and 1813).
+    /// that Flare types an End or a Compact into (rules 1800 and 1813). A remote Claude's mirrored screen is read too: its
+    /// host's word is a poll late, and an answer key here takes the mark down before the next question's word comes. It
+    /// raises no mark (rule 289).
     pub(crate) fn dictation_tabs(&self) -> Vec<flare_dictation::route::SendTab> {
         let strip: Vec<(String, String)> = self
             .model
@@ -3348,7 +3350,9 @@ impl AppCtl {
         for t in &mut tabs {
             if t.state.as_deref() != Some("question")
                 && (self.flare_types_in(&t.id)
-                    || (t.agent.as_deref() == Some("claude") && self.claude_asks_on_screen(&t.id)))
+                    || (t.agent.as_deref() == Some("claude")
+                        && (self.claude_asks_on_screen(&t.id)
+                            || (self.hub.is_remote(&t.id) && self.claude_screen_asks(&t.id)))))
             {
                 t.state = Some("question".into());
             }
@@ -7372,6 +7376,10 @@ impl AppCtl {
         // (PR 7's fitted view).
         if self.sync_remote_status() {
             changed = true;
+        }
+        let unsent = self.take_unsent_words();
+        if !unsent.is_empty() {
+            crate::dictation_ctl::words_unsent(unsent);
         }
         if self.sync_remote_convo() {
             changed = true;

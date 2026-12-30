@@ -1185,6 +1185,7 @@ impl PtySpawner for RemoteSpawner {
             kept: KeptTyping::default(),
             styled_on: true,
             mouse_on: true,
+            mouse_said: None,
             pace: MotionPace::default(),
             pc: self.pc,
             closes: self.closes.clone(),
@@ -1259,6 +1260,8 @@ struct Worker {
     /// Whether the host of this link takes mouse intents (rule 1317; an older host refuses the kind). Asked again on
     /// every new link, so a host that was updated meanwhile gets them.
     mouse_on: bool,
+    /// When a line about dropped mouse events was last written.
+    mouse_said: Option<Instant>,
     /// The pace of the tab's mouse motion (rule 1317).
     pace: MotionPace,
     /// This machine is a PC, the agent the host last named in this tab on this link, and the tab's wheel (rule 1616).
@@ -1387,6 +1390,8 @@ pub struct KeptTyping {
     full: bool,
     /// Something was dropped since the last send.
     lost: bool,
+    /// The pastes among what was dropped, until they are taken: dictated words may be in them (rule 224).
+    gone: Vec<String>,
 }
 
 impl KeptTyping {
@@ -1396,9 +1401,22 @@ impl KeptTyping {
                 break;
             }
             self.bytes -= w;
-            self.typed.pop_front();
+            if let Some((_, i, _)) = self.typed.pop_front() {
+                self.drop_one(i);
+            }
             self.lost = true;
         }
+    }
+
+    fn drop_one(&mut self, i: RemoteIntent) {
+        if let RemoteIntent::Paste(p) = i {
+            self.gone.push(p);
+        }
+    }
+
+    /// The pastes dropped since the last take, whatever dropped them.
+    pub fn take_gone(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.gone)
     }
 
     /// Keeps `intents`, typed at `at` (one time each, in order; now when missing).
@@ -1419,6 +1437,7 @@ impl KeptTyping {
             if self.full || self.bytes + w > KEPT_TYPING_MAX {
                 self.full = true;
                 self.lost = true;
+                self.drop_one(i);
                 continue;
             }
             self.bytes += w;
@@ -1435,13 +1454,23 @@ impl KeptTyping {
             .into_iter()
             .map(|(_, i, _)| i)
             .collect();
-        *self = Self::default();
+        self.reset();
         (typed, lost)
+    }
+
+    fn reset(&mut self) {
+        *self = Self {
+            gone: std::mem::take(&mut self.gone),
+            ..Self::default()
+        };
     }
 
     /// The tab's host session is gone: nothing kept is ever typed into another tab.
     pub fn clear(&mut self) {
-        *self = Self::default();
+        for (_, i, _) in std::mem::take(&mut self.typed) {
+            self.drop_one(i);
+        }
+        self.reset();
     }
 }
 
@@ -1457,7 +1486,9 @@ impl Worker {
         let mut backoff = self.t.backoff_min;
         loop {
             live.set_link(LinkState::Connecting);
-            match self.session() {
+            let step = self.session();
+            self.tell_gone();
+            match step {
                 // `Gone` never leaves the session; ended, as a `no_tab` would be, if it ever did.
                 Step::Ended | Step::Gone => break,
                 Step::Down => {
@@ -1513,6 +1544,28 @@ impl Worker {
         }
     }
 
+    /// Pastes this tab will not send go to the window, which copies the dictated ones (rule 224).
+    fn give_up(&self, pastes: Vec<String>) {
+        if pastes.is_empty() {
+            return;
+        }
+        self.spec.live.add_unsent(pastes);
+        if let Some(w) = &self.wake {
+            w();
+        }
+    }
+
+    fn tell_gone(&mut self) {
+        let gone = self.kept.take_gone();
+        self.give_up(gone);
+    }
+
+    /// Typing taken from the tab and never tried goes with the kept typing (rule 224), and is sent at the next attach.
+    fn put_back(&mut self, typed: Vec<RemoteIntent>, at: &[Instant]) {
+        self.kept
+            .keep(typed, at, Instant::now(), self.t.typing_kept);
+    }
+
     /// File work asked while the link is down is told so at once, not held for a link that may take 30 s to return.
     fn refuse_errands(&self) {
         for e in self.spec.live.take_errands() {
@@ -1552,12 +1605,12 @@ impl Worker {
             if let Some(s) = out.size {
                 self.size = Some(s);
             }
-            self.kept.keep(
-                out.intents,
-                &out.typed_at,
-                Instant::now(),
-                self.t.typing_kept,
-            );
+            let presses = out.intents.iter().filter(|i| is_press(i)).count();
+            if presses > 0 {
+                mouse_crumb(json!({"dropped": presses, "link": "down"}));
+            }
+            self.put_back(out.intents, &out.typed_at);
+            self.tell_gone();
             if out.leaving.is_some() {
                 return out.leaving;
             }
@@ -1596,6 +1649,7 @@ impl Worker {
     /// meanwhile is never typed into another tab.
     fn end_here(&mut self) -> Step {
         self.kept.clear();
+        self.tell_gone();
         self.io.finish(None);
         Step::Ended
     }
@@ -1883,7 +1937,7 @@ impl Worker {
 
     /// The typing kept while the link was down, in the order typed, once the tab is attached again (rule 1210). What
     /// was too old or over the cap is told in the tab in one line. A call the link broke under loses its typing, as a
-    /// live call does: it may have been typed on the host already.
+    /// live call does (`send_typing`): it may have been typed on the host already.
     fn send_kept(&mut self, link: &mut dyn Link, tab: &str) -> Result<(), LinkError> {
         let (typed, lost) = self.kept.take(Instant::now(), self.t.typing_kept);
         if lost {
@@ -1894,20 +1948,8 @@ impl Worker {
                 KEPT_TYPING_MAX / 1024
             ));
         }
-        for batch in input_batches(&typed) {
-            match link.call(
-                Method::RemoteInput,
-                json!({"tab": tab, "intents": intents_json(&batch)}),
-                self.t.call,
-            ) {
-                Ok(_) => {}
-                Err(LinkError::Refused(e)) if e.code != code::NO_TAB => {
-                    log::warn!("remote.input refused: {}", e.message);
-                }
-                Err(e) => return Err(e),
-            }
-        }
-        Ok(())
+        self.tell_gone();
+        self.send_typing(link, tab, typed, &mut false).map(|_| ())
     }
 
     /// What a failed call means: the session gone on the host drops the typing kept for it and is looked for once
@@ -2203,6 +2245,8 @@ impl Worker {
             if out.leaving.is_none() && self.spec.live.take_redraw() {
                 if let Err(e) = self.snapshot(link, tab) {
                     self.spec.live.want_redraw();
+                    self.size = out.size.or(self.size);
+                    self.put_back(out.intents, &out.typed_at);
                     return self.failed(e);
                 }
                 self.status.attached();
@@ -2219,6 +2263,7 @@ impl Worker {
                     json!({"tab": tab, "cols": cols, "rows": rows}),
                     self.t.call,
                 ) {
+                    self.put_back(out.intents, &out.typed_at);
                     return self.failed(e);
                 }
             }
@@ -2369,9 +2414,11 @@ impl Worker {
     }
 
     /// The typing as `remote.input` calls. A host that knows no mouse intent (an older Flare, rule 1317) refuses the
-    /// call whole: the call goes again without them, and this link sends none after. Any other refusal is logged and
-    /// that call's typing dropped, as before; a broken link or a gone tab is handed back. True when the host took a
-    /// call with a key, text or a paste in it: something whose echo the polls can wait for (rule 1392).
+    /// call whole: the call goes again without them, and this link sends none after. A refusal for the rate is tried
+    /// again. Any other refusal, a broken link or a gone tab ends the take: nothing after that call is sent, since it can
+    /// be the rest of a text cut in two, or its Enter, and the first half may never have come (rule 1210: no hole). The
+    /// pastes of all of it are told to the window (rule 224). True when the host took a call with a key, text or a paste
+    /// in it: something whose echo the polls can wait for (rule 1392).
     fn send_typing(
         &mut self,
         link: &mut dyn Link,
@@ -2383,7 +2430,8 @@ impl Worker {
         if !self.mouse_on {
             typed.retain(|i| !matches!(i, RemoteIntent::Mouse(_)));
         }
-        for mut batch in input_batches(&typed) {
+        let mut left = input_batches(&typed).into_iter();
+        while let Some(mut batch) = left.next() {
             if !self.mouse_on {
                 batch.retain(|i| !matches!(i, Intent::Mouse(_)));
                 if batch.is_empty() {
@@ -2391,14 +2439,19 @@ impl Worker {
                 }
             }
             *busy = true;
+            let mut waits = 0;
             loop {
                 match link.call(
                     Method::RemoteInput,
                     json!({"tab": tab, "intents": intents_json(&batch)}),
                     self.t.call,
                 ) {
-                    Ok(_) => {
+                    Ok(v) => {
                         keyed |= batch.iter().any(|i| !matches!(i, Intent::Mouse(_)));
+                        if let Err(e) = self.mouse_taken(link, tab, &batch, &v) {
+                            self.give_up(left.flat_map(|b| pastes_of(&b)).collect());
+                            return Err(e);
+                        }
                         break;
                     }
                     Err(LinkError::Refused(e)) if self.mouse_on && refuses_mouse(&e) => {
@@ -2409,16 +2462,111 @@ impl Worker {
                             break;
                         }
                     }
+                    // Refused before anything of it was typed: it goes again in a moment. A mouse event would be late.
+                    Err(LinkError::Refused(e))
+                        if e.code == code::RATE_LIMITED
+                            && waits < RATE_TRIES
+                            && batch.iter().any(|i| !matches!(i, Intent::Mouse(_))) =>
+                    {
+                        waits += 1;
+                        std::thread::sleep(RATE_WAIT); // sync-ok: the tab's link worker, a short wait between two tries
+                    }
                     Err(LinkError::Refused(e)) if e.code != code::NO_TAB => {
                         log::warn!("remote.input refused: {}", e.message);
-                        break;
+                        // Nothing after it goes either: it can be the rest of a cut text, or its Enter.
+                        let rest = left.flat_map(|b| pastes_of(&b));
+                        self.give_up(pastes_of(&batch).into_iter().chain(rest).collect());
+                        return Ok(keyed);
                     }
-                    Err(e) => return Err(e),
+                    Err(e) => {
+                        // This call may be typed there already, so it never goes twice.
+                        let rest = left.flat_map(|b| pastes_of(&b));
+                        self.give_up(pastes_of(&batch).into_iter().chain(rest).collect());
+                        return Err(e);
+                    }
                 }
             }
         }
         Ok(keyed)
     }
+
+    /// What the host did with a call of mouse events alone. It counts what it wrote, and drops an event outside its own
+    /// grid with no error: another viewer of the session can have made that grid smaller. A press it dropped sends this
+    /// tab's size again (the last one to act sizes the tab, rule 282), so the next click lands; the press itself is not
+    /// sent again.
+    fn mouse_taken(
+        &mut self,
+        link: &mut dyn Link,
+        tab: &str,
+        batch: &[Intent],
+        answer: &Value,
+    ) -> Result<(), LinkError> {
+        let Some(typed) = answer["typed"].as_u64() else {
+            return Ok(());
+        };
+        if typed >= batch.len() as u64 || !batch.iter().all(|i| matches!(i, Intent::Mouse(_))) {
+            return Ok(());
+        }
+        let press = batch
+            .iter()
+            .any(|i| matches!(i, Intent::Mouse(m) if m.act == MouseAct::Press));
+        let now = Instant::now();
+        if press
+            || self
+                .mouse_said
+                .is_none_or(|t| now.saturating_duration_since(t) >= MOUSE_SAID_GAP)
+        {
+            self.mouse_said = Some(now);
+            mouse_crumb(json!({
+                "sent": batch.len(), "typed": typed, "press": press, "link": "live",
+                "cols": self.size.map(|s| s.0), "rows": self.size.map(|s| s.1),
+            }));
+        }
+        if press && let Some((cols, rows)) = self.size {
+            match link.call(
+                Method::RemoteResize,
+                json!({"tab": tab, "cols": cols, "rows": rows}),
+                self.t.call,
+            ) {
+                // An extra the host may refuse: a click never costs the link.
+                Err(LinkError::Refused(e)) if e.code != code::NO_TAB => {
+                    log::info!("remote.resize after a dropped press refused: {}", e.message);
+                }
+                r => {
+                    r?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// How often a call the host refuses for its rate is tried again, and the wait before each try.
+const RATE_TRIES: u32 = 5;
+const RATE_WAIT: Duration = Duration::from_millis(60);
+
+/// The least time between two lines about motion a host dropped.
+const MOUSE_SAID_GAP: Duration = Duration::from_secs(10);
+
+fn is_press(i: &RemoteIntent) -> bool {
+    matches!(i, RemoteIntent::Mouse(m) if m.act == RemoteMouseAct::Press)
+}
+
+/// One diag line about mouse events of a remote tab that reached no program: counts and sizes only.
+fn mouse_crumb(fields: Value) {
+    if let Value::Object(m) = fields {
+        flare_diag::writer::main().write("app", "remote-mouse", m);
+    }
+}
+
+fn pastes_of(batch: &[Intent]) -> Vec<String> {
+    batch
+        .iter()
+        .filter_map(|i| match i {
+            Intent::Paste(p) => Some(p.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The e2e's loopback command (`FLARE_E2E_REMOTE_COMMAND`, a JSON list of strings), read only under `--e2e`.

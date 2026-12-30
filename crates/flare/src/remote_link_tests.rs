@@ -98,6 +98,14 @@ struct HostState {
     /// tab (None: claude).
     os: Option<Os>,
     agent: Option<&'static str>,
+    /// The link breaks once under this call, before the host sees it.
+    break_on: Option<Method>,
+    /// The next `remote.input` calls are refused with these codes, one each, and type nothing.
+    input_refusals: Vec<&'static str>,
+    /// The host's grid when another viewer sized it: a mouse event below it is dropped, as the real host drops it.
+    grid: Option<(u64, u64)>,
+    /// The next `remote.resize` is refused.
+    refuse_size: bool,
 }
 
 #[derive(Clone, Default)]
@@ -254,8 +262,19 @@ impl FakeHost {
                     // What an older host's `parse_intents` answers, and it types nothing of the call.
                     return Err(CtlError::new(code::BAD_PARAMS, "no intent is called mouse"));
                 }
+                if !st.input_refusals.is_empty() {
+                    let c = st.input_refusals.remove(0);
+                    return Err(CtlError::new(c, "not now"));
+                }
                 let intents = parse_intents(p.get("intents"))?;
-                let n = intents.len();
+                let grid = st.grid;
+                let n = intents
+                    .iter()
+                    .filter(|i| match (i, grid) {
+                        (Intent::Mouse(m), Some((_, rows))) => u64::from(m.row) < rows,
+                        _ => true,
+                    })
+                    .count();
                 if let Some(after) = st.echo_after {
                     let mut said = Vec::new();
                     for i in &intents {
@@ -277,8 +296,14 @@ impl FakeHost {
                 Ok(json!({"typed": n}))
             }
             Method::RemoteResize => {
+                if std::mem::take(&mut st.refuse_size) {
+                    return Err(CtlError::new(code::UNAVAILABLE, "not now"));
+                }
                 let (c, r) = (p["cols"].as_u64().unwrap(), p["rows"].as_u64().unwrap());
                 st.tabs.get_mut(&tab).ok_or_else(no_tab)?.sizes.push((c, r));
+                if st.grid.is_some() {
+                    st.grid = Some((c, r));
+                }
                 Ok(json!({"cols": c, "rows": r}))
             }
             Method::RemoteDetach => {
@@ -466,6 +491,14 @@ impl Link for FakeLink {
         };
         if epoch != self.epoch {
             return Err(LinkError::Down("the link broke".into()));
+        }
+        {
+            let mut st = lk(&self.host);
+            if st.break_on == Some(m) {
+                st.break_on = None;
+                st.epoch += 1;
+                return Err(LinkError::Down("the link broke under the call".into()));
+            }
         }
         if !latency.is_zero() {
             std::thread::sleep(latency / 2); // sync-ok: test code only, the line's way there
@@ -784,6 +817,175 @@ fn a_click_while_the_link_is_down_is_never_sent_later() {
     r.live_on();
     std::thread::sleep(Duration::from_millis(50)); // sync-ok: test code only, nothing more may come
     assert_eq!(r.host.typed("h1"), vec![Intent::Text("x".into())]);
+}
+
+/// A paste as the tab writes it.
+fn framed(s: &str) -> String {
+    format!("\x1b[200~{s}\x1b[201~")
+}
+
+/// Rule 224: words taken from the tab together with a size are not lost when the link breaks under the size.
+#[test]
+fn a_paste_taken_with_a_size_the_link_breaks_under_is_sent_after() {
+    let host = FakeHost::default();
+    let mut r = rig_with(host, None);
+    r.live_on();
+    // The worker is inside a call when both come, so it takes them together.
+    lk(&r.host).latency = Duration::from_millis(120);
+    let n = r.host.calls("remote.output");
+    wait_for("a poll", || r.host.calls("remote.output") > n + 1);
+    lk(&r.host).break_on = Some(Method::RemoteResize);
+    r.pty.resize(100, 30).unwrap();
+    r.writer.write_all(framed("blue").as_bytes()).unwrap();
+    wait_for("the break", || lk(&r.host).break_on.is_none());
+    lk(&r.host).latency = Duration::ZERO;
+    wait_for("the paste", || !r.host.typed("h1").is_empty());
+    assert_eq!(r.host.typed("h1"), vec![Intent::Paste("blue".into())]);
+    assert!(r.live.take_unsent().is_empty(), "it was sent");
+}
+
+/// Rules 224 and 1210: the link breaks under the first call of a long take. What follows is the rest of that text and
+/// its Enter: sent alone it would run half of it. None of it goes later, and the window is told of every paste.
+#[test]
+fn nothing_goes_after_the_call_the_link_broke_under_and_its_pastes_are_told() {
+    let mut r = rig();
+    r.live_on();
+    lk(&r.host).break_on = Some(Method::RemoteInput);
+    let long = "x".repeat(MAX_INPUT_BYTES + 10);
+    r.writer
+        .write_all(format!("{}\r{}", framed(&long), framed("blue")).as_bytes())
+        .unwrap();
+    wait_for("the next link", || {
+        lk(&r.host).connects == 2 && r.live.link() == LinkState::Live
+    });
+    r.writer.write_all(b"y").unwrap();
+    let y = Intent::Text("y".into());
+    wait_for("the next key", || r.host.typed("h1").contains(&y));
+    assert_eq!(r.host.typed("h1"), vec![y]);
+    assert_eq!(r.live.take_unsent().concat(), format!("{long}blue"));
+}
+
+/// Rule 1615 with rule 224: words taken together with the new drawing after a silence are kept when the link breaks
+/// under that snapshot.
+#[test]
+fn a_paste_taken_with_a_redraw_the_link_breaks_under_is_sent_after() {
+    let mut r = rig();
+    r.live_on();
+    lk(&r.host).latency = Duration::from_millis(120);
+    let n = r.host.calls("remote.output");
+    wait_for("a poll", || r.host.calls("remote.output") > n + 1);
+    lk(&r.host).break_on = Some(Method::RemoteSnapshot);
+    r.live.want_redraw();
+    r.writer.write_all(framed("blue").as_bytes()).unwrap();
+    wait_for("the break", || lk(&r.host).break_on.is_none());
+    lk(&r.host).latency = Duration::ZERO;
+    wait_for("the paste", || !r.host.typed("h1").is_empty());
+    assert_eq!(r.host.typed("h1"), vec![Intent::Paste("blue".into())]);
+}
+
+/// Rule 224: a host that asks for less haste typed nothing: the call goes again. Any other refusal is told to the
+/// window with the pastes it cost, and never sent again: the host may have typed them after it stopped waiting.
+#[test]
+fn a_refused_paste_is_sent_again_or_told() {
+    let mut r = rig();
+    r.live_on();
+    lk(&r.host).input_refusals = vec![code::RATE_LIMITED];
+    r.writer.write_all(framed("blue").as_bytes()).unwrap();
+    wait_for("the paste", || !r.host.typed("h1").is_empty());
+    assert_eq!(r.host.typed("h1"), vec![Intent::Paste("blue".into())]);
+    assert!(r.live.take_unsent().is_empty());
+
+    lk(&r.host).input_refusals = vec![code::UNAVAILABLE];
+    r.writer.write_all(framed("red").as_bytes()).unwrap();
+    let told = std::cell::RefCell::new(Vec::new());
+    wait_for("the word of it", || {
+        told.borrow_mut().extend(r.live.take_unsent());
+        !told.borrow().is_empty()
+    });
+    assert_eq!(*told.borrow(), ["red"]);
+    assert_eq!(r.host.typed("h1").len(), 1, "never twice");
+}
+
+/// A refused call is no different from a broken one for what comes after it: the rest of the text and its Enter stay.
+#[test]
+fn nothing_goes_after_a_refused_call_of_the_same_take() {
+    let mut r = rig();
+    r.live_on();
+    lk(&r.host).input_refusals = vec![code::UNAVAILABLE];
+    let long = "x".repeat(MAX_INPUT_BYTES + 10);
+    r.writer
+        .write_all(format!("{}\r", framed(&long)).as_bytes())
+        .unwrap();
+    let told = std::cell::RefCell::new(String::new());
+    wait_for("the word of it", || {
+        told.borrow_mut().push_str(&r.live.take_unsent().concat());
+        told.borrow().len() == long.len()
+    });
+    r.writer.write_all(b"y").unwrap();
+    let y = Intent::Text("y".into());
+    wait_for("the next key", || r.host.typed("h1").contains(&y));
+    assert_eq!(r.host.typed("h1"), vec![y]);
+}
+
+/// Rule 224: a paste kept too long for a link that stays down is told to the window as soon as it is dropped.
+#[test]
+fn a_paste_kept_too_long_is_told_while_the_link_is_still_down() {
+    let t = Timing {
+        typing_kept: Duration::from_millis(100),
+        // No second try of the link comes in this test, so only the wait itself can tell.
+        backoff_min: Duration::from_secs(60),
+        backoff_max: Duration::from_secs(60),
+        ..fast()
+    };
+    let mut r = rig_timed(FakeHost::default(), None, t);
+    r.live_on();
+    lk(&r.host).refuse = true;
+    r.host.cut();
+    wait_for("the link down", || r.live.link() == LinkState::Down);
+    r.writer.write_all(framed("blue").as_bytes()).unwrap();
+    let told = std::cell::RefCell::new(Vec::new());
+    wait_for("the word of it", || {
+        told.borrow_mut().extend(r.live.take_unsent());
+        !told.borrow().is_empty()
+    });
+    assert_eq!(*told.borrow(), ["blue"]);
+    assert!(r.host.typed("h1").is_empty());
+}
+
+/// A host that refuses the size a dropped press sends keeps its link: a click never costs a reconnect.
+#[test]
+fn a_refused_size_after_a_dropped_press_keeps_the_link() {
+    let mut r = rig();
+    r.live_on();
+    {
+        let mut st = lk(&r.host);
+        st.grid = Some((80, 10));
+        st.refuse_size = true;
+    }
+    r.writer.write_all(b"\x1b[<0;5;20M").unwrap();
+    wait_for("the size again", || !lk(&r.host).refuse_size);
+    r.writer.write_all(framed("blue").as_bytes()).unwrap();
+    let blue = Intent::Paste("blue".into());
+    wait_for("the paste", || r.host.typed("h1").contains(&blue));
+    assert_eq!(lk(&r.host).connects, 1, "the link never dropped");
+}
+
+/// Another viewer of the session gave the host's tab a smaller grid: the host drops a press below it without an error.
+/// This tab's size goes again, so the next click lands. The press itself is never sent twice.
+#[test]
+fn a_press_the_host_dropped_sends_this_tabs_size_again() {
+    let mut r = rig();
+    r.live_on();
+    lk(&r.host).grid = Some((80, 10));
+    let sizes = lk(&r.host).tabs["h1"].sizes.len();
+    r.writer.write_all(b"\x1b[<0;5;20M\x1b[<0;5;20m").unwrap();
+    wait_for("the size again", || {
+        lk(&r.host).tabs["h1"].sizes.len() > sizes
+    });
+    assert_eq!(lk(&r.host).grid, Some((80, 24)));
+    let typed = r.host.typed("h1").len();
+    std::thread::sleep(Duration::from_millis(60)); // sync-ok: test code only, nothing more may come
+    assert_eq!(r.host.typed("h1").len(), typed);
 }
 
 /// Rule 1317: a dragged mouse sends at most one motion call each `MOTION_GAP`, and the pointer's last place always
