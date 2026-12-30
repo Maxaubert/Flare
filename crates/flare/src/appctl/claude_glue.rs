@@ -37,7 +37,8 @@ impl AppCtl {
     /// Claude's screen in this local tab shows something an Enter would answer: a question or permission box, a Remote
     /// Control screen (rule 1799), or the account dialog (an old prompt box can still stand above that one, rule 1623);
     /// or Flare itself types there (rule 1800). Read whatever the mark says, a working tab included: dictation and a
-    /// plugin's message ask here right before they type (rule 1798). A remote tab has the host's mark.
+    /// plugin's message ask here right before they type (rule 1798). A remote tab has the host's mark here; dictation
+    /// reads its mirrored screen too (`dictation_tabs`).
     pub(crate) fn claude_asks_on_screen(&self, id: &str) -> bool {
         if self.hub.is_remote(id) {
             return false;

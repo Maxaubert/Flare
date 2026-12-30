@@ -88,6 +88,8 @@ struct LiveInner {
     retake: std::sync::atomic::AtomicBool,
     /// Whether the tab's machine answers (rules 1613 to 1615).
     silence: Mutex<Silence>,
+    /// Pastes the link gave up on, for the window to look at (rule 224): dictated words among them are copied.
+    unsent: Mutex<Vec<String>>,
 }
 
 /// What the watch over the remote machines says of a tab's machine.
@@ -336,6 +338,16 @@ impl RemoteLive {
             s.news = SilenceNews::default();
         }
         true
+    }
+
+    /// The link gave up on these pastes: the host refused them, the link broke under them, or they were kept too long.
+    pub fn add_unsent(&self, pastes: Vec<String>) {
+        lk(&self.0.unsent).extend(pastes);
+    }
+
+    /// The pastes given up on since the last take (the UI thread, at each wake).
+    pub fn take_unsent(&self) -> Vec<String> {
+        std::mem::take(&mut lk(&self.0.unsent))
     }
 
     /// Whether the tab's machine does not answer now.

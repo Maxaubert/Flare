@@ -263,6 +263,11 @@ by `a_drop_never_reaches_another_tab_that_came_to_the_front` and `a_file_for_ano
 Amended 2026-12-25 (issue #355): a drop on the title row or on the open sidebar is never typed: it opens a tab (rule
 128). Held by `a_drop_on_the_title_row_opens_a_tab_in_every_state`.
 156. **Mouse reports are bytes, not typing, and Shift gives the selection back.** A program that asked for the mouse gets press, release, motion and wheel; a right click still opens the menu; no report marks the tab typed. Shift+wheel on the main screen moves Flare's view instead of a report (rule 1710). Native: `mouse_report.rs`, `TermHandle::write_report`, tests `a_program_that_owns_the_mouse_gets_press_release_and_motion`, `write_report_is_not_typing`. Source: xterm `MouseStateService`; rule 9.
+Since 2026-12-29: While the view is scrolled back, a report names the row of the program's own screen. A row of the
+history is Flare's: no hover or press goes to the program from it, and a drag there selects. A press that the program
+got is always released there. Held by `a_report_from_a_scrolled_view_names_the_programs_own_row`,
+`a_row_of_the_history_is_flares_while_a_program_owns_the_mouse` and
+`a_wheel_report_from_a_scrolled_view_names_the_programs_row`.
 157. **A link click opens http(s) or an allowlisted path and a right click opens nothing; every path is opened through `open_term_path(base, text, ..)`, never by an absolute path from the UI; scans cover the viewport and no pass holds the UI.** Native: `link_target.rs`, `link_scan.rs`, `scan_plan.rs`, tests `any_other_button_opens_nothing`, `a_burst_of_scrollback_is_not_scanned`, `the_count_job_walks_in_slices_and_counts_in_reading_order`. Source: rules 14, 15, 16, 134; two-apps #95.
 Amended 2026-12-25: `click_action` and `is_web_url` still decide first whether a click opens a web address, and which
 one (rule 15). Only then does rule 1866 choose the system browser or the tab's browser panel.
@@ -442,6 +447,10 @@ Native: `crates/flare-dictation/src/{hotkey,keyfeed,keyhook,service}.rs`, `crate
 `ctrl_win_with_shift_already_held_or_added_says_a_modifier_and_never_dictates`,
 `ctrl_win_with_an_extra_modifier_from_the_hook_starts_nothing_and_logs_the_kind` and
 `a_window_press_cancelled_by_an_extra_key_or_modifier_logs_its_kind_only`. Source: Max on his Mac (2026-11-11).
+Since 2026-12-29: Words held for a remote tab are placed by the host's word for its agent, only while its link is up,
+as one paste with no Enter. A send that presses Enter never goes by that word, because it can be seconds old. Held by
+`words_for_an_asking_remote_claude_are_placed_after_the_answer` and
+`a_send_with_an_enter_never_goes_by_the_hosts_word`.
 
 ## Surfaces: the control channel (stage 2)
 
@@ -765,6 +774,14 @@ the toast's close button, a refused delivery, switching off, and quitting. Quitt
 path before the window closes, joined with a blank line, with a 500 ms bound on the clipboard
 (`cancel_quit_and_switch_off_copy_every_held_text_once`, `dictation_ctl.rs`). Other words still waiting when the app quits
 are not covered: the process is ending.
+Since 2026-12-29: This holds for remote tabs too. With no link the words are copied at once ("Not connected. Words
+copied."). Typing taken together with a size or a redraw that the link broke under is sent after the reconnect. A
+paste that the link gives up is told to the window, which copies the dictated words with a toast. A call that the link
+broke under is never sent twice. Held by `words_for_a_tab_with_no_link_are_copied_and_the_note_says_so`,
+`a_paste_taken_with_a_size_the_link_breaks_under_is_sent_after`,
+`a_paste_taken_with_a_redraw_the_link_breaks_under_is_sent_after`, `a_refused_paste_is_sent_again_or_told`,
+`a_paste_kept_too_long_is_told_while_the_link_is_still_down`, `words_the_link_could_not_send_are_copied` and
+`placed_words_the_link_could_not_send_are_copied`.
 
 ## Agent claims and background work
 
@@ -3807,6 +3824,10 @@ before the view returns. Native: `tab_host.rs` (`viewer_typed`, `note_viewer_typ
 Note 2026-11-19 (rules 1302, 1303): only a hidden session can be sized by a viewer now, and it is never in the host's
 front, so the host's own fitted view (rules 1211, 1212) can no longer stand; its two window flow tests were removed with
 that, and the code goes in the remote-on-opener plan's PR 3 (rule 1309).
+Since 2026-12-29: A call that the link broke under, or that the host refused, ends its take. Nothing after it is sent,
+because it can be the rest of a cut text or its Enter. A refusal for the rate is tried again first. Held by
+`nothing_goes_after_the_call_the_link_broke_under_and_its_pastes_are_told` and
+`nothing_goes_after_a_refused_call_of_the_same_take`.
 
 1213. **A remote tab's Preview chip opens through an ssh tunnel, its folder joins the recent folders with its machine,
 its snapshot keeps the host's colours, and a dropped folder is copied whole.** Owner approved 2026-11-13. (1) A remote
@@ -4252,7 +4273,8 @@ exit for a closed tab, the refresh saved the smaller strip and the session-end f
 (proven from `diag.jsonl`, 2026-11-14). Now the session-end window sets a process-wide mark on `WM_QUERYENDSESSION`
 and clears it on a cancelled `WM_ENDSESSION` (`wParam == 0`). A shell that ends while the mark is set, or with exit
 code `0x40010004`, closes no tab: the controller holds the tabs (`session_hold`), saves and writes the strip as it
-stands once, and no refresh saves the tabs again for the rest of the run. Unlike `ended` the hold leaves the quit's
+stands once, and no refresh saves the tabs again until 2 minutes have passed with no session ending (another app
+refused the shutdown); then the hold is released and the tabs are saved again (2026-12-29). Unlike `ended` the hold leaves the quit's
 own end of life armed. A refresh also saves nothing while the mark is set. A person's own exit (code 0 or any
 other) outside a session end still closes the tab. macOS: Flare answers the quit at a log out at once and ends
 before the system ends its shells, so the order is not known to bite there; the shared controller code still reads
@@ -4260,8 +4282,8 @@ before the system ends its shells, so the order is not known to bite there; the 
 when a log out is cancelled, so the mark runs out by itself). Native: `flare_win::session_end::{session_ending,
 DBG_TERMINATE_PROCESS}`, `AppCtl::hold_for_session_end`, the guarded `HostEvent::Exited` arm and `refresh`. Held by
 `shells_the_session_end_kills_keep_every_tab_in_tabs_json`, `a_plain_exit_while_the_session_ends_keeps_the_list`,
-`a_plain_exit_outside_a_session_end_closes_the_tab_and_saves_the_smaller_list`, `exit_closes_the_tab_without_asking`
-and `query_end_session_is_never_a_veto`. Source: diag.jsonl of the 2026-11-14 restart.
+`a_plain_exit_outside_a_session_end_closes_the_tab_and_saves_the_smaller_list`, `exit_closes_the_tab_without_asking`,
+`a_cancelled_shutdown_leaves_nothing_false` and `query_end_session_is_never_a_veto`. Source: diag.jsonl of the 2026-11-14 restart.
 
 ## Machine pairing (2026-11-14)
 
@@ -5342,7 +5364,8 @@ Ctrl+Shift+T does the same for a closed Claude tab with no session named (rule 1
 `claude` with the current-folder search off, and zsh, bash and fish get the marker in `FLARE_RESUME_ID` and run plain
 `claude` (rule 1133); no text of the marker reaches a command line. The hub treats it as a Claude start
 (`agent_of_resume`), holds no session for it until the hooks name one, and, like a resume, counts the tab as touched,
-so its first paint is not new work (rule 38). Native: `flare_tabs::restore::{SavedTab::session, plan_restore_with,
+so its first paint is not new work (rule 38). A session goes with its agent, but `tabs.json` keeps both for 2 minutes
+when nothing says that the person ended it (rule 2092). Native: `flare_tabs::restore::{SavedTab::session, plan_restore_with,
 SESSION_NEW}`, `TabModel::set_session`, `AppCtl::session_to_save`, `flare_agent::resume::claude_session_used`,
 `sessions.rs` `ClaudeSessionLookup::used`. Held by `the_session_key_round_trips_and_old_files_still_read`,
 `a_tab_resumes_its_own_used_session_and_an_unused_one_comes_back_blank`,
@@ -5551,6 +5574,9 @@ input as UTF-8). Elsewhere it is one raw byte, as a legacy program reads it, and
 The viewer's decode_typing reads the form its own machine's encoder writes. Held by
 `the_default_report_past_column_94_is_utf8_for_conpty_and_one_byte_elsewhere` (mouse_report.rs and wheel.rs),
 `a_mouse_report_decodes_to_a_mouse_intent` and `every_mouse_report_round_trips_through_the_encoder`.
+Since 2026-12-29: The host drops a press outside its own grid with no error and counts what it typed. The tab then
+sends its size again, never the press. A refused size keeps the link. Held by
+`a_press_the_host_dropped_sends_this_tabs_size_again` and `a_refused_size_after_a_dropped_press_keeps_the_link`.
 
 1324. **A pulse on screen leaves evidence in the diagnostics log: a row or the frame's geometry that flips and back
 is logged.** Max, 2026-11-20, a screenshot of Claude Code's status line: "the shell flickering is not fixed these
@@ -8527,7 +8553,9 @@ conversations cross accounts from then on (rule 1602), also where an older Flare
 was saved and could not be resumed (Claude ended before anything was typed in its tab, or said "No conversation found with session ID", it never showed within the
 restore's grace, or its file was not found) stays in `tabs.json` with the tab, at the bare shell and under a Claude that
 has named none, also once the person ended that one; a session a Claude names, or another agent, takes its place. A
-Claude the person ended in a tab with no failed resume leaves no session, as before. Claude's words matter only when a key
+Claude the person ended in a tab with no failed resume leaves no session, as before. One that left with no sign of the
+person stays saved for 2 minutes (rule 2092). A Codex or agy that left such a tab is saved in place of the kept session
+for that time. Claude's words matter only when a key
 was typed during the resume: should they change, the session goes with the Claude in that case. A kept session that another
 tab is in goes from the first one: one conversation is never resumed in two tabs. A folder under `accounts/<ai>/` that no
 account is listed for is deleted once no tab's shell names it: those found at start, and the place of a deleted one a
@@ -9880,6 +9908,10 @@ held for the same tab. Held by `held_words_wait_again_when_the_box_cannot_be_rea
 `a_late_answer_of_an_ended_delivery_never_touches_the_next_one` (`held.rs`),
 `a_cancel_stops_a_delivery_that_is_out_and_its_late_answer_leaves_newer_words_alone` and
 `held_words_wait_while_claudes_box_cannot_be_read_or_codex_still_works` (`dictation_ctl.rs`).
+Since 2026-12-29: Words held for a remote tab wait while its link is down and are copied when its session ends. When
+the host names no agent they are copied, and the note does not say that the agent ended. Held by
+`held_words_wait_for_the_link_of_a_remote_tab`, `held_words_are_copied_when_the_remote_session_ends` and
+`a_host_that_names_no_agent_gets_nothing_typed_and_the_words_are_copied`.
 
 1651. **Dictation types into an agent only through its measured prompt reader.** Claude keeps its own box check (a timed
 Enter when no box can be read, as before); Codex and agy are typed into only when `read_prompt` with their `AgentPrompt`
@@ -9913,6 +9945,10 @@ session is not known, or an agent dictation does not know) gets nothing pasted i
 ("Question still open. Words copied."). Held by `dictation_sees_a_question_on_claudes_screen_before_the_mark_does`
 (`ui_tests/agent_flows/stage7_flows.rs`) and `an_asking_claude_with_no_session_copies_the_words_and_types_nothing`
 (`dictation_ctl.rs`). Source: the open note in the review of PR #414, closed while merging it, 2026-12-20.
+Since 2026-12-29: A remote tab keeps the host's mark, but dictation reads its mirrored screen too, because the host's
+word is late. This raises no mark (rule 289). Held by
+`a_question_on_a_remote_screen_holds_the_words_before_the_mark_says_so` and
+`words_for_the_second_of_two_remote_questions_are_held`.
 
 1800. **Nothing else types into a tab while Flare types its own command there.** A Remote Control job past waiting, and a
 Compact or an End that has typed its word, own the tab until they are done (`AppCtl::flare_types_in`). Before this, a
@@ -12414,6 +12450,10 @@ click or a right-click just after "Open here" went to a window that was already 
 card, list and the area behind follow `open`, not what is still drawn. Held by
 `a_window_that_fades_out_lets_every_press_through` (`ui_tests/folder_window.rs`) and the Mac end to end test, which
 right-clicks the new tab at once.
+2085. **A recent folder's tooltip on the start screen is right of its row.** It stood below the row, over the next
+folder (the owner, 2026-12-28). `StartScreen.tip` goes through `start-tip`, which asks for `TipSide::Right`, as a sidebar
+row's does. In a window with no room there it goes left, and below only when neither side has room. Held by
+`a_recent_folders_tip_is_right_of_its_row` (`appctl/tests/tip_tests.rs`).
 
 ## Checked fixes from the Mac audits, 2026-12-28
 
@@ -12452,8 +12492,10 @@ answer, so the next pass reads again; only a file that is new in the list is sta
 2065. **A `.git` file, `commondir` or `HEAD` never sends the git marks to the network.** `find_repo` checks the git
 folder and the common folder with `local_folder` and the volume check (rule 1915) before it reads them; any two
 leading slashes, mixed too, name a server. A `HEAD` ref is followed only when it starts with `refs/` and holds no
-`..`. Held by `a_worktree_whose_git_folder_is_on_a_network_volume_runs_no_git`, `unc_and_verbatim_paths_are_skipped`
-and `a_head_that_names_a_path_is_not_followed` (`git_watch.rs`). Source: issue #478, 2026-12-28.
+`..`. A `commondir` that is there and cannot be read (bytes that are no text) means no repo: git would still follow
+it. Held by `a_worktree_whose_git_folder_is_on_a_network_volume_runs_no_git`, `unc_and_verbatim_paths_are_skipped`,
+`a_commondir_that_cannot_be_read_is_no_repo` and `a_head_that_names_a_path_is_not_followed` (`git_watch.rs`).
+Source: issue #478, 2026-12-28, and a security review, 2026-12-30.
 
 2066. **Windows: what a git or gh run leaves behind ends with the program, before its pipes are read.** Otherwise a
 leftover that holds the pipes keeps the marks worker waiting. Held by
@@ -12551,6 +12593,59 @@ remote tab that resumes on its host or is brought back drop what is typed before
 open with a question, and a key from before it was on the screen must not answer it. Held by
 `typing_never_waits_for_a_tab_that_starts_an_agent`.
 
+2200. **A window whose scale changes and whose pixels do not keeps its layout inside the window.** Slint 1.18.1 takes the
+new scale and keeps the old logical size until a new size comes, and none has to come (a maximised window, a screen that
+wakes at another scale). With the software renderer the next frame at a larger scale ends the app. So
+`scale_guard::follow` tells the main window and the dictation widget their size at the new scale before Slint hears of
+the event, also when the GPU does not draw them. It sets the layout only: a `Resized` of Slint also sizes the
+surface, which can wait for the graphics card without end (rule 2034). In the main window it comes after the saved size is set again. It does
+nothing when `SLINT_SCALE_FACTOR` is set, since Slint does not follow the system then. Held by
+`a_window_whose_scale_alone_changes_is_drawn_at_its_size`. `slint_alone_keeps_the_old_layout` shows the fault in Slint:
+when it fails after an update of Slint, the guard may go.
+2092. **An agent that left with no sign of the person stays saved for 2 minutes.** At a restart Windows ends the
+console programs seconds before it tells Flare (4.8 s in the log of 2026-12-29), and the save in between forgot the
+tab's session. A Claude, Codex or agy that leaves a local tab or a hidden session stays in `tabs.json` with its
+session for 2 minutes, and for as long as the session is ending; the tab itself shows no agent. When its shell ended
+with the session too, in either order, there is no time limit. It is dropped at once when another agent is in the tab,
+the tab closes, or another tab is in that session or keeps it (rule 1609). A sent line, Ctrl+C or Ctrl+D at most 30 s
+before the end means the person ended it, and nothing is kept; a new turn, or any report of its hooks 2 s or more
+after the key, takes that sign back. Once the session's end has begun (the hold stands or the OS says so) no key is
+such a sign: the quit never takes out what the hold saved. An agent seen again with nothing typed since keeps its
+session (a look had missed it). The log says `session-kept` or `session-forgotten` with the reason and the session's
+shape, never its id. Native: `appctl/left_glue.rs`, `TabModel::agent_left`, `AgentHub::ended_by_key`,
+`TermHandle::end_keys`. Held by `a_claude_the_session_end_took_first_comes_back`,
+`a_prompt_sent_just_before_is_no_end`, `a_late_report_does_not_hide_the_persons_end`,
+`an_answer_that_ends_after_the_key_takes_the_sign_back`, `a_key_before_the_hold_takes_no_agent_out`,
+`a_shell_that_ended_with_its_claude_keeps_it_in_either_order`, `a_slow_end_loses_nothing`,
+`a_hidden_session_keeps_its_claude_too`, `what_the_person_ended_stays_ended`, `codex_and_agy_come_back_too`,
+`codex_comes_back_also_over_a_kept_session`, `a_session_another_tab_is_in_is_not_kept`,
+`a_look_that_missed_claude_loses_no_session`, `a_claude_started_again_by_hand_is_saved` (`appctl`
+`keep_session_tests.rs`), `an_agent_that_left_is_saved_until_something_takes_its_place`,
+`an_agent_that_left_and_a_kept_session_never_mix` (`flare-tabs`) and `only_a_line_and_the_end_keys_count_as_an_end`
+(`flare-term`).
+
+## A closed remote tab always ends its session, 2026-12-28
+
+2078. **A close its host did not hear is written down and told later.** Max, 2026-12-28: seven remote agent tabs were
+closed on one PC while the other had just restarted and could not be reached. The link tried once, with a tab id the
+restart had made void, and gave up, so six agents ran on there with no tab on any screen. Now a person's close of a
+remote tab is kept in `remote-closes.json` (beside `tabs.json`) before the link hears of it, and leaves it only when the
+host said that the session is gone. The session is looked up by its open id (`remote.find`, rule 1307), never by a saved
+tab id, and "not there" counts only from `remote.find`, which waits for the host's saved tabs. One worker for all of
+them tries at once when any tab's link reaches the machine, else after 10 s and then twice as long each time, 10 minutes
+at most, and after a restart of this Flare. It never starts a Flare on the host (`--no-start`). Kept 90 days, 500 at
+most. The quit, a broken link and a `tabs.json` that is empty or unreadable write no close, so none of them ends a
+session (rule 288), and a session whose tab is open here is never closed. A host without `remote.find` is told only by
+the tab's own link: it gives tab ids again. No change of the protocol. Native: `crates/flare/src/remote_closes.rs`,
+`remote_link.rs` (`Worker::close_there`, `SshConnector::link`), `appctl/remote_glue.rs` (`note_remote_close`). Held by
+`remote_link::tests` (`a_tab_closed_while_its_host_was_away_ends_there_once_it_is_back` and the ones after it),
+`remote_closes::tests` and `a_closed_remote_tab_is_remembered_and_the_quit_remembers_none`.
+2079. **A speech model another of the owner's apps has is linked, never downloaded twice.** On each switch-on
+`neighbour_roots` gives the folders to ask, in order: Prism's, then Flare Browser's (`FlareBrowser\speech`). They are
+asked one after the other on one worker, a twin with the wrong bytes does not stop the search, and nothing is written in
+them. Held by `reuse_asks_every_neighbour_and_goes_on_after_a_bad_twin` and
+`the_neighbours_are_two_folders_beside_flares_own` (`crates/flare-dictation/tests/store.rs`). Source: the owner,
+2026-12-28.
 2111. **A question on a linked machine is answered from here, a permission prompt never.** The host adds the question of
 each hidden session to `remote.status` as `asks`, what its own `tabs.list` gives (id, kind, words, options, multi), since
 the hooks run there. The viewer reads it again from known fields only, cleaned and capped, its options whole or not at all

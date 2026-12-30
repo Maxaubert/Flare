@@ -452,13 +452,15 @@ pub fn find_repo(folder: &Path, on_local_volume: fn(&Path) -> bool) -> Option<Re
             return None;
         }
         // sync-ok: the git marks worker
-        let common = std::fs::read_to_string(git_dir.join("commondir"))
-            .ok()
-            .map(|c| {
+        let common = match std::fs::read_to_string(git_dir.join("commondir")) {
+            Ok(c) => {
                 let p = PathBuf::from(c.trim());
                 if p.is_absolute() { p } else { git_dir.join(p) }
-            })
-            .unwrap_or_else(|| git_dir.clone());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => git_dir.clone(),
+            // Git may still read it (bytes that are no text) and follow it to where this cannot look.
+            Err(_) => return None,
+        };
         if !here(&common) {
             return None;
         }
@@ -1426,6 +1428,18 @@ mod tests {
         assert_eq!(git_calls(|p| !p.ends_with("worktrees/wt")), 0, "its own");
         // The common folder is `<own>/../..`, as `commondir` names it.
         assert_eq!(git_calls(|p| !p.ends_with("..")), 0, "the common one");
+    }
+
+    /// Rule 2065: git reads a `commondir` as bytes, so one that is no text can still name a folder on the network.
+    #[test]
+    fn a_commondir_that_cannot_be_read_is_no_repo() {
+        let t = tempfile::tempdir().unwrap();
+        let wt = repo(t.path(), true);
+        let own = t.path().join("main/.git/worktrees/wt");
+        std::fs::write(own.join("commondir"), b"//server/share/\xff\n").unwrap();
+        assert_eq!(find_repo(&wt, |_| true), None, "not text");
+        std::fs::remove_file(own.join("commondir")).unwrap();
+        assert_eq!(find_repo(&wt, |_| true).unwrap().common, own, "none there");
     }
 
     /// Issue 478: a `HEAD` that names a path instead of a ref never sends the stats out of the git folder.
