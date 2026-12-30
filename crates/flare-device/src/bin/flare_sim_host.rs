@@ -613,7 +613,9 @@ mod mac {
     /// Once a minute while live: frames received, sent, dropped (no free slot) and capped, per device.
     fn spawn_stats(host: std::sync::Weak<Host>) {
         std::thread::spawn(move || {
-            let mut last: HashMap<Target, sim::Stats> = HashMap::new();
+            // Each device's last numbers and the stream they are of: a device attached again has a new stream, which
+            // counts from zero. The weak hold keeps the address from being used again.
+            let mut last: HashMap<Target, (std::sync::Weak<Stream>, sim::Stats)> = HashMap::new();
             loop {
                 std::thread::sleep(STATS_EVERY);
                 let Some(h) = host.upgrade() else {
@@ -626,7 +628,11 @@ mod mac {
                     .unwrap_or_default();
                 for s in streams {
                     let now = s.stats();
-                    let before = last.insert(s.target.clone(), now).unwrap_or_default();
+                    let before = last
+                        .insert(s.target.clone(), (Arc::downgrade(&s), now))
+                        .filter(|(of, _)| std::ptr::eq(of.as_ptr(), Arc::as_ptr(&s)))
+                        .map(|(_, stats)| stats)
+                        .unwrap_or_default();
                     let mut line = format!(
                         "{}: last minute {} frames, {} sent, {} dropped (no free slot), {} capped",
                         s.target,

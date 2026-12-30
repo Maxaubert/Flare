@@ -416,7 +416,7 @@ fn place_of(
 /// BLOCKING. What the new worktree sheet shows for a folder, or the line that says why it cannot make one.
 pub fn facts(runner: &dyn Runner, folder: &str) -> Result<Facts, String> {
     let folder = local(folder).ok_or(NOT_LOCAL)?;
-    let dirs = find_repo(&folder).ok_or(NO_REPO)?;
+    let dirs = find_repo(&folder, ON_LOCAL_VOLUME).ok_or(NO_REPO)?;
     let records = read_list(runner, &dirs.top, &dirs.common)?;
     let main = main_of(&records, &dirs.common).ok_or(NOT_ORDINARY)?;
     if !is_local(&main) {
@@ -530,7 +530,7 @@ pub fn create(
         }
         return Err(words);
     }
-    let made = find_repo(&path).filter(|d| d.top == path);
+    let made = find_repo(&path, ON_LOCAL_VOLUME).filter(|d| d.top == path);
     if made.and_then(|d| same_place(&d.common, common)) != Some(true) {
         return Err(format!("Git made no worktree in {shown}."));
     }
@@ -560,7 +560,7 @@ fn look(main: &Path, common: &Path, record: &TreeRecord) -> (Checked, Option<Rep
         return (c, None);
     }
     c.is_main = same_place(&path, main);
-    let dirs = find_repo(&path).filter(|d| d.top == path);
+    let dirs = find_repo(&path, ON_LOCAL_VOLUME).filter(|d| d.top == path);
     c.right_repo = match &dirs {
         Some(d) => points_back(d, common),
         None => Some(false),
@@ -762,7 +762,7 @@ pub fn list(
         if cancel.stopped() {
             return;
         }
-        let Some(dirs) = local(f).and_then(|f| find_repo(&f)) else {
+        let Some(dirs) = local(f).and_then(|f| find_repo(&f, ON_LOCAL_VOLUME)) else {
             continue;
         };
         // sync-ok: the worktree worker

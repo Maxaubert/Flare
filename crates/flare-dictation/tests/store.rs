@@ -946,7 +946,7 @@ fn reuse_links_a_matching_prism_model_and_never_writes_there() {
     let before = tree(&prism);
     let s = fx.store(vec![fx.model("base", "/good"), fx.model("small", "/good")]);
     let reused = s
-        .reuse_models_from(prism.clone())
+        .reuse_models_from(vec![prism.clone()])
         .recv_timeout(Duration::from_secs(30))
         .unwrap();
     assert_eq!(reused, vec!["base".to_string()]);
@@ -976,12 +976,41 @@ fn reuse_skips_a_model_whose_hash_differs() {
     let prism = other_root_with(&fx, &other);
     let s = fx.store(vec![fx.model("base", "/good")]);
     let reused = s
-        .reuse_models_from(prism)
+        .reuse_models_from(vec![prism])
         .recv_timeout(Duration::from_secs(30))
         .unwrap();
     assert!(reused.is_empty());
     assert_eq!(s.model_path("base"), None);
     assert!(fx.models().is_empty());
+}
+
+/// Rule 2079: every neighbour is asked, a bad twin in the first does not hide a good one in the second.
+#[test]
+fn reuse_asks_every_neighbour_and_goes_on_after_a_bad_twin() {
+    let (fx, second) = (Fx::new(), Fx::new());
+    let mut wrong = fx.good.clone();
+    wrong[1000] ^= 0xff;
+    let first = other_root_with(&fx, &wrong);
+    let browser = other_root_with(&second, &fx.good);
+    let before = tree(&browser);
+    let s = fx.store(vec![fx.model("base", "/good")]);
+    let missing = fx.root.join("no-such-app");
+    let reused = s
+        .reuse_models_from(vec![missing, first, browser.clone(), browser.clone()])
+        .recv_timeout(Duration::from_secs(30))
+        .unwrap();
+    assert_eq!(reused, vec!["base".to_string()], "linked once");
+    assert_eq!(fs::read(s.model_path("base").unwrap()).unwrap(), fx.good);
+    assert_eq!(tree(&browser), before, "nothing is written there");
+    assert_eq!(fx.mem.hits("/good"), 0);
+}
+
+/// Rule 2079: where the neighbours keep their models.
+#[test]
+fn the_neighbours_are_two_folders_beside_flares_own() {
+    let roots = flare_dictation::store::neighbour_roots();
+    assert_eq!(roots.len(), 2);
+    assert!(roots[1].ends_with(Path::new("FlareBrowser").join("speech")));
 }
 
 #[test]
@@ -1037,7 +1066,7 @@ fn a_removed_model_is_not_reused_again_until_it_is_asked_for_again() {
     let prism = other_root_with(&fx, &fx.good);
     let s = fx.store(vec![fx.model("base", "/good")]);
     let first = s
-        .reuse_models_from(prism.clone())
+        .reuse_models_from(vec![prism.clone()])
         .recv_timeout(Duration::from_secs(30))
         .unwrap();
     assert_eq!(first, vec!["base".to_string()]);
@@ -1048,7 +1077,7 @@ fn a_removed_model_is_not_reused_again_until_it_is_asked_for_again() {
         Ok(())
     );
     let again = s
-        .reuse_models_from(prism.clone())
+        .reuse_models_from(vec![prism.clone()])
         .recv_timeout(Duration::from_secs(30))
         .unwrap();
     assert!(again.is_empty(), "the tombstone holds across switch-ons");
@@ -1056,7 +1085,7 @@ fn a_removed_model_is_not_reused_again_until_it_is_asked_for_again() {
     // A fresh store over the same root (the next run) honours it too.
     let s2 = fx.store(vec![fx.model("base", "/good")]);
     assert!(s2
-        .reuse_models_from(prism)
+        .reuse_models_from(vec![prism])
         .recv_timeout(Duration::from_secs(30))
         .unwrap()
         .is_empty());

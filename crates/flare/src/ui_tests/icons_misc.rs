@@ -13,7 +13,9 @@ use super::icons_tabs::{
     CHEVRON_DOWN, CLOSE, COG, ICON, Ink, expected_extent_px, ink_edges, region_around,
 };
 use crate::ui_harness::{Frame, Harness, SCALES};
-use crate::{AppWindow, FindBarPreview, Place, StartScreenPreview, UpdateChipPreview};
+use crate::{
+    AppWindow, FindBarPreview, Place, StartScreenPreview, UpdateChipPreview, UpdateWindowPreview,
+};
 
 /// `Theme.ground` (the start screen, the find bar's window and the title bar), and the update chip's label ink.
 const GROUND: [u8; 4] = [23, 23, 23, 255];
@@ -243,7 +245,6 @@ fn draw_chip_arrow(s: f32) -> Drawn {
     });
     h.comp.set_shown(true);
     h.comp.set_label("Update 0.56.0".into());
-    h.comp.set_aria("Update to 0.56.0".into());
     h.advance(0);
     let f = h.render();
     // The icon's box is 11 px at css (chip x + 10, chip centre): its centre is 5.5 px in from both.
@@ -255,6 +256,44 @@ fn draw_chip_arrow(s: f32) -> Drawn {
         got,
         expected_extent_px(UPDATE_ARROW, 11.0, 24.0, 2.4 * 11.0 / 24.0, s),
     )
+}
+
+/// The plus (kind 0) and the tick (kind 2) of the first line in the update window's list: 15 px in a 16 box.
+fn draw_note_icon(s: f32, kind: i32) -> Drawn {
+    let (path, ink) = if kind == 0 {
+        ("M8 2.5v11M2.5 8h11", [246.0, 162.0, 91.0])
+    } else {
+        ("M3 8.5l3.2 3.2L13 4.8", [98.0, 201.0, 160.0])
+    };
+    let h = Harness::new(s, 1000, 640, || {
+        UpdateWindowPreview::new().expect("the preview builds")
+    });
+    h.comp
+        .set_rows(slint::ModelRc::new(slint::VecModel::from(vec![
+            crate::NoteRow {
+                kind,
+                text: "x".into(),
+            },
+        ])));
+    h.comp.set_open(true);
+    h.advance(0);
+    let _ = h.render();
+    let f = h.render();
+    let cx = h.comp.get_box_x() + 20.0 + 7.5;
+    let cy = h.comp.get_notes_y() + 2.0 + 7.5;
+    let r = region_around(&f, cx * s, cy * s, 9.0 * s);
+    (
+        drawn(&f, r, ink),
+        expected_extent_px(path, 15.0, 16.0, 1.6 * 15.0 / 16.0, s),
+    )
+}
+
+#[test]
+fn update_note_icons_draw_at_full_size_at_every_scale() {
+    for s in SCALES {
+        assert_size("the plus", s, draw_note_icon(s, 0));
+        assert_size("the tick", s, draw_note_icon(s, 2));
+    }
 }
 
 #[test]
@@ -428,6 +467,36 @@ fn the_conversation_glyphs_draw_at_full_size_at_every_scale() {
     for s in SCALES {
         assert_size("diff back", s, draw_diff_back(s));
         assert_size("note remove", s, draw_note_remove(s));
+    }
+}
+
+// --- The plan (plan.slint): the 12 px tick in a step's 18 px box, 18 px in from the list's corner. ---
+
+fn draw_plan_tick(s: f32) -> Drawn {
+    use super::icons_tabs::CHECK as TICK;
+    let h = convo_window(s);
+    h.comp.set_panel_kind(8);
+    h.comp
+        .set_panel_plan_rows(ModelRc::new(VecModel::from(vec![crate::PlanRow {
+            text: "Read the rows".into(),
+            kept: true,
+        }])));
+    h.advance(0);
+    let f = h.render();
+    let cx = h.comp.get_panel_plan_list_x() + 18.0 + 9.0;
+    let cy = h.comp.get_panel_plan_list_y() + 18.0 + 9.0;
+    // Inside the box: its round corners show a ground as dark as the tick.
+    let r = region_around(&f, cx * s, cy * s, 6.0 * s);
+    (
+        drawn(&f, r, ON_ACCENT),
+        expected_extent_px(TICK, 12.0, 16.0, 2.4 * 12.0 / 16.0, s),
+    )
+}
+
+#[test]
+fn a_plan_steps_tick_draws_at_full_size_at_every_scale() {
+    for s in SCALES {
+        assert_size("plan tick", s, draw_plan_tick(s));
     }
 }
 
@@ -916,9 +985,11 @@ fn the_launchers_glyphs_and_open_in_draw_at_full_size_at_every_scale() {
 /// Stroked paths per top-level `ui/*.slint` file that are glyphs with a size test (the test files named in each
 /// file's comment). `tabmark.slint`, `sidebar.slint` and `menus.slint` are covered by `icons_tabs.rs`
 /// and `icons_side.rs`; the rest by this file.
-const SIZED: [(&str, usize); 21] = [
+const SIZED: [(&str, usize); 22] = [
     // `the_old_sessions_clock_draws_at_full_size_at_every_scale` (icons_side.rs).
     ("side_old.slint", 1),
+    // `a_plan_steps_tick_draws_at_full_size_at_every_scale`.
+    ("plan.slint", 1),
     // `the_history_searchs_glass_draws_at_full_size_at_every_scale`.
     ("session_search.slint", 1),
     // A computer's icon in lines: `a_computers_icons_draw_at_full_size_at_every_scale`.
@@ -940,7 +1011,8 @@ const SIZED: [(&str, usize); 21] = [
     ("start.slint", 1),
     ("find.slint", 1),
     ("app.slint", 1),
-    ("update.slint", 1),
+    // The plus and the tick of a line share one: `update_note_icons_draw_at_full_size_at_every_scale`.
+    ("update.slint", 2),
     // The chip's clipboard and struck mic share one (`kept_draws_the_clipboard_and_error_the_struck_mic_with_a_failed_edge`)
     // and the check is the other (`done_draws_the_check_whole_after_450_ms`), ui_tests/dictation_chip.rs.
     ("tape_chip.slint", 2),
@@ -958,7 +1030,9 @@ const SIZED: [(&str, usize); 21] = [
     // The dial's track and arc, and the checklist's tick (rules 1405, 1406):
     // `ui_tests::quick_view::the_dials_and_the_box_tick_draw_at_full_size_at_every_scale`.
     // The account menu's check (rule 1534): `ui_tests::quick_view::the_account_menus_check_draws_at_full_size_at_every_scale`.
-    ("quick_view.slint", 4),
+    // The track and the arc of an account's weekly limit (rule 1585):
+    // `ui_tests::quick_view::the_weekly_ring_draws_at_full_size_at_every_scale`.
+    ("quick_view.slint", 6),
 ];
 
 /// The hairline rules: straight rules or the sidebar's corner arcs, not glyphs, with no size test.

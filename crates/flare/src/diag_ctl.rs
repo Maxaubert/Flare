@@ -182,6 +182,11 @@ impl FrameSource for UiFrames {
     fn describe(&self, addr: u64) -> String {
         flare_win::thread_stack::describe(addr)
     }
+
+    #[cfg(windows)]
+    fn cpu_ms(&self) -> Option<u64> {
+        self.0.cpu_ms()
+    }
 }
 
 /// A flag a worker sleeps on, so `stop` wakes it at once.
@@ -469,9 +474,64 @@ pub fn session_end() {
     }
 }
 
+/// Work that runs by itself or because the pointer is somewhere: it is no answer to a click.
+const BY_ITSELF: &[&str] = &[
+    "ctl_tick",
+    "dict_retry",
+    "frame_render",
+    "mark_frame",
+    "mark_watchdog",
+    "on_button_hover",
+    "on_button_hovered",
+    "on_launcher_hover",
+    "on_overlay_changed",
+    "on_panel_convo_wrap_cols_changed",
+    "on_panel_web_more_tip",
+    "on_panel_web_moved",
+    "on_panel_wrap_cols_changed",
+    "on_plugin_notice_hover",
+    "on_pointer_over_list",
+    "on_quick_ai_tip",
+    "on_side_moved",
+    "on_tip",
+    "on_tip_request",
+    "overlay_refresh",
+    "staged_tick",
+];
+
+thread_local! {
+    static ACTED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static LOST: std::cell::Cell<(u64, &'static str)> = const { std::cell::Cell::new((0, "")) };
+}
+
+fn acted(name: &str) {
+    if !BY_ITSELF.contains(&name) {
+        ACTED.with(|a| a.set(a.get().wrapping_add(1)));
+    }
+}
+
+/// How many of the window's own handlers ran on this thread so far. Every one goes through [`timed`], so a click after
+/// which this is the same did nothing (`click_watch.rs`).
+pub fn acts() -> u64 {
+    ACTED.with(std::cell::Cell::get)
+}
+
+/// The window called handler `name` while the app was busy with another one, so it did not run.
+pub fn lost(name: &'static str) {
+    if !BY_ITSELF.contains(&name) {
+        LOST.with(|l| l.set((l.get().0.wrapping_add(1), name)));
+    }
+}
+
+/// How many handlers were dropped that way so far, and the last one's name.
+pub fn losses() -> (u64, &'static str) {
+    LOST.with(std::cell::Cell::get)
+}
+
 /// Runs `f` as the work item `name` on the UI thread (slow from 100 ms, panics logged and resumed). A
 /// plain call before `start` and after `quit`.
 pub fn timed<R>(name: &str, f: impl FnOnce() -> R) -> R {
+    acted(name);
     match globals() {
         Some(g) => g.work.time(name, true, WorkClass::Normal, f),
         None => f(),
@@ -481,6 +541,7 @@ pub fn timed<R>(name: &str, f: impl FnOnce() -> R) -> R {
 /// `timed` for work that waits on the user or a download (the folder picker, an update install): never
 /// slow, never in `inflight`.
 pub fn timed_waits<R>(name: &str, f: impl FnOnce() -> R) -> R {
+    acted(name);
     match globals() {
         Some(g) => g.work.time(name, true, WorkClass::Waits, f),
         None => f(),
@@ -635,6 +696,19 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20)); // sync-ok: test code
         }
         panic!("timed out waiting for {what}");
+    }
+
+    #[test]
+    fn only_a_handler_of_a_click_counts_as_an_answer() {
+        let (acts0, (lost0, _)) = (acts(), losses());
+        timed("ctl_tick", || {});
+        timed("on_tip_request", || {});
+        lost("on_overlay_changed");
+        assert_eq!((acts(), losses().0), (acts0, lost0));
+        timed("on_tab_clicked", || {});
+        lost("on_new_tab");
+        assert_eq!(acts(), acts0 + 1);
+        assert_eq!(losses(), (lost0 + 1, "on_new_tab"));
     }
 
     #[test]

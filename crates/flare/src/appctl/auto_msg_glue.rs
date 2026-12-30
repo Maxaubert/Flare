@@ -5,12 +5,12 @@ use std::num::NonZeroU32;
 use std::rc::Rc;
 
 use flare_agent::kinds::DetectedAgent;
-use flare_settings::agent_prefs::{limit_continue_on, pr_tell_on};
+use flare_settings::agent_prefs::{auto_switch_on, limit_continue_on, pr_tell_on};
 use flare_settings::kv::PrefStore;
 use flare_term::handle::FixedLine;
 
 use super::AppCtl;
-use crate::auto_msg::{LimitWaits, MAX_IN_A_ROW, PullNews, PullTab, Stop, Tally, View};
+use crate::auto_msg::{LimitWaits, MAX_IN_A_ROW, Modes, PullNews, PullTab, Stop, Tally, View};
 use crate::claude_sessions::{LineDone, Outcome};
 use crate::quick_items::{local_fields, reset_text};
 use crate::tabs_ui::RowData;
@@ -51,7 +51,11 @@ pub(super) struct AutoMsg {
 impl AutoMsg {
     pub(super) fn new(prefs: &PrefStore) -> AutoMsg {
         AutoMsg {
-            limits: LimitWaits::new(limit_continue_on(prefs)),
+            // The accounts are not read yet: the switch joins once they are.
+            limits: LimitWaits::new(Modes {
+                reset: limit_continue_on(prefs),
+                switch: false,
+            }),
             pulls: PullNews::default(),
             tally: Tally::default(),
             asking: false,
@@ -76,13 +80,17 @@ impl AutoMsg {
 impl AppCtl {
     /// Moves the automatic messages on: after the account switch had its turn, before the runner's step.
     pub(super) fn auto_msg_step(&mut self) {
-        let on = limit_continue_on(&self.prefs);
+        let on = self.auto_modes();
         let tell = pr_tell_on(&self.prefs);
-        if !(on || tell || self.auto_msg.limits.on() || self.auto_msg.pulls.on()) {
+        if !(on.any() || tell || self.auto_msg.limits.on() || self.auto_msg.pulls.on()) {
             return;
         }
         let now = self.auto_msg.now();
-        let stops = if on { self.limit_stops() } else { Vec::new() };
+        let stops = if on.any() {
+            self.limit_stops()
+        } else {
+            Vec::new()
+        };
         let due = self.auto_msg.limits.step(on, &stops, now);
         // After the limits: a tab that waits for one is not told.
         let mut pulls = std::mem::take(&mut self.auto_msg.pulls);
@@ -116,8 +124,36 @@ impl AppCtl {
         self.auto_show();
     }
 
+    /// The settings that continue a stopped tab: "Continue after a usage limit", and "Switch account at the limit" where
+    /// a live switch between two accounts can happen.
+    fn auto_modes(&self) -> Modes {
+        Modes {
+            reset: limit_continue_on(&self.prefs),
+            switch: auto_switch_on(&self.prefs)
+                && self
+                    .accounts
+                    .as_ref()
+                    .is_some_and(|h| h.borrow().can_auto_switch()),
+        }
+    }
+
+    /// Flare switched the account at the limit by itself, and the new login is in place: the tabs that stopped on the old
+    /// account's limit go on, `after` seconds from now. The answer: how many.
+    pub(super) fn limit_tabs_go_on(&mut self, to: &str, after: i64) -> usize {
+        let now = self.auto_msg.now();
+        let fable = self
+            .accounts
+            .as_ref()
+            .is_none_or(|h| h.borrow().fable_room(to));
+        // As the tabs are now: one that the person used since the last look does not go on, and is not counted.
+        let stops = self.limit_stops();
+        let on = self.auto_modes();
+        self.auto_msg.limits.step(on, &stops, now);
+        self.auto_msg.limits.account_switched(now, after, fable)
+    }
+
     /// The tabs whose agent stopped on a usage limit, hidden ones too: a stop that may not be continued is known as well,
-    /// so it is not a new one later.
+    /// so it is not a new one later. A tab that shows a session of another computer is that computer's to continue.
     fn limit_stops(&self) -> Vec<Stop> {
         let live = self
             .accounts
@@ -140,28 +176,46 @@ impl AppCtl {
                         ..Stop::default()
                     };
                 }
-                let f = self.claude_facts(id);
+                let hidden = self.model.is_hidden(id);
+                let f = if hidden {
+                    self.claude_facts_of(id)
+                } else {
+                    self.claude_facts(id)
+                };
                 let ok = f.claude_here()
                     && f.session_now.is_some()
-                    && self.tab_runs_here(id)
+                    && self.session_runs_here(id)
                     && self.report_is_for_active_account(id)
                     && (!live || self.tab_follows_live(id))
                     && !self.auto_msg.tally.full(id, f.typed);
                 Stop {
                     tab: id.to_string(),
                     ok,
+                    hidden,
+                    old_turn: self.limit_turns.contains(&(id.to_string(), prompt_hooks)),
                     session: f.session_now,
                     prompt_hooks,
                     typed: f.typed,
                     box_up: f.prompt_box.is_some(),
-                    fable: self
-                        .usage
-                        .about_of(id)
-                        .and_then(|a| a.model.as_deref())
-                        .is_some_and(|m| m.to_ascii_lowercase().contains("fable")),
+                    fable: self.tab_on_fable(id),
                 }
             })
             .collect()
+    }
+
+    /// The tab's status line says its model is Fable, which has a weekly limit of its own.
+    pub(super) fn tab_on_fable(&self, id: &str) -> bool {
+        self.usage
+            .about_of(id)
+            .and_then(|a| a.model.as_deref())
+            .is_some_and(|m| m.to_ascii_lowercase().contains(crate::usage_feed::FABLE))
+    }
+
+    /// The usage call gave no reading: a refused turn counts as the limit without one.
+    pub(super) fn auto_usage_failed(&mut self) {
+        if let Some(hub) = &self.accounts {
+            hub.borrow_mut().usage_failed();
+        }
     }
 
     /// The tabs on this machine for the messages about pull requests. Read from the marks and the counts alone: the screen
@@ -267,7 +321,15 @@ impl AppCtl {
     fn auto_timer(&mut self, now: i64) {
         let waits = self.auto_msg.limits.next_at(now);
         let news = self.auto_msg.pulls.next_at(now);
-        let next = waits.into_iter().chain(news).min();
+        // The account switch waits for a time too (a reading, the pause after a switch): with every tab stopped nothing
+        // else wakes the window.
+        let switch = self
+            .accounts
+            .as_ref()
+            .filter(|_| self.auto_poll)
+            .and_then(|h| h.borrow().auto_wake_in())
+            .map(|s| now + s);
+        let next = waits.into_iter().chain(news).chain(switch).min();
         // First, whatever `timer_at` says: a round of the timer itself takes it away, and the timer repeats.
         let Some(at) = next else {
             self.auto_msg.timer_at = None;

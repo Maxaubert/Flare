@@ -119,7 +119,8 @@ export struct MenuRow { label: string, hint: string, icon: string, filled-icon: 
                         // The hint's ink: 0 plain (dim), 1 progress (accent), 2 error.
                         hint-tone: int }
 
-export struct NoteSection { heading: string, entries: [string] }
+// One line of what is new in a version (issue #502). `kind`: 0 new, 1 faster, 2 fixed, 3 under the hood.
+export struct NoteRow { kind: int, text: string }
 
 // The folder window: a row of its places (`kind` is its icon: 0 a folder, 1 home, 2 the desktop, 3 documents, 4 downloads,
 // 5 pictures, 6 music, 7 videos, 8 a drive, 9 the computer; `on` the folder shown is in it; `rule` a divider above it;
@@ -152,7 +153,11 @@ export struct QuickAi { id: string, name: string, logo: int, on: bool }
 // avatar's letter or the account's own picture (`own`), and whether it is the one in use (`on`, the menu's check).
 export struct QuickAccount { id: string, email: string, plan: string, letter: string, own: bool, avatar: image, on: bool,
                             // No account is in use (rule 1601): the card's row says so.
-                            none: bool }
+                            none: bool,
+                            // What is left of its weekly limit, in the menu: the percent (-1 none), `tone` 0 plain, 1
+                            // warn, 2 danger, `dim` not a fresh reading, `meter` the ring is drawn (empty with no
+                            // number), `week` the words ("74%", or why there is no number), `spoken` for a screen reader.
+                            left: int, tone: int, dim: bool, meter: bool, week: string, spoken: string }
 
 // One row of the quick view's popover: a section's heading (kind 0: its id, name and style) or an item (kind 1: its
 // name, live value, ticked, locked: the last ticked item, its box faint). `sec` is its section's place; `y` and `h`

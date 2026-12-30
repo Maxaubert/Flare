@@ -16,13 +16,9 @@ pub const CHIP_FONT: f32 = 11.5;
 pub const CHIP_ICON: f32 = 11.0;
 /// Measured by Task 3 (`tools/pt-metrics/update.json`, `toNextControl`): 10 css px at 100, 150 and 225 percent.
 pub const CHIP_TO_BUTTONS: f32 = 10.0;
-pub const NOTICE_GAP: f32 = 8.0;
-pub const NOTICE_MS: u64 = 8000;
-pub const NOTICE_PAD_X: f32 = 10.0;
-pub const NOTICE_PAD_Y: f32 = 6.0;
-pub const NOTICE_FONT: f32 = 11.5;
-pub const NOTICE_RADIUS: f32 = 6.0;
-pub const DIALOG_MAX_W: f32 = 460.0;
+/// How long the toast after an update stays: long enough to be seen after a restart.
+pub const TOAST_MS: u64 = 15_000;
+pub const DIALOG_MAX_W: f32 = 440.0;
 pub const DIALOG_MARGIN: f32 = 24.0;
 pub const DIALOG_PAD: f32 = 20.0;
 pub const NOTES_MAX_H: f32 = 300.0;
@@ -60,18 +56,6 @@ pub fn chip_inner(_chip_w: f32, scale: f32) -> (f32, f32) {
         snap(CHIP_PAD_X, scale),
         snap(CHIP_PAD_X + CHIP_ICON + CHIP_GAP, scale),
     )
-}
-
-/// The notice: right edge on the chip's right edge, `NOTICE_GAP` under the chip.
-pub fn notice_rect(chip: Rect, w: f32, h: f32, scale: f32) -> Rect {
-    let right = chip.x + chip.w;
-    let w = snap(w, scale);
-    Rect {
-        x: right - w,
-        y: snap(chip.y + chip.h + NOTICE_GAP, scale),
-        w,
-        h: snap(h, scale),
-    }
 }
 
 /// The window box: at most `DIALOG_MAX_W` wide and `DIALOG_MARGIN` inside the window, centred to the pixel.
@@ -148,9 +132,8 @@ mod tests {
                 let win_w = 400.0 + i as f32 * 15.3;
                 let win_h = 300.0 + i as f32 * 9.7;
                 let chip = chip_rect(36.0, win_w - 40.0 - 3.0, 109.41 + i as f32 * 0.37, s);
-                let notice = notice_rect(chip, 198.8, 31.25, s);
                 let dialog = dialog_rect(win_w, win_h, 470.56, s);
-                for r in [chip, notice, dialog] {
+                for r in [chip, dialog] {
                     for v in [r.x, r.y, r.x + r.w, r.y + r.h] {
                         assert!(
                             on_device_grid(v, s),
@@ -190,20 +173,10 @@ mod tests {
     }
 
     #[test]
-    fn the_notice_is_right_aligned_under_the_chip_with_an_8_px_gap() {
-        for &s in &SCALES {
-            let chip = chip_rect(36.0, 800.0, 109.41, s);
-            let n = notice_rect(chip, 198.8, 31.25, s);
-            assert!(close(n.x + n.w, chip.x + chip.w), "scale {s}");
-            assert!(close(n.y, snap(chip.y + chip.h + 8.0, s)), "scale {s}");
-        }
-    }
-
-    #[test]
     fn the_dialog_is_centred_to_the_pixel_and_capped() {
         for &s in &SCALES {
             let wide = dialog_rect(1000.0, 640.0, 470.0, s);
-            assert!(close(wide.w, 460.0), "scale {s}");
+            assert!(close(wide.w, 440.0), "scale {s}");
             assert!(
                 (wide.x - (1000.0 - wide.w) / 2.0).abs() <= 1.0 / s + 1e-3,
                 "scale {s}"

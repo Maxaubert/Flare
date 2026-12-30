@@ -35,7 +35,9 @@ PR 7 (2026-11-12) adds `os` to `remote.hello`'s answer, `sized` to `remote.statu
 `remote.open`, and the viewer's conversation poll and size takeover (section 1 "The viewer", section 5). The question
 bridge (2026-12-05) adds the pending `question` to the wide `tabs.list` and `convo.question` (phases 1 and 2), and
 `tabs.answer`, `tabs.send` and the question's `digest` and `answers` (session bridge phase 3). The session list
-(2026-12-25, issue #61) adds `sessions.list` and the `lister` grant, for `flare sessions` only. Each method below says which stage owns its behaviour;
+(2026-12-25, issue #61) adds `sessions.list` and the `lister` grant, for `flare sessions` only. The browser panel in
+remote tabs (2026-12-28, host side) adds `remote.web.ready`, `remote.web.take`, `remote.web.answer` and the `web` field of
+`remote.output` (section 5 "remote.*"); no viewer uses them yet. Each method below says which stage owns its behaviour;
 the names, params and grants are fixed now.
 
 Design: `../superpowers/specs/2026-10-21-surfaces-design.md` (section "Control channel").
@@ -141,13 +143,13 @@ Design: `../superpowers/specs/2026-10-21-surfaces-design.md` (section "Control c
     name that is empty, over 256 characters or holds a control character. The key is a fresh 256-bit secret the running Flare writes into its profile at every start
     (`remote-bridge.key`, written whole by a rename, owner-only), so a key of an earlier run is refused (`unauthorized`),
     and the bridge reports `unavailable` ("Flare is not running on this machine"). The calls that follow or change a tab
-    (`attach`, `detach`, `input`, `resize`, `close`) go in turn on one **anchor** pipe connection, the one the running
+    (`attach`, `detach`, `input`, `resize`, `close`, `compact`, `web.ready`, `web.take`, `web.answer`) go in turn on one **anchor** pipe connection, the one the running
     Flare keys the follows by; every other call (`output`, `snapshot`, `tabs`, `ls`, `open`) takes an idle pooled
     connection or a new one, so a slow folder read never holds up typing or the polls (rule 286). A call's time counts
     from when the link handed it over, its wait for its turn included: a call whose turn comes too late is answered
     `timeout` and never sent, and a timeout keeps its connection. A connection that broke is opened again, and a call
-    that changes nothing (`remote.ls`, `sessions`, `places`, `tabs`, `attach`, `detach`, `resize`, `output`, `snapshot`, `status`, `convo`) is sent once more on
-    it. Typing, opening and closing are never sent twice. When the link closes the bridge's pipe connections close
+    that changes nothing (`remote.ls`, `sessions`, `places`, `tabs`, `attach`, `detach`, `resize`, `output`, `snapshot`, `status`, `convo`, `fetch`, `find`, `web.ready`) is sent once more on
+    it. Typing, opening, closing, `web.take` and `web.answer` are never sent twice. When the link closes the bridge's pipe connections close
     too, and the running Flare stops following that viewer's tabs (their shells go on, rule 280).
   - **The hidden start** (remote sessions PR 5, `crates/flare/src/hidden_start.rs`, rule 301). Before the serve process
     answers `remote.hello` (after its version check), it makes sure a Flare runs on this machine for the profile: when
@@ -412,7 +414,7 @@ so without `tabs` it can name none (`forbidden`) and with it, it must name one (
 | `mods.tools`, `mods.call` | yes | **no** | yes |
 | `shell.input`, `settings.set`, `mods.enable` | **no** | **no** | yes |
 | `remote.hello` (the `remote` grant's row: it is **no** in every other one, and for `bridge`) | **no** | **no** (no permission opens it) | yes |
-| `remote.open`, `remote.ls`, `remote.sessions`, `remote.places`, `remote.tabs`, `remote.attach`, `remote.detach`, `remote.input`, `remote.resize`, `remote.output`, `remote.snapshot`, `remote.close`, `remote.status`, `remote.convo`, `remote.fetch`, `remote.put`, `remote.compact` (the `remote` and `bridge` grants' rows: **no** in every other one) | **no** | **no** (no permission opens it) | yes |
+| `remote.open`, `remote.ls`, `remote.sessions`, `remote.places`, `remote.tabs`, `remote.attach`, `remote.detach`, `remote.input`, `remote.resize`, `remote.output`, `remote.snapshot`, `remote.close`, `remote.status`, `remote.convo`, `remote.fetch`, `remote.put`, `remote.compact`, `remote.web.ready`, `remote.web.take`, `remote.web.answer` (the `remote` and `bridge` grants' rows: **no** in every other one) | **no** | **no** (no permission opens it) | yes |
 | `open.remote` (remote sessions PR 5; **no** for `remote` and `bridge`) | yes, with no prompt (owner decision); the tab it opens takes no typing from it (rule 299) | **no** (no permission opens it) | yes |
 | `open.claude` (2026-12-24; **no** for `remote` and `bridge`) | yes, through `flare open <folder> --claude`, which says hello with no token; no agent tool; only when the person asked, which Flare cannot check (rule 1827) | **no** (no permission opens it; a helper program that says hello without its token is the agent grant, as any program of this user) | yes |
 | `sessions.list` (2026-12-25, issue #61: the `lister` grant's row; **no** for `remote` and `bridge`) | **no** | **no** (no permission opens it) | **no** (the dispatcher answers `forbidden` to every grant but `lister`) |
@@ -516,13 +518,14 @@ plugin without `sessions`, never for the agent (rule S3):
   prompt shows are not in the hooks' input, so a permission prompt has no `options`.
 - `options`, `multi` (phase 2): the AskUserQuestion's options for the question on screen, only when its words match
   exactly one question the hooks reported: options are never guessed.
-- A remote viewer tab gives the host's widget words only: its permission prompt and review read `unknown`, and `tool`,
-  `detail` and `options` never come (the hooks run on the host). Its words are what this machine's screen already shows
+- A remote viewer tab gives the question as its host reports it (`asks` in `remote.status`, rule 2111). An older host
+  gives its widget words only: its permission prompt and review read `unknown`, and `tool`, `detail` and `options` never
+  come (the hooks run on the host). Its words are what this machine's screen already shows
   of that tab, and `session.read` answers for a viewer tab too, so `sessions` covers them.
 - Every string is cleaned (one line, no control or invisible character) and cut at 500 characters (`text`, `detail`),
   100 (`tool`), 200 (`label`) or 300 (`description`), a cut ending in `...`. At most 4 questions and 10 options are kept.
 - `digest`, `answers` (session bridge phase 3, rule 1445): read off the tab's live rows when the list is made, only when
-  they show a prompt of the question's `kind` with its `text`, and never for a remote tab. `digest` is `d` and 16 hex
+  they show a prompt of the question's `kind` with its `text`; for a remote tab only a `choice` or `review` its host reports (rule 2111). `digest` is `d` and 16 hex
   digits, a hash keyed with a random key for each run (SipHash) of the prompt's rows (its words, the command or file
   it is about, its numbered choices; the cursor mark and spacing left out). A permission box is read from its top
   border (a solid rule from the first column) to its last choice; with no border on screen, or a box taller than 120
@@ -628,7 +631,7 @@ answer both kinds of question and send messages, with no per-action approval in 
 | `tabs.send` | `tab`, `text` (1 to 2000 characters, one line) | `{typed: true, enter}` once the paste is written; the Enter follows 300 ms later |
 
 `tabs.answer` (rules 1445 to 1447) presses one digit, as a key, never a paste (`PluginInput::Choose`), and only when:
-the tab is a strip shell tab of this machine (never remote or hidden) where Claude runs; the plugin is still on in the
+the tab is a strip shell tab (never hidden; on a linked machine see below) where Claude runs; the plugin is still on in the
 generation that was checked; the run keeps an actions log; the tab's pending question still has `id` and is of `kind`;
 the live rows show a prompt of that kind with the listed `text` whose digest is `digest` (so an answer never lands in
 the next prompt, even one with the same line and tool); that prompt (tab, `id`, `digest`) was not answered before;
@@ -641,6 +644,10 @@ question on screen, by number or exact words, and only while the options on scre
 Claude Code's own rows ("Type something.", "Chat about this") are never picked by a digit, a question with check boxes
 (several answers) takes `labels` instead, and a digit is pressed only while the cursor stands on a reported option (on
 the "Type something" row a digit would be typed into it: `busy`). `unknown` cannot be answered.
+
+A tab on a linked machine (rule 2111) takes a `choice` or a `review` its host reports, checked on this window's copy of
+its screen, with 2 s of quiet, about 3.6 s for a key's result and 17 s in all. `unavailable`: a permission prompt there, a
+host with an older Flare, and a link that is down or silent, checked before every key.
 
 Form answers (session bridge forms 2026-12-06, rules 1500 to 1511 and 1683): `labels`, `text` and `review` pass every check
 above (the digest, the id, answered once, the quiet second), then Flare reads the form's page and plans every key from
@@ -672,7 +679,8 @@ and `tabs.input` are `busy` too. Notes on an option, a typed answer on a
 question with check boxes and "Chat about this" are not supported.
 
 `tabs.send` (rule 1448) types the text as a paste into a tab whose agent is Claude and asks nothing, with Claude's
-prompt box on screen and empty. While Claude works it queues the message and the answer has `queued: true` (rule 1802). Refused: any control character (Flare presses the Enter itself), any
+prompt box on screen and empty (Claude's grey suggestion is empty, rule 2040), a tab on a linked machine included
+(rule 2041). While Claude works it queues the message and the answer has `queued: true` (rule 1802). Refused: any control character (Flare presses the Enter itself), any
 invisible character (`flare_ctl::text::invisible`: zero-width, direction marks, the byte-order mark, tags, variation
 selectors, so an emoji with one too), more than 2000 characters, and a text that starts with `/`, `!` or `#` (a slash
 command, bash mode or a memory, not a message). Its Enter is pressed only if Claude still runs there and asks
@@ -696,7 +704,8 @@ Errors: `bad_params` (a field that is not one, a refused text, an answer that is
 that may be pressed, a tab where Claude does not run), `forbidden` (not `input`, `tabs` and `sessions`, the agent),
 `no_tab`, `not_found` (the tab asks nothing, or not the listed question or prompt, or that prompt was answered
 already), `busy` (the agent asks, the prompt box is not up and empty, the tab was typed into in the last
-second), `unauthorized` (switched off since the call was checked), `unavailable` (a remote tab, a shell not running, no
+second), `unauthorized` (switched off since the call was checked), `unavailable` (a remote tab's permission prompt or
+an older host for `tabs.answer`, a linked machine that does not answer, a shell not running, no
 actions log or a line that could not be written).
 
 ### bar.show, bar.hide (plugins phase 6)
@@ -1296,7 +1305,8 @@ shell tab of the host. Shared limits are in `crates/flare-ctl/src/remote.rs`.
   and the viewer asks again on the same link, rule 1210).
 - `remote.detach {tab}` -> `{tab, detached: true}`. Stops following; never ends the session (rule 280). When the
   last follower of a tab detaches, or its link drops (the connection closes), the tab's size goes back to the window.
-- `remote.input {tab, intents}` -> `{tab, typed}`. Typing as typed intents, never bytes (rule 279): a list of 1 to 1024
+- `remote.input {tab, intents, question?}` -> `{tab, typed}`. With `question` (`{id, kind}`, a plugin's answer, rule 2111)
+  nothing is typed unless the tab still shows that question (`not_found`). Typing as typed intents, never bytes (rule 279): a list of 1 to 1024
   objects, each one of `{"key": {key, code, text?, ctrl?, shift?, alt?, meta?}}` (encoded on the host by the encoder a
   local key goes through), `{"text": "..."}` (committed text, no control character) and `{"paste": "..."}`
   (sanitised on the host as a local paste, rule 1, bracketed when the program asked). At most 64 KB of text a call,
@@ -1320,12 +1330,16 @@ shell tab of the host. Shared limits are in `crates/flare-ctl/src/remote.rs`.
   attach, a reconnect, a refit) leaves the host's terminal up; the answer does not change. Since 2026-11-19 only hidden
   sessions take a viewer's size; they are remote-sized from birth, never in the host's front (so the fitted view above
   never stands), keep the size when the last follower goes, and the host saves it with them (rule 1302).
-- `remote.output {tab, since, max?}` -> `{tab, from, to, data, gap}`. The followed tab's bytes from `since` on,
+- `remote.output {tab, since, max?}` -> `{tab, from, to, data, gap, web?}`. The followed tab's bytes from `since` on,
   base64, at most `max` (default 256 KiB, at most 1 MiB). The next poll's `since` is `to`: each byte comes once, in
   order. `gap: true` when `since` is older than the ring (or newer than the end): bytes were lost, `data` starts at
   the oldest kept, and the viewer asks for `remote.snapshot`. Answered on the worker, never the UI thread. `no_tab`
   when no connection follows the tab (send `remote.attach` first). Polled in short calls: events are lossy and never
-  sent to a link.
+  sent to a link. `web` (2026-12-28) is there only while a viewer said `remote.web.ready` for the tab and there is
+  something to say, on an answer with a gap too: `{"waiting": n, "cancel"?: [id]}`. `waiting` counts the browser calls to
+  take; `cancel` names the taken ones whose agent went, so the viewer ends them. An id is said at every poll until the
+  viewer answers it (any `remote.web.answer` with it) or its time is over, 16 at most. A poll may go over a pooled
+  connection, so every viewer of the tab sees it. An older viewer does not read the field.
 - `remote.snapshot {tab, styled?}` -> `{tab, seq, cols, rows, styled, data, mouse, sgr_mouse}`. Rule 1317: `mouse` names
   the mouse reports the tab's program asked for when the text was read (`none`, `x10`, `click`, `drag`, `any`) and
   `sgr_mouse` whether in SGR; the viewer sets that mode on its own terminal from the word (every mouse mode off, then the
@@ -1362,12 +1376,14 @@ shell tab of the host. Shared limits are in `crates/flare-ctl/src/remote.rs`.
   follows nothing. A short call, sent once more after a broken pipe connection (it changes nothing). A host older than
   2026-11-19 has no such method (`unknown_method`).
 - `remote.status {}` -> `{tabs: [{tab, state, kind, session, folder, title, sized, context, working_for?,
-  question_text?, failed?}], seq}` (remote sessions PR 4, rule 294; `sized` PR 7, rule 1193). Every hidden session of the host (2026-11-19, rule 1303; before, every shell tab in strip order), as the host's own
-  marks say it:
+  question_text?, permission_text?, asks?, failed?}], seq}` (remote sessions PR 4, rule 294; `sized` PR 7, rule 1193). Every hidden session of the host (2026-11-19, rule 1303; before, every shell tab in strip order), as the host's own
+  marks say it (`asks`: the question as `tabs.list` gives it, without `digest` or `screen`, while `question`; rule 2111):
   `state` is one word, `question`, `failed`, `working`, `done` or `idle`, in that order of weight
   (`flare_ctl::remote::TabState`); `kind` the agent the host found (`claude`, `codex`, `agy`, or null); `session` its
   Claude session; `working_for` the milliseconds it has worked (only while `working`); `question_text` the words of
-  the question the host's screen shows (only while `question`, at most 500 characters); `failed` the failure's kind
+  the question the host's screen shows (only while `question`, at most 500 characters); `permission_text`
+  (2026-12-28) the "Do you want to ...?" line of a permission prompt there, under the same limits, for the tooltip of the
+  viewer's tab only (an older host sends none, an older viewer ignores it); `failed` the failure's kind
   (only while `failed`). Words only: no host file is read for it and the viewer copies no mark from it (it shows work
   and a question as said, and raises its own Finished or Failed mark only when the work it showed stops while nobody
   there looks). `sized` says who sets the tab's one live size now (rule 282): `host` once someone typed in the host's
@@ -1434,6 +1450,55 @@ shell tab of the host. Shared limits are in `crates/flare-ctl/src/remote.rs`.
   viewer never lists a dropped folder's `.DS_Store` or `._name` files, and refuses a dropped macOS package (a folder
   named `*.app`, `*.framework`, `*.bundle` and the like) in one line, copying nothing. A host whose disk ignores case
   merges two folders of a drop that differ only by case (`Src`, `src`) into one.
+- `remote.web.ready {tab, on}` -> `{tab, on}` (the browser panel in remote tabs, 2026-12-28, host side; `on` is
+  required). The viewer says that it takes the browser calls of the hidden session's agent, or with `on: false` that it
+  no longer does. It holds for **this connection** and this tab, and only while the connection follows the tab (`no_tab`
+  otherwise: attach first). The last connection to say it has the tab; the calls of the one before end. Said again by the
+  same connection it changes nothing. It ends with a detach, with the connection and with the tab, so a viewer says it
+  again after **every** attach. **No viewer says it yet.** Until one does, an agent in a hidden session hears what it
+  always heard (rule 1302).
+- `remote.web.take {tab}` -> `{tab, calls: [{id, method, params, left_ms}]}`. The calls that wait, in order, each handed
+  out **once**: an answer that is lost on the way loses its calls, so a click never runs twice. `id` is a random word of
+  at most 64 characters. `method` is one of `browser.open`, `browser.navigate`, `browser.look`, `browser.click`,
+  `browser.type`, `browser.press`, `browser.scroll`, `browser.wait`, `browser.eval`, `browser.point`, `panel.close` and
+  `panel.state` (with `tool: true`), and `params` holds that method's own fields, at most 256 KiB. The host checked them
+  for a quick answer; the viewer checks everything again itself, since a host can lie. `left_ms` is the time left, never
+  a clock time.
+- `remote.web.answer {tab, id, part, parts, text}` -> `{tab, id, wanted}`. One part of the answer to a call. Part 0 is
+  JSON text, at most 2 MiB (also as the host writes it out again, where a number like `9e15` gets longer):
+  `{"result": {...}}` as the method answers it, or `{"error": {"code", "message"}}`. A picture
+  comes after it: `result.image` then has every field but `data`, and parts 1 to `parts - 1` are the pieces of `data`
+  (base64), each at most 64 KiB so typing goes on between them. At most 193 parts and 12 MiB in all. Parts may come in
+  any order, `parts` is the same in each, and a part that came before is ignored. `wanted` is false when the host takes
+  no more of this call: the answer is whole, the call ended before, the id is unknown, or the part did not fit (then the
+  call ends at once). That is no error: the viewer just stops sending.
+
+  `take` and `answer` are refused in two ways only, besides `bad_params`. `no_tab`: this connection's hold is gone, so
+  the viewer attaches and says ready again. `busy`: another viewer has the tab, so this one stops asking until its next
+  attach. All three ride the anchor connection, since the host knows a viewer by the connection that follows the tab,
+  and only `ready` is sent once more after a broken pipe. Each has 15 s and never waits.
+
+  **What the host does with a call.** Only a call with the agent's own grant and the hidden tab's own token is handed
+  over. A plugin that names the tab hears what it always heard (rule 1306). `panel.open`, the `view.*` methods and the
+  hooks' own `panel.state` stay on the host. At most 4 calls of a tab wait for their answer, taken or not; one more is
+  `busy`. A call has 5 s less than its method has on the channel: 55 s for `browser.*`, 10 s for `panel.state` and
+  `panel.close`. What the agent hears (`unavailable`, unless the viewer's own error says otherwise; a viewer's code that
+  would close a connection becomes `unavailable`):
+
+  | What happened | The words end with |
+  |---|---|
+  | Nobody took the call within 8 s | "cannot be reached now; nothing was done" |
+  | The viewer went before it took the call | "broke; nothing was done" |
+  | The viewer went, or another took its place, after it took the call | "broke; the action may have happened, look again" |
+  | No answer in time | "did not answer in time; the action may have happened, look again" |
+  | An answer that did not fit | "could not be read; the action may have happened, look again" |
+  | The answer came but its picture did not | the answer, with `image_error` in place of `image` |
+
+  **Older peers.** An older viewer never says ready. An older host does not list the methods in `remote.hello`'s
+  `capabilities`, so nothing is sent to it; a serve program that is newer than the Flare it relays to does list them, and
+  that Flare answers `unknown_method`, which leaves the link as it is. `remote_protocol` stays 1. Native:
+  `crates/flare/src/remote_web.rs` (the calls), `ctl_remote_web.rs` (which calls go, the three methods),
+  `remote_host.rs` (`web_ready`).
 
 ### open.claude (2026-12-24)
 
@@ -1635,7 +1700,7 @@ armed). `signed` is `developer-id`, `ad-hoc`, `other`, `unsigned`, `invalid` or 
 | `timeout` | not answered within its timeout | no |
 | `interrupted` | the person took over the page while the call ran (stage 4), or the page moved to another address before a `browser.fill` typed into it, or the person touched the device panel during a `device.*` input call (device panel PR 5) | no |
 | `retry` | a `device.*` input call whose touch connection dropped (device panel PR 5): call again | no |
-| `busy` | a plugin's `panel.open` on another tab whose open panel shows something else (plugins phase 3), its `bar.show` on a tab that shows another plugin's bar (phase 6), or a `browser.fill` or `secret.ask` while a plugin question is open (2026-10-28) | no |
+| `busy` | a plugin's `panel.open` on another tab whose open panel shows something else (plugins phase 3), its `bar.show` on a tab that shows another plugin's bar (phase 6), or a `browser.fill` or `secret.ask` while a plugin question is open (2026-10-28), a fifth browser call of a hidden tab while four wait, or a `remote.web.take` or `remote.web.answer` of a viewer whose tab another viewer has (2026-12-28) | no |
 | `tool_error` | a mod answered a tool call with an error (stage 8); the message is the mod's own reason | no |
 | `too_large` (a call) | a plugin's `storage.set` would pass 1 MB (plugins phase 5); nothing changed | no |
 | `host_not_ready` | `remote.hello` on a host where no Flare runs and none could be started hidden (remote sessions PR 5); one line says why | no |

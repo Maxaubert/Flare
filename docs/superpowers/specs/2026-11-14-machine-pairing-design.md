@@ -58,7 +58,7 @@ Settings > Machines gets a new section at the top: **This computer**.
 - A switch: **Let my other computers open tabs here**. Off by default.
 - Turning it on runs the setup for that OS (below). When it is done, the section shows:
   "Ready. On your other computer, open Settings > Machines and add this one." and a **Pair** button.
-- **Pair** shows a 6-digit code and the computer's name for 5 minutes ("Code for Max's PC: 482 913").
+- **Pair** shows a 6-digit code and the computer's name for 5 minutes ("Code for Sam's PC: 482 913").
   The section also shows the address in small text (for the fallback, below).
 - Turning the switch off removes the keys Flare added and, if Flare turned the SSH server on, offers to turn it off.
 
@@ -66,7 +66,7 @@ Settings > Machines gets a new section at the top: **This computer**.
 
 **+ Add a machine** now shows two kinds of rows:
 
-1. **Nearby**: computers on the network with the switch on, found automatically ("Max's PC, Windows, Flare 0.4").
+1. **Nearby**: computers on the network with the switch on, found automatically ("Sam's PC, Windows, Flare 0.4").
 2. **From your SSH config**: the aliases as today (for people who already use SSH).
 
 Picking a nearby computer asks for the code shown on it. The user types it, clicks **Pair**, and the row turns
@@ -127,9 +127,9 @@ Flare stops discarding ssh's stderr and sorts it into a few cases, each with one
 
 | ssh says | Flare shows | Button |
 |---|---|---|
-| Connection refused / timed out | "Max's Mac doesn't answer. Is it on, and is 'Let my other computers open tabs here' on?" | Try again |
-| Permission denied (publickey) | "Max's Mac doesn't know this computer yet." | Pair again |
-| Host key verification failed / changed | "Max's Mac's identity changed since you paired. Pair again to trust it." | Pair again |
+| Connection refused / timed out | "Sam's Mac doesn't answer. Is it on, and is 'Let my other computers open tabs here' on?" | Try again |
+| Permission denied (publickey) | "Sam's Mac doesn't know this computer yet." | Pair again |
+| Host key verification failed / changed | "Sam's Mac's identity changed since you paired. Pair again to trust it." | Pair again |
 | Could not resolve hostname | "Can't find <host> on the network." | Enter an address |
 | ssh not found (Windows client missing) | "This PC is missing Windows' SSH client." | Install it (UAC) |
 

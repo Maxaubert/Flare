@@ -1130,7 +1130,7 @@ pub const APP_OPTIONS: [RowDef; 55] = [
     RowDef {
         id: "accounts-auto-switch",
         label: "Switch account at the limit",
-        sub: "Moves Claude to another account at its limit.",
+        sub: "Switches Claude at its limit. Stopped tabs continue.",
         section: "accounts",
         page: "accounts",
         icon: "flag",

@@ -7,9 +7,9 @@ use slint::Model;
 
 use super::*;
 use crate::claude_sessions::{
-    AFTER_TURN, CANCEL_COMPACT, COMPACT_ALL, COMPACT_TAB, END_ALL, END_TAB, ENTER_AFTER_MS,
-    FORK_TAB, INTERRUPT_SETTLE_MS, MANAGE, NO_SESSION, NONE_RUNNING, RC_ALL, RC_HEAD, SEARCH,
-    SETTINGS, START_ALL, START_TAB,
+    AFTER_TURN, BOX_EMPTY, BOX_IN_USE, CANCEL_COMPACT, COMPACT_ALL, COMPACT_TAB, END_ALL, END_TAB,
+    ENTER_AFTER_MS, FORK_TAB, INTERRUPT_SETTLE_MS, MANAGE, NO_BOX, NO_SESSION, NONE_RUNNING,
+    RC_ALL, RC_HEAD, SEARCH, SETTINGS, START_ALL, START_TAB,
 };
 
 pub(super) const SID: &str = "5a1d0c2e-1111-4222-8333-94445555a666";
@@ -121,7 +121,7 @@ pub(super) fn tab_menu(f: &Fx, tab: &str) -> Vec<(String, String, bool)> {
 
 /// `tab`'s "Manage session" row and the rows after it, its flyout first. How many of the tab's own rows stand before
 /// them depends on what is known of the tab.
-fn manage_rows(f: &Fx, tab: &str) -> Vec<(String, String, bool)> {
+pub(super) fn manage_rows(f: &Fx, tab: &str) -> Vec<(String, String, bool)> {
     let mut rows = tab_menu(f, tab);
     let at = rows.iter().position(|r| r.0 == MANAGE).expect(MANAGE);
     rows.split_off(at)
@@ -148,6 +148,15 @@ fn picks_row(f: &Fx, label: &str) {
 pub(super) fn pick(f: &Fx, tab: &str, label: &str) {
     f.ctl.borrow_mut().open_tab_menu(tab, 10.0, 10.0);
     picks_row(f, label);
+}
+
+/// `tab`'s "End session" is greyed with `why`. A pick that comes all the same (the menu opened before the box changed)
+/// goes to the runner, whose own checks hold.
+fn end_greyed_yet_picked(f: &Fx, tab: &str, why: &str) {
+    assert_eq!(manage_rows(f, tab)[2], r(END_TAB, why, true));
+    f.ctl
+        .borrow_mut()
+        .session_pick(tab, crate::claude_sessions::Pick::EndTab);
 }
 
 /// Clicks the Flare mark and picks the row that starts with `label`.
@@ -394,10 +403,31 @@ fn a_draft_is_never_sent() {
     // Claude's prompt box with unsent words, as it draws it.
     boxed(&f, "C:\\a", "half a thought");
     assert!(f.ctl.borrow().claude_facts(&a).draft());
-    pick(&f, &a, END_TAB);
+    end_greyed_yet_picked(&f, &a, BOX_IN_USE);
     later(&f, ENTER_AFTER_MS);
     assert_eq!(written(&f, "C:\\a"), "");
     assert!(f.ctl.borrow().claude_running().is_empty());
+}
+
+/// Issue #440: with a `!` typed in Claude's box, as recorded, End is greyed with the reason instead of doing nothing.
+#[test]
+fn a_shell_prompt_of_claude_says_why_it_is_not_ended() {
+    let f = fx();
+    f.ctl.borrow_mut().on_grid_dims(120, 40);
+    f.open_tabs(&["C:\\a"]);
+    let a = idle_claude(&f, "C:\\a");
+    let rule = "\u{2500}".repeat(40);
+    f.say(
+        "C:\\a",
+        &format!("\x1b[2J\x1b[H{rule}\r\n!\u{a0}\r\n{rule}\r\n  ! for bash mode"),
+    );
+    f.pump_until("the shell prompt", |f| {
+        f.ctl.borrow().claude_facts(&a).prompt_box.as_deref() == Some("!")
+    });
+    end_greyed_yet_picked(&f, &a, BOX_IN_USE);
+    assert_eq!(mark_menu(&f)[1], r(END_ALL, BOX_IN_USE, true));
+    later(&f, 1000);
+    assert_eq!(written(&f, "C:\\a"), "");
 }
 
 /// Review: the shell reported its prompt after the last key (Claude quit, its mark not yet gone): "/exit" is never
@@ -430,7 +460,7 @@ fn no_prompt_box_gets_no_exit() {
     f.pump_until("the box gone", |f| {
         f.ctl.borrow().claude_facts(&a).prompt_box.is_none()
     });
-    pick(&f, &a, END_TAB);
+    end_greyed_yet_picked(&f, &a, NO_BOX);
     later(&f, 1000);
     assert_eq!(written(&f, "C:\\a"), "");
 }
@@ -457,7 +487,7 @@ fn context_report(f: &Fx, tab: &str, used: Option<f64>) {
 }
 
 /// `tab` sent a `usage.report` with `params`.
-fn usage_report(f: &Fx, tab: &str, params: serde_json::Value) {
+pub(super) fn usage_report(f: &Fx, tab: &str, params: serde_json::Value) {
     ctl_call(
         f,
         crate::ctl_app::CtlOp::UsageReport {
@@ -1841,11 +1871,18 @@ fn a_shell_prompt_a_draft_or_a_picker_of_codex_or_agy_gets_nothing() {
             let x = polled_agent(&f, cwd, kind);
             agent_draws(&f, cwd, name, stage);
             let mark = written(&f, cwd).len();
-            pick(&f, &x, END_TAB);
+            let why = if stage == "model-picker" {
+                NO_BOX
+            } else {
+                BOX_IN_USE
+            };
+            end_greyed_yet_picked(&f, &x, why);
             later(&f, 5_000);
             assert_eq!(since(&f, cwd, mark), "", "{name} {stage}: End");
             assert!(f.ctl.borrow().claude_running().is_empty(), "let go");
             pick(&f, &x, COMPACT_TAB);
+            // No turn runs: the row says what the compact waits for (issue #440).
+            assert_eq!(manage_rows(&f, &x)[1], r(CANCEL_COMPACT, BOX_EMPTY, false));
             later(&f, 5_000);
             assert_eq!(since(&f, cwd, mark), "", "{name} {stage}: Compact");
         }

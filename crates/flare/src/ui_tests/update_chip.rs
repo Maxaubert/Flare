@@ -1,4 +1,4 @@
-//! M9 Task 24: the update chip and the notice under it, on the headless harness.
+//! M9 Task 24: the update chip, and the sidebar's update button (issue #502), on the headless harness.
 //!
 //! Geometry comes from the preview's out properties (css pixels); colours are read from the rendered
 //! frame. Task 33 appends the eight-scale tests.
@@ -6,12 +6,9 @@
 use crate::UpdateChipPreview;
 use crate::ui_harness::{Frame, Harness};
 
-/// `Theme.sel-bg` (the chip fill), `Theme.on-accent` (the label ink), `Theme.side-flat` (the notice
-/// surface), `Theme.text-soft` (the notice text), `Theme.tabs` (the title bar).
+/// `Theme.sel-bg` (the chip fill), `Theme.on-accent` (the label ink), `Theme.tabs` (the title bar).
 const SEL_BG: [u8; 4] = [0xfe, 0x8f, 0x34, 255];
 const ON_ACCENT: [u8; 4] = [0x0b, 0x0b, 0x0f, 255];
-const SIDE_FLAT: [u8; 4] = [0x1f, 0x1f, 0x1e, 255];
-const TEXT_SOFT: [u8; 4] = [0xc2, 0xbf, 0xb5, 255];
 const TABS: [u8; 4] = [0x17, 0x17, 0x17, 255];
 
 const LABEL: &str = "Update 0.56.0";
@@ -182,68 +179,59 @@ fn a_click_emits_clicked_once() {
     h.click(x, y);
     h.advance(0);
     assert_eq!(h.comp.get_clicks(), 1);
-    assert_eq!(h.comp.get_dismissals(), 0);
 }
 
+/// A percentage that grows never moves the chip: the width is that of the widest words of the stage.
 #[test]
-fn the_width_is_the_same_in_every_phase() {
+fn the_width_stays_while_the_percentage_grows() {
     let h = harness(1.0);
-    let idle = h.comp.get_chip_w();
-    h.comp.set_busy(true);
-    h.advance(0);
-    assert_eq!(h.comp.get_chip_w(), idle);
-    h.comp.set_busy(false);
+    h.comp.set_widest("Downloading 100%".into());
+    let mut seen = Vec::new();
+    for pct in [0, 7, 42, 99, 100] {
+        h.comp.set_label(format!("Downloading {pct}%").into());
+        h.comp.set_pct(pct);
+        h.advance(0);
+        seen.push(h.comp.get_chip_w());
+    }
+    seen.dedup();
+    assert_eq!(seen.len(), 1, "{seen:?}");
 }
 
+/// The sidebar's button: solid accent on offer, filled from the left while it downloads, red after a failure, and a
+/// press reaches it in each.
 #[test]
-fn the_notice_has_a_flat_surface_a_hairline_and_the_text() {
-    let h = harness(1.0);
-    h.comp
-        .set_notice("Preview only: nothing was installed".into());
-    h.advance(0);
-    let f = h.render();
-    let nx = h.comp.get_notice_x() as u32;
-    let ny = h.comp.get_notice_y() as u32;
-    let nw = h.comp.get_notice_w() as u32;
-    let nh = h.comp.get_notice_h() as u32;
-    // Inside the hairline the surface is the opaque side-flat.
-    assert!(Frame::near(f.px(nx + nw / 2, ny + 2), SIDE_FLAT, 2));
-    // The text is text-soft somewhere in the box.
-    let text = f.bbox_where(nx + 10, ny + 4, nx + nw - 10, ny + nh - 4, |p| {
-        Frame::near(p, TEXT_SOFT, 12)
-    });
-    assert!(text.is_some(), "no text-soft pixel in the notice");
+fn the_sidebars_button_fills_and_reddens_and_takes_a_press() {
+    for s in [1.0_f32, 1.5, 2.25] {
+        let h = harness(s);
+        let at = |f: &Frame, share: f32| {
+            let x = h.comp.get_button_x() + h.comp.get_button_w() * share;
+            f.px(
+                (x * s) as u32,
+                ((h.comp.get_button_y() + 5.0) * s).round() as u32,
+            )
+        };
+        assert!(Frame::near(at(&h.render(), 0.2), SEL_BG, 1), "scale {s}");
+        h.comp.set_pct(50);
+        h.advance(0);
+        let f = h.render();
+        let (done, rest) = (at(&f, 0.2), at(&f, 0.8));
+        assert!(dist(done, rest) > 40, "scale {s}: {done:?} {rest:?}");
+        assert!(Frame::near(at(&f, 0.47), done, 1), "scale {s}");
+        assert!(Frame::near(at(&f, 0.53), rest, 1), "scale {s}");
+        h.comp.set_pct(-1);
+        h.comp.set_bad(true);
+        h.advance(0);
+        let bad = at(&h.render(), 0.2);
+        assert!(
+            u32::from(bad[0]) > u32::from(bad[1]) + 30,
+            "scale {s}: {bad:?}"
+        );
+        h.click(h.comp.get_button_x() + 40.0, h.comp.get_button_y() + 16.0);
+        assert_eq!(h.comp.get_clicks(), 1);
+    }
 }
 
-#[test]
-fn a_click_on_the_notice_dismisses_it() {
-    let h = harness(1.0);
-    h.comp
-        .set_notice("The update could not be downloaded.".into());
-    h.advance(0);
-    let nx = h.comp.get_notice_x();
-    let ny = h.comp.get_notice_y();
-    let nw = h.comp.get_notice_w();
-    let nh = h.comp.get_notice_h();
-    h.click(nx + nw / 2.0, ny + nh / 2.0);
-    assert_eq!(h.comp.get_dismissals(), 1);
-    assert_eq!(h.comp.get_clicks(), 0);
-}
-
-#[test]
-fn the_notice_is_hidden_with_empty_text() {
-    let h = harness(1.0);
-    h.comp.set_notice("".into());
-    h.advance(0);
-    let f = h.render();
-    let nx = h.comp.get_notice_x() as u32;
-    let ny = h.comp.get_notice_y() as u32;
-    let nw = h.comp.get_notice_w() as u32;
-    let nh = h.comp.get_notice_h() as u32;
-    assert!(Frame::near(f.px(nx + nw / 2, ny + nh / 2), TABS, 1));
-}
-
-// ---- Task 33: the chip and its notice at all eight display scalings ---------------------------------
+// ---- Task 33: the chip at all eight display scalings ---------------------------------
 
 mod scales {
     use flare_theme::ansi::contrast_ratio;
@@ -251,7 +239,7 @@ mod scales {
     use flare_update::geom;
     use slint::ComponentHandle;
 
-    use super::{LABEL, SEL_BG, SIDE_FLAT, chip_px, dist, fill_probe, harness};
+    use super::{LABEL, SEL_BG, chip_px, dist, fill_probe, harness};
     use crate::chrome_apply::colour;
     use crate::ui_harness::{Frame, Harness, SCALES};
     use crate::{AppWindow, Theme, UpdateChipPreview};
@@ -291,7 +279,7 @@ mod scales {
                 "scale {s}: geom against the drawn chip"
             );
             let drawn = f
-                .bbox_where(0, 0, f.w, f.h, |p| Frame::near(p, SEL_BG, 4))
+                .bbox_where(0, 0, f.w, (40.0 * s) as u32, |p| Frame::near(p, SEL_BG, 4))
                 .expect("the fill is drawn");
             assert_eq!(drawn.0, x, "scale {s} bbox left");
             assert_eq!(drawn.2 + 1, x + w, "scale {s} bbox right");
@@ -313,32 +301,6 @@ mod scales {
         }
     }
 
-    #[test]
-    fn the_chip_width_is_the_same_in_every_phase() {
-        for s in SCALES {
-            let h = harness(s);
-            let drawn_w = |h: &Harness<UpdateChipPreview>| {
-                let f = h.render();
-                let (_, y, _, hh) = chip_px(h);
-                let row = y + hh / 2;
-                let bb = f
-                    .bbox_where(0, row, f.w, row + 1, |p| Frame::near(p, SEL_BG, 4))
-                    .expect("the fill is drawn");
-                (h.comp.get_chip_x(), h.comp.get_chip_w(), bb.0, bb.2)
-            };
-            let idle = drawn_w(&h);
-            // Downloading, then installing: the chip keeps its look and its width.
-            for _phase in ["downloading", "installing"] {
-                h.comp.set_busy(true);
-                h.advance(50);
-                assert_eq!(drawn_w(&h), idle, "scale {s}");
-            }
-            h.comp.set_busy(false);
-            h.advance(50);
-            assert_eq!(drawn_w(&h), idle, "scale {s} idle again");
-        }
-    }
-
     /// The assembled window with an offer, at `css_w` wide: with tabs (the bar beside the sidebar) or with none (the
     /// start screen's row).
     fn app_with_chip(s: f32, css_w: u32, tabs: bool) -> Harness<AppWindow> {
@@ -348,7 +310,9 @@ mod scales {
         h.comp.set_has_tabs(tabs);
         h.comp.set_update_chip_shown(true);
         h.comp.set_update_chip_label(LABEL.into());
-        h.comp.set_update_chip_aria("Update to 0.56.0".into());
+        h.comp.set_update_chip_widest(LABEL.into());
+        // The sidebar's own button takes its place while the sidebar is pinned.
+        h.comp.set_sidebar_collapsed(true);
         h.advance(0);
         let _ = h.render();
         h
@@ -422,49 +386,6 @@ mod scales {
                     "scale {s} width {css_w} tabs {tabs}: the chip is on the mark"
                 );
             }
-        }
-    }
-
-    #[test]
-    fn the_notice_hairline_is_one_device_pixel_and_the_text_is_not_clipped() {
-        for s in SCALES {
-            let h = harness(s);
-            h.comp
-                .set_notice("Preview only: nothing was installed".into());
-            h.advance(0);
-            let f = h.render();
-            let nx = (h.comp.get_notice_x() * s).round() as u32;
-            let ny = (h.comp.get_notice_y() * s).round() as u32;
-            let nw = (h.comp.get_notice_w() * s).round() as u32;
-            let nh = (h.comp.get_notice_h() * s).round() as u32;
-            // geom::hair is one device pixel below 200 percent and a whole number of them above.
-            let hair_px = (geom::hair(s) * s).round() as u32;
-            assert!(hair_px >= 1, "scale {s}");
-            let not_flat = |p: [u8; 4]| !Frame::near(p, SIDE_FLAT, 2);
-            let mid_y = ny + nh / 2;
-            let mid_x = nx + nw / 2;
-            assert_eq!(f.run_len_h(mid_y, nx, not_flat), hair_px, "scale {s} left");
-            assert_eq!(f.run_len_v(mid_x, ny, not_flat), hair_px, "scale {s} top");
-            // The text lives strictly inside the border, touching no edge. The corners are rounded
-            // (6 css px), so each direction is looked at between the corners.
-            let inset = (geom::NOTICE_RADIUS * s).ceil() as u32;
-            let ink = |p: [u8; 4]| dist(p, SIDE_FLAT) > 30;
-            let (x0, y0) = (nx + hair_px, ny + hair_px);
-            let (x1, y1) = (nx + nw - hair_px, ny + nh - hair_px);
-            let side = f
-                .bbox_where(x0, ny + inset, x1, ny + nh - inset, ink)
-                .expect("the text is drawn");
-            assert!(
-                side.0 > x0 && side.2 + 1 < x1,
-                "scale {s}: clipped sideways {side:?}"
-            );
-            let vert = f
-                .bbox_where(nx + inset, y0, nx + nw - inset, y1, ink)
-                .expect("the text is drawn");
-            assert!(
-                vert.1 > y0 && vert.3 + 1 < y1,
-                "scale {s}: clipped vertically {vert:?}"
-            );
         }
     }
 
@@ -609,14 +530,17 @@ mod scales {
         l.chrome.vars[name].clone()
     }
 
-    /// Writes the tokens the chip and the notice read into the preview's Theme.
+    /// Writes the tokens the chip and the button read into the preview's Theme.
     fn paint(h: &Harness<UpdateChipPreview>, l: &AppliedLook) {
         let t = h.comp.global::<Theme>();
         t.set_light(l.light);
         t.set_ground(colour(&token(l, "--p-bg")));
         t.set_tabs(colour(&token(l, "--p-tabs")));
         t.set_side_flat(colour(&token(l, "--p-side-flat")));
-        t.set_text_soft(colour(&token(l, "--p-text-soft")));
+        t.set_text(colour(&token(l, "--p-text")));
+        t.set_update_run(colour(&l.chrome.extra["--f-update-run"]));
+        t.set_update_fill(colour(&l.chrome.extra["--f-update-fill"]));
+        t.set_update_bad(colour(&l.chrome.extra["--f-update-bad"]));
         t.set_sel_bg(colour(&token(l, "--p-sel-bg")));
         t.set_on_accent(colour(&token(l, "--p-on-accent")));
         t.set_accent_hi(colour(&token(l, "--p-accent-hi")));
@@ -624,33 +548,43 @@ mod scales {
         h.advance(0);
     }
 
+    /// Rule 2030: the words read at 4.5 to 1 in every state of the button, on every theme Flare ships.
     #[test]
-    fn the_look_on_the_dark_and_the_light_theme_keeps_contrast() {
-        for id in ["pt-default", "paper"] {
-            let l = look(id);
-            let h = harness(1.0);
+    fn the_words_read_in_every_state_on_every_theme() {
+        let hex = |c: [u8; 4]| format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2]);
+        let h = harness(1.0);
+        let mut low = Vec::new();
+        for id in flare_theme::preset::presets()
+            .iter()
+            .map(|p| p.id.to_string())
+        {
+            let l = look(&id);
             paint(&h, &l);
-            h.comp
-                .set_notice("The update could not be downloaded.".into());
-            h.advance(0);
-            let f = h.render();
-            // The fill really wears the theme's sel-bg, and the label ink clears 4.5 on it.
-            let (px, py) = fill_probe(&h);
-            let fill = f.px(px, py);
-            let hex = |c: [u8; 4]| format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2]);
-            let sel = token(&l, "--p-sel-bg").to_lowercase();
-            assert!(
-                Frame::near(fill, colour_px(&sel), 1),
-                "{id}: fill {} vs token {sel}",
-                hex(fill)
-            );
-            let label = contrast_ratio(&token(&l, "--p-on-accent"), &hex(fill));
-            assert!(label >= 4.5, "{id}: label on the fill {label:.2}");
-            // The notice text is text-soft on the opaque side-flat.
-            let side = token(&l, "--p-side-flat");
-            let notes = contrast_ratio(&token(&l, "--p-text-soft"), &side);
-            assert!(notes >= 4.5, "{id}: notice text {notes:.2}");
+            for (state, pct, bad) in [
+                ("offer", -1, false),
+                ("loading", 50, false),
+                ("bad", -1, true),
+            ] {
+                h.comp.set_pct(pct);
+                h.comp.set_bad(bad);
+                h.advance(0);
+                let f = h.render();
+                let ink = if state == "offer" {
+                    "--p-on-accent"
+                } else {
+                    "--p-text"
+                };
+                for share in [0.1_f32, 0.9] {
+                    let x = h.comp.get_button_x() + h.comp.get_button_w() * share;
+                    let ground = f.px(x as u32, h.comp.get_button_y() as u32 + 5);
+                    let c = contrast_ratio(&token(&l, ink), &hex(ground));
+                    if c < 4.5 {
+                        low.push(format!("{id} {state} {share}: {c:.2}"));
+                    }
+                }
+            }
         }
+        assert!(low.is_empty(), "{low:#?}");
     }
 
     fn colour_px(hex: &str) -> [u8; 4] {
@@ -659,27 +593,15 @@ mod scales {
     }
 
     #[test]
-    fn the_notice_and_the_chip_are_opaque() {
+    fn the_chip_is_opaque() {
         let l = look("pt-default");
         for s in [1.0_f32, 1.5, 2.25] {
             let h = harness(s);
             paint(&h, &l);
-            h.comp
-                .set_notice("Preview only: nothing was installed".into());
-            h.advance(0);
-            let f = h.render();
-            let nx = (h.comp.get_notice_x() * s).round() as u32;
-            let ny = (h.comp.get_notice_y() * s).round() as u32;
-            let nw = (h.comp.get_notice_w() * s).round() as u32;
-            let p = f.px(nx + nw / 2, ny + (2.0 * s).round() as u32);
-            assert_eq!(p[3], 255, "scale {s}: the notice is opaque");
-            assert!(
-                Frame::near(p, colour_px(&token(&l, "--p-side-flat")), 2),
-                "scale {s}: {p:?}"
-            );
-            // The chip fill is opaque too.
             let (fx, fy) = fill_probe(&h);
-            assert_eq!(f.px(fx, fy)[3], 255, "scale {s}: the chip is opaque");
+            let p = h.render().px(fx, fy);
+            assert_eq!(p[3], 255, "scale {s}");
+            assert!(Frame::near(p, colour_px(&token(&l, "--p-sel-bg")), 1));
         }
     }
 
