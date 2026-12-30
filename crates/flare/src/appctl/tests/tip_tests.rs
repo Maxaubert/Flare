@@ -229,6 +229,43 @@ fn the_tip_never_takes_the_pointer() {
     assert_eq!(f.ctl.borrow().quick_ai().as_str(), "codex");
 }
 
+/// Rule 2085: a recent folder's tip stands beside its row and covers no other row.
+#[test]
+fn a_recent_folders_tip_is_right_of_its_row() {
+    for scale in [1.0, 1.5] {
+        let f = fx_with(Opts {
+            scale,
+            ..Opts::default()
+        });
+        f.start_restore_and_wait();
+        for path in ["C:\\a", "C:\\b", "C:\\c"] {
+            let id = f.ctl.borrow_mut().open_folder(path);
+            f.ctl.borrow_mut().request_close(&id);
+        }
+        let c = &f.h.comp;
+        assert_eq!(c.get_front_kind(), 2, "the start screen");
+        assert!(c.get_places().row_count() >= 3);
+        // The list has risen into its place.
+        f.h.advance(500);
+        // `ui/start.slint`: the rows are 36 px high, 38 px apart, in a column of 340 px in the middle.
+        let mid = c.get_start_x() + c.get_start_w() / 2.0;
+        let top = |i: f32| c.get_start_new_y() + 57.0 + i * 38.0;
+        for i in [0.0, 1.0] {
+            f.h.move_to(mid, top(i) + 18.0);
+            f.h.advance(0);
+            rest(&f);
+            assert!(c.get_tip_visible(), "row {i} at {scale}");
+            assert_eq!(c.get_tip_side(), 2, "right of row {i} at {scale}");
+            assert!(c.get_tip_x() >= mid + 170.0, "clear of the list");
+            let (y, h) = (c.get_tip_y(), c.get_tip_h());
+            assert!(
+                (y + h / 2.0 - (top(i) + 18.0)).abs() <= 1.5,
+                "level with row {i}: {y} {h}"
+            );
+        }
+    }
+}
+
 /// The tips that show in real places (rule 1591), for a person to look at.
 #[test]
 fn screenshots_of_the_tips() {

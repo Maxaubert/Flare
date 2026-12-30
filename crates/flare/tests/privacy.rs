@@ -69,6 +69,10 @@ pub const INVENTORY: &[(&str, &str)] = &[
     // for a page's own CONNECT, and the address check builds an `https://` address from the host to parse it.
     ("flare-surfaces/src/netproxy.rs", "Web panel"),
     ("flare-surfaces/src/net.rs", "Web panel"),
+    // The proxy of a linked computer's browser (nothing uses it yet): on 127.0.0.1 only, it connects to a checked public
+    // address a page asked for, or to the user's own ssh on this machine's loopback. Its own look for a neighbour's
+    // network sends nothing.
+    ("flare-surfaces/src/hostproxy.rs", "Remote sessions"),
     // The mod manifest's homepage check: a string compare on the `https://` prefix, no request (the address is
     // only shown on the mod's card in Settings).
     ("flare-mods/src/manifest.rs", "Mods"),
@@ -397,7 +401,7 @@ fn the_usage_limits_item_names_the_other_accounts() {
     let limits = item("Usage limits");
     for part in [
         "also reads the other accounts' limits",
-        "only while the quick view's popover is open",
+        "only while the quick view's popover or its account menu is open for that AI, or while Settings > Accounts shows",
         "each with that account's own saved login",
         "never refreshes or changes that login",
     ] {

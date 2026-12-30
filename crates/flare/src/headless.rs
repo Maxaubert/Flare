@@ -280,7 +280,7 @@ fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), St
 // ---- --scene: the window in one fixed state ----------------------------------------------------
 
 /// The scenes `--scene` takes, in the order the screenshot plan lists them.
-pub const SCENES: [&str; 85] = [
+pub const SCENES: [&str; 91] = [
     "sidebar-open",
     "sidebar-find",
     "sidebar-collapsed",
@@ -324,6 +324,8 @@ pub const SCENES: [&str; 85] = [
     "marks-skeleton",
     "marks-close",
     "badge",
+    // Claude's plan in the side panel, one step taken away (issue #498).
+    "plan",
     // The history search and the folder window (`sessions_scene.rs`).
     "history",
     "history-words",
@@ -341,14 +343,19 @@ pub const SCENES: [&str; 85] = [
     "folder-window-fail",
     "folder-window-loading",
     "settings",
+    "update-button",
+    "update-button-downloading",
+    "update-button-failed",
     "update-chip",
-    "update-chip-notice",
     "update-window",
-    "update-window-running",
-    "update-window-installing",
-    "update-window-notice",
+    "update-window-downloading",
+    "update-window-checking",
+    "update-window-ready",
+    "update-window-failed",
     "update-window-small",
     "update-window-empty",
+    "update-toast",
+    "update-news",
     // The dictation scenes (M8, Task 35): the pill in the window, the Dictation page, the tab mark and the widget.
     "dictation-pill-listening",
     "dictation-pill-starting",
@@ -592,7 +599,8 @@ pub(crate) fn setup(name: &str) -> (SavedTabs, fn(&PrefStore)) {
         name if is_term_scene(name) => (saved(&[github("Flare")], 0), collapsed),
         name if is_mark_scene(name) => marks_setup(name),
         // The update scenes: one tab; the update controller is made over it when the scene stages.
-        name if is_update_scene(name) => (saved(&[github("Flare")], 0), collapsed),
+        "update-chip" => (saved(&[github("Flare")], 0), collapsed),
+        name if is_update_scene(name) => (saved(&[github("Flare")], 0), pinned),
         name if sessions_scene::is_sessions_scene(name) => (saved(&three, 0), cards),
         // A tab's own menu and tooltip: over its card.
         _ => (saved(&three, 0), cards),
@@ -601,7 +609,7 @@ pub(crate) fn setup(name: &str) -> (SavedTabs, fn(&PrefStore)) {
 
 // ---- the update scenes (M9, Task 40) -------------------------------------------------------------
 
-/// The scenes that show the update chip, its notice and the update window.
+/// The scenes that show the update's button, its toast and its window.
 fn is_update_scene(name: &str) -> bool {
     name.starts_with("update-")
 }
@@ -680,6 +688,9 @@ pub(crate) const DICTATION_END_SCROLL: f32 = 5000.0;
 
 /// The version the update scenes run as: the offer is the next minor, `0.56.0`.
 const UPDATE_SCENE_CURRENT: &str = "0.55.6";
+
+/// What is new in the update scenes: the picked mockup's own lines (issue #502), as `CHANGELOG.md` writes them.
+const UPDATE_SCENE_NOTES: &str = "Search the sessions of all your computers\n\n- New: Search your past sessions on all your computers at once.\n- New: Tabs are grouped by the computer they run on.\n- New: A page for voice models, with models for Norwegian.\n- Faster: Flare uses less of the processor when nothing happens.\n- Fixed: The number on the taskbar goes away when no tab needs you.\n- Fixed: Flare stays open when the graphics driver is replaced.\n";
 
 /// A release body of `n` entries, each long enough to wrap in the window.
 fn update_scene_notes(n: usize) -> String {
@@ -1920,7 +1931,7 @@ impl Scene {
     fn stage_update(&self, name: &str) -> Result<(), String> {
         use flare_update::engine::{CondvarSleeper, Engine, Mode};
         use flare_update::feed::FakeFeed;
-        use flare_update::types::Offer;
+        use flare_update::types::{Fail, Offer, Outcome};
 
         let post: Post = {
             let queue = self.queue.clone();
@@ -1951,6 +1962,7 @@ impl Scene {
                 // The install worker never runs: the scene tells the controller what it saw.
                 spawn: Rc::new(|_job| {}),
                 e2e_dir: None,
+                profile: None,
                 quit: Rc::new(|| {}),
             },
         );
@@ -1958,47 +1970,63 @@ impl Scene {
         let notes = match name {
             "update-window-small" => update_scene_notes(25),
             "update-window-empty" => String::new(),
-            _ => flare_update::preview::SAMPLE_NOTES.to_string(),
+            _ => UPDATE_SCENE_NOTES.to_string(),
         };
-        // The failure under the chip is a real offer's; every other scene shows the preview.
-        let mock = name != "update-chip-notice";
-        {
-            let mut c = ctl.borrow_mut();
-            let css = (
-                self.phys.0 as f32 / self.scale,
-                self.phys.1 as f32 / self.scale,
-            );
-            c.on_scale_or_size(css.0, css.1, self.scale);
+        let mut c = ctl.borrow_mut();
+        let css = (
+            self.phys.0 as f32 / self.scale,
+            self.phys.1 as f32 / self.scale,
+        );
+        c.on_scale_or_size(css.0, css.1, self.scale);
+        if name == "update-toast" || name == "update-news" {
+            c.on_msg(UpdateMsg::Pending(crate::update_ctl::Pending {
+                version: UPDATE_SCENE_CURRENT.to_string(),
+                notes,
+            }));
+            if name == "update-news" {
+                drop(c);
+                self.app.invoke_update_notice_clicked();
+                c = ctl.borrow_mut();
+            }
+        } else {
             c.on_msg(UpdateMsg::Offer(Offer {
                 version,
                 notes,
-                mock,
+                size: 38_000_000,
+                mock: false,
                 token: 1,
             }));
-        }
-        match name {
-            "update-chip" => {}
-            "update-chip-notice" => {
-                let mut c = ctl.borrow_mut();
-                c.install_pressed();
-                c.hide();
-                c.on_msg(UpdateMsg::Settled(false));
-            }
-            "update-window" | "update-window-small" | "update-window-empty" => {
-                ctl.borrow_mut().chip_clicked();
-            }
-            "update-window-running" | "update-window-installing" | "update-window-notice" => {
-                let mut c = ctl.borrow_mut();
-                c.chip_clicked();
-                c.install_pressed();
-                match name {
-                    "update-window-running" => c.on_msg(UpdateMsg::Progress(42)),
-                    "update-window-installing" => c.on_msg(UpdateMsg::Progress(100)),
-                    _ => c.on_msg(UpdateMsg::Settled(false)),
+            c.chip_clicked();
+            let failed = Outcome::Failed(Fail::Offline);
+            match name {
+                "update-button"
+                | "update-chip"
+                | "update-window"
+                | "update-window-small"
+                | "update-window-empty" => {}
+                "update-window-downloading" | "update-button-downloading" => {
+                    c.main_pressed();
+                    c.on_msg(UpdateMsg::Progress(42));
                 }
+                "update-window-checking" => {
+                    c.main_pressed();
+                    c.on_msg(UpdateMsg::Progress(100));
+                }
+                "update-window-ready" => {
+                    c.main_pressed();
+                    c.on_msg(UpdateMsg::Downloaded(Outcome::Ready));
+                }
+                "update-window-failed" | "update-button-failed" => {
+                    c.main_pressed();
+                    c.on_msg(UpdateMsg::Downloaded(failed));
+                }
+                _ => return Err(format!("no update scene '{name}'")),
             }
-            _ => return Err(format!("no update scene '{name}'")),
+            if !name.starts_with("update-window") {
+                c.close();
+            }
         }
+        drop(c);
         *self.update.borrow_mut() = Some(ctl);
         // The window fades in (200 ms) and the bar fills (300 ms): let both finish before the picture.
         self.advance(600);
@@ -2124,6 +2152,33 @@ impl Scene {
         }
     }
 
+    /// Claude Code's own question about a plan in the front tab, and the plan beside it.
+    fn stage_plan(&self) -> Result<(), String> {
+        let tab = self.tab_id(0)?;
+        let plan = flare_agent::plan::read_plan(
+            "# Export the list as PDF\n\n## Steps\n\
+             1. Add an Export button to the list's menu\n\
+             2. Write the rows to a page of fixed width, with the heading repeated on each page\n\
+             3. Ask where to save the file\n\
+             4. Test with an empty list and with 5000 rows\n",
+        );
+        self.feed(
+            &github("Atlas"),
+            "\x1b[2J\x1b[H Would you like to proceed?\r\n\r\n \u{276f} 1. Yes, and use auto mode\r\n   \
+             2. Yes, manually approve edits\r\n   3. Tell Claude what to change\r\n      \
+             shift+tab to approve with this feedback\r\n\r\n ctrl+g to edit in Notepad · plan.md · esc to cancel",
+        )?;
+        // The shell is there now: a plan without one is dropped.
+        self.ctl.borrow_mut().plan_came(&tab, plan);
+        self.settle(40);
+        if self.app.get_panel_kind() != 8 {
+            return Err("the plan did not open".into());
+        }
+        self.app.invoke_panel_plan_toggled(2);
+        self.settle(4);
+        Ok(())
+    }
+
     pub(crate) fn stage(&self, name: &str) -> Result<(), String> {
         // The first paint lays the window out, so the pointer and the focus find their targets.
         self.render();
@@ -2141,6 +2196,9 @@ impl Scene {
         }
         if sessions_scene::is_sessions_scene(name) {
             return self.stage_sessions(name);
+        }
+        if name == "plan" {
+            return self.stage_plan();
         }
         match name {
             // The word's blocks fall in, a step each 33 ms: halfway, or to the finished word.
@@ -2698,15 +2756,20 @@ mod tests {
 
     // ---- the update scenes (M9, Task 40) ----------------------------------------------------
 
-    const UPDATE_SCENES: [&str; 8] = [
+    const UPDATE_SCENES: [&str; 13] = [
+        "update-button",
+        "update-button-downloading",
+        "update-button-failed",
         "update-chip",
-        "update-chip-notice",
         "update-window",
-        "update-window-running",
-        "update-window-installing",
-        "update-window-notice",
+        "update-window-downloading",
+        "update-window-checking",
+        "update-window-ready",
+        "update-window-failed",
         "update-window-small",
         "update-window-empty",
+        "update-toast",
+        "update-news",
     ];
 
     /// The update scene at `scale`, sized as `run_scene` sizes it, staged and drawn.
@@ -2731,7 +2794,7 @@ mod tests {
     }
 
     #[test]
-    fn the_scene_list_names_the_eight_update_scenes_once_each() {
+    fn the_scene_list_names_the_update_scenes_once_each() {
         for name in UPDATE_SCENES {
             assert_eq!(
                 SCENES.iter().filter(|s| **s == name).count(),
@@ -2773,37 +2836,44 @@ mod tests {
                     pixels.chunks(4).any(|p| p[..3] != pixels[..3]),
                     "{name} at {scale} is not one flat colour"
                 );
-                assert!(app.get_update_chip_shown(), "{name}: the chip is up");
                 let open = app.get_update_open();
-                let notice = app.get_update_notice().to_string();
+                let toast = app.get_update_notice().to_string();
+                let after = matches!(name, "update-toast" | "update-news");
+                assert_eq!(app.get_update_chip_shown(), !after, "{name}: the button");
+                assert_eq!(
+                    open,
+                    name.starts_with("update-window") || name == "update-news",
+                    "{name}"
+                );
+                let stage = app.get_update_stage();
+                let side = app.get_update_chip_h() > 30.0;
                 match name {
-                    "update-chip" => {
-                        assert!(!open && notice.is_empty());
-                        assert!(app.get_update_chip_label().starts_with("Update "));
+                    "update-button" => {
+                        assert!(side, "over New tab");
+                        assert_eq!(app.get_update_chip_label(), "Update to 0.56.0");
                     }
-                    "update-chip-notice" => {
-                        assert!(!open, "the window is away");
-                        assert_eq!(notice, flare_update::flow::INSTALL_FAILED);
+                    "update-button-downloading" => {
+                        assert_eq!(app.get_update_chip_label(), "Downloading 42%");
+                        assert_eq!(app.get_update_chip_pct(), 42);
                     }
+                    "update-button-failed" => assert!(app.get_update_chip_bad()),
+                    "update-chip" => assert!(!side, "in the title bar, the sidebar is away"),
                     "update-window" => {
-                        assert!(open && !app.get_update_running());
-                        assert!(app.get_update_sections().row_count() >= 3);
+                        assert_eq!(stage, 0);
+                        assert_eq!(app.get_update_rows().row_count(), 6);
+                        assert_eq!(app.get_update_counts().row_count(), 3);
                     }
-                    "update-window-running" => {
-                        assert!(open && app.get_update_running());
-                        assert_eq!(app.get_update_pct(), 42);
+                    "update-window-downloading" => {
+                        assert_eq!((stage, app.get_update_pct()), (1, 42));
+                        assert_eq!(app.get_update_amount(), "16.0 of 38 MB");
                     }
-                    "update-window-installing" => {
-                        assert!(open && app.get_update_running());
-                        assert_eq!(app.get_update_pct(), 100);
+                    "update-window-checking" => assert_eq!(stage, 2),
+                    "update-window-ready" => {
+                        assert_eq!(stage, 3);
+                        assert_eq!(app.get_update_main_label(), "Restart to update");
                     }
-                    "update-window-notice" => {
-                        assert!(open && !app.get_update_running());
-                        assert_eq!(app.get_update_status(), flare_update::flow::PREVIEW_DONE);
-                        assert_eq!(app.get_update_cancel_label(), "Close");
-                    }
+                    "update-window-failed" => assert_eq!(stage, 5),
                     "update-window-small" => {
-                        assert!(open);
                         assert_eq!(
                             scene.phys,
                             (
@@ -2811,21 +2881,22 @@ mod tests {
                                 (420.0 * scale).round() as u32
                             )
                         );
-                        let entries: usize = app
-                            .get_update_sections()
-                            .iter()
-                            .map(|s| s.entries.row_count())
-                            .sum();
-                        assert_eq!(entries, 20, "the cap");
+                        assert_eq!(app.get_update_rows().row_count(), 20, "the cap");
                         assert_eq!(app.get_update_more().as_str(), "+ 5 more");
+                        assert_eq!(app.get_update_counts().row_count(), 0);
+                        assert!(app.get_update_box_y() >= 0.0);
                     }
                     "update-window-empty" => {
-                        assert!(open);
-                        assert_eq!(app.get_update_sections().row_count(), 0);
+                        assert_eq!(app.get_update_rows().row_count(), 0);
                         assert_eq!(
                             app.get_update_empty_note().as_str(),
                             flare_update::notes::NO_NOTES
                         );
+                    }
+                    "update-toast" => assert_eq!(toast, "Flare is now 0.55.6"),
+                    "update-news" => {
+                        assert_eq!((stage, toast.as_str()), (6, ""));
+                        assert_eq!(app.get_update_main_label(), "OK");
                     }
                     _ => unreachable!(),
                 }

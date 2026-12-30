@@ -23,23 +23,25 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 SCENES = [
+    "update-button",
+    "update-button-downloading",
+    "update-button-failed",
     "update-chip",
-    "update-chip-notice",
     "update-window",
-    "update-window-running",
-    "update-window-installing",
-    "update-window-notice",
+    "update-window-downloading",
+    "update-window-checking",
+    "update-window-ready",
+    "update-window-failed",
     "update-window-small",
     "update-window-empty",
+    "update-toast",
+    "update-news",
 ]
 # The names Task 3's capture gave the same states (docs/screenshots/m9/pt), used when the
 # pt-update.mjs name is absent. Its many-entries shot is 640 high, not 420: a near pair only.
 TASK3_NAMES = {
     "update-chip": "chip",
-    "update-chip-notice": "chip-notice",
     "update-window": "window",
-    "update-window-running": "window-running",
-    "update-window-notice": "window-notice",
     "update-window-small": "window-many",
 }
 SIDE_SCALES = [1.0, 1.5, 2.25]

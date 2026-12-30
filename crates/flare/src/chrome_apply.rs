@@ -73,7 +73,7 @@ token_table! {
 }
 
 /// Flare's own inks (`FLARE_EXTRA_TOKENS`, in order) and the Slint property each one drives.
-const EXTRA_TABLE: [(&str, &str); 12] = [
+const EXTRA_TABLE: [(&str, &str); 16] = [
     ("--f-secondary-text", "secondary-text"),
     ("--f-secondary-icon", "secondary-icon"),
     ("--f-accent-ink", "accent-ink"),
@@ -86,6 +86,10 @@ const EXTRA_TABLE: [(&str, &str); 12] = [
     ("--f-surface-hover", "surface-hover"),
     ("--f-surface-band", "surface-band"),
     ("--f-surface-tile", "surface-tile"),
+    ("--f-update-run", "update-run"),
+    ("--f-update-fill", "update-fill"),
+    ("--f-update-bad", "update-bad"),
+    ("--f-update-hero", "update-hero"),
 ];
 
 static WARNED: AtomicBool = AtomicBool::new(false);
@@ -144,6 +148,10 @@ pub fn apply_chrome(app: &AppWindow, look: &AppliedLook) {
             "pressed-text" => theme.set_pressed_text(c),
             "warn" => theme.set_warn(c),
             "danger" => theme.set_danger(c),
+            "update-run" => theme.set_update_run(c),
+            "update-fill" => theme.set_update_fill(c),
+            "update-bad" => theme.set_update_bad(c),
+            "update-hero" => theme.set_update_hero(c),
             "surface" => theme.set_surface(c),
             "surface-hover" => theme.set_surface_hover(c),
             "surface-band" => theme.set_surface_band(c),
@@ -373,6 +381,10 @@ mod tests {
             ("--f-warn", theme.get_warn()),
             ("--f-danger", theme.get_danger()),
             ("--f-track", theme.get_track_off()),
+            ("--f-update-run", theme.get_update_run()),
+            ("--f-update-fill", theme.get_update_fill()),
+            ("--f-update-bad", theme.get_update_bad()),
+            ("--f-update-hero", theme.get_update_hero()),
         ];
         for (tok, got) in extras {
             assert_eq!(argb(got), argb(colour(&look.chrome.extra[tok])), "{tok}");

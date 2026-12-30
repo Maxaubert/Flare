@@ -269,6 +269,37 @@ impl WorkTimer {
 /// The UI thread's stack, as `module+0xoffset` frames (Task 22's sampler); `None` when it is off.
 pub trait StackSampler: Send + Sync {
     fn sample(&self) -> Option<Vec<String>>;
+
+    /// The processor time the thread has used so far, in milliseconds; `None` when it is not known.
+    fn cpu_ms(&self) -> Option<u64> {
+        None
+    }
+}
+
+/// Stack frames kept on a `main-lag` line.
+pub const LAG_FRAMES: usize = 12;
+/// The watchdog's own delay from which a lag says that the whole PC was late.
+pub const LATE_MS: u64 = 50;
+
+/// Libraries every wait goes through: they never say what the thread waits for.
+const PLUMBING: &[&str] = &[
+    "ntdll.dll",
+    "win32u.dll",
+    "kernelbase.dll",
+    "kernel32.dll",
+    "user32.dll",
+    "gdi32.dll",
+    "gdi32full.dll",
+    "ucrtbase.dll",
+    "vcruntime140.dll",
+];
+
+/// The library the thread was in: the first one, innermost first, that is not just Windows' plumbing.
+pub fn library_of(frames: &[String]) -> Option<&str> {
+    frames
+        .iter()
+        .filter_map(|f| f.rsplit_once("+0x").map(|(m, _)| m))
+        .find(|m| !PLUMBING.iter().any(|p| p.eq_ignore_ascii_case(m)))
 }
 
 type Crumb = (u64, String, Map<String, Value>);
@@ -351,8 +382,57 @@ impl StallDeps {
 pub const LAGS_PER_WINDOW: u64 = 20;
 pub const LAG_WINDOW_MS: u64 = 60_000;
 
+/// The watchdog's own notes, from which a lag says where the thread was and whether it worked or waited. Only the
+/// watchdog's thread locks them.
+#[derive(Default)]
+struct Notes {
+    /// (when, the UI thread's processor time then) of the last steps.
+    looks: VecDeque<(u64, Option<u64>)>,
+    /// The beat a stack was taken after, and the stack.
+    early: Option<(u64, Vec<String>)>,
+}
+
+/// Steps kept in [`Notes::looks`]: more than two seconds of them.
+const LOOKS_MAX: usize = 48;
+
+impl Notes {
+    fn look(&mut self, now: u64, cpu: Option<u64>) {
+        self.looks.push_back((now, cpu));
+        while self.looks.len() > LOOKS_MAX {
+            self.looks.pop_front();
+        }
+    }
+
+    /// How far back from `now` a beat with this gap can have begun: the gap, and the time since the step before, which
+    /// is longer than a tick when the watchdog itself woke late.
+    fn window(&self, gap: u64, now: u64, tick: u64) -> u64 {
+        let before = self.looks.iter().rev().nth(1);
+        gap + before.map_or(tick, |(at, _)| now.saturating_sub(*at).max(tick))
+    }
+
+    /// The processor time used since `from`, and the watchdog's own longest delay since then.
+    fn since(&self, from: u64, tick: u64) -> (Option<u64>, u64) {
+        let first = self.looks.iter().rposition(|(at, _)| *at <= from);
+        let first = first.unwrap_or(0);
+        let cpu = match (self.looks.get(first), self.looks.back()) {
+            (Some((_, Some(a))), Some((_, Some(b)))) => Some(b.saturating_sub(*a)),
+            _ => None,
+        };
+        let late = self
+            .looks
+            .iter()
+            .skip(first)
+            .zip(self.looks.iter().skip(first + 1))
+            .map(|(a, b)| b.0.saturating_sub(a.0).saturating_sub(tick))
+            .max()
+            .unwrap_or(0);
+        (cpu, late)
+    }
+}
+
 struct Inner {
     deps: StallDeps,
+    notes: Mutex<Notes>,
     /// The clock at the last beat, or NONE before the first.
     last_beat: AtomicU64,
     /// The longest gap between two beats since the last step.
@@ -387,6 +467,7 @@ impl StallWatch {
         StallWatch {
             inner: Arc::new(Inner {
                 deps,
+                notes: Mutex::new(Notes::default()),
                 last_beat: AtomicU64::new(NONE),
                 max_gap: AtomicU64::new(0),
                 stacked_for: AtomicU64::new(NONE),
@@ -423,13 +504,41 @@ impl StallWatch {
         let _ = catch_unwind(AssertUnwindSafe(|| sink.emit("main", kind, 0, fields)));
     }
 
-    fn sample(&self) -> Option<String> {
+    fn frames(&self) -> Option<Vec<String>> {
         let s = self.inner.deps.sampler.as_ref()?;
-        let frames = catch_unwind(AssertUnwindSafe(|| s.sample())).ok()??;
-        if frames.is_empty() {
-            None
-        } else {
-            Some(frames.join("\n"))
+        catch_unwind(AssertUnwindSafe(|| s.sample()))
+            .ok()?
+            .filter(|f| !f.is_empty())
+    }
+
+    fn sample(&self) -> Option<String> {
+        self.frames().map(|f| f.join("\n"))
+    }
+
+    fn cpu(&self) -> Option<u64> {
+        let s = self.inner.deps.sampler.as_ref()?;
+        catch_unwind(AssertUnwindSafe(|| s.cpu_ms())).ok()?
+    }
+
+    /// The lag's own facts: the library the thread was in and its stack, the processor time it used, and the watchdog's
+    /// own delay when the whole PC was late (rule 2045).
+    fn explain(&self, f: &mut Map<String, Value>, gap: u64, window: u64, now: u64) {
+        let i = &self.inner;
+        let mut notes = lock(&i.notes);
+        let from = now.saturating_sub(window);
+        let (cpu, late) = notes.since(from, i.deps.tick_ms);
+        if let Some(ms) = cpu {
+            f.insert("cpu".to_owned(), json!(ms.min(gap)));
+        }
+        if late >= LATE_MS {
+            f.insert("late".to_owned(), json!(late));
+        }
+        if let Some((_, mut frames)) = notes.early.take() {
+            if let Some(lib) = library_of(&frames) {
+                f.insert("in".to_owned(), Value::String(lib.to_owned()));
+            }
+            frames.truncate(LAG_FRAMES);
+            f.insert("stack".to_owned(), Value::String(frames.join("\n")));
         }
     }
 
@@ -437,9 +546,12 @@ impl StallWatch {
     pub fn step(&self) {
         let i = &self.inner;
         if self.quiet() {
+            *lock(&i.notes) = Notes::default();
             return;
         }
         let now = i.deps.clock.now_ms();
+        let cpu = self.cpu();
+        lock(&i.notes).look(now, cpu);
         let gap = i.max_gap.swap(0, Ordering::SeqCst);
         if gap >= i.deps.tick_ms + i.deps.lag_ms {
             let ms = gap - i.deps.tick_ms;
@@ -448,10 +560,12 @@ impl StallWatch {
                 i.lags_in_window.store(0, Ordering::SeqCst);
             }
             if i.lags_in_window.fetch_add(1, Ordering::SeqCst) < LAGS_PER_WINDOW {
-                let list = i.deps.work.inflight(gap + i.deps.tick_ms, now);
+                let back = lock(&i.notes).window(gap, now, i.deps.tick_ms);
+                let list = i.deps.work.inflight(back, now);
                 let mut f = Map::new();
                 f.insert("ms".to_owned(), json!(ms));
                 f.insert("inflight".to_owned(), inflight_json(&list));
+                self.explain(&mut f, gap, back, now);
                 let held = i.lags_held.swap(0, Ordering::SeqCst);
                 if held > 0 {
                     f.insert("held".to_owned(), json!(held));
@@ -459,9 +573,23 @@ impl StallWatch {
                 self.emit("main-lag", f);
             } else {
                 i.lags_held.fetch_add(1, Ordering::SeqCst);
+                lock(&i.notes).early = None;
             }
         }
         let last = i.last_beat.load(Ordering::SeqCst);
+        // Late enough for a lag: where the thread is NOW, once for this beat. A minute with its share of lags takes none.
+        if last != NONE
+            && now.saturating_sub(last) >= i.deps.tick_ms + i.deps.lag_ms
+            && (i.lag_window.load(Ordering::SeqCst) != now / LAG_WINDOW_MS
+                || i.lags_in_window.load(Ordering::SeqCst) < LAGS_PER_WINDOW)
+            && lock(&i.notes).early.as_ref().is_none_or(|e| e.0 != last)
+        {
+            let frames = self.frames().unwrap_or_default();
+            // It came back while the stack was taken: the stack says nothing about the wait.
+            if i.last_beat.load(Ordering::SeqCst) == last && !frames.is_empty() {
+                lock(&i.notes).early = Some((last, frames));
+            }
+        }
         if last != NONE
             && now.saturating_sub(last) >= i.deps.stack_gap_ms
             && i.stacked_for.swap(last, Ordering::SeqCst) != last

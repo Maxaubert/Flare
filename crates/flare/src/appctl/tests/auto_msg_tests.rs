@@ -8,7 +8,7 @@ use super::claude_sessions_tests::*;
 use super::live_switch_tests::with_accounts_live;
 use super::*;
 use crate::appctl::auto_msg_glue::TIMER;
-use crate::auto_msg::{AFTER_RESET_S, RESET_UNKNOWN_S, REST_S, RETRY_S};
+use crate::auto_msg::{AFTER_RESET_S, AFTER_SWITCH_S, RESET_UNKNOWN_S, REST_S, RETRY_S};
 use crate::claude_sessions::{
     CANCEL_CONTINUE, ENTER_AFTER_MS, LINE_LOOK_MS, Outcome, PR_MESSAGES, QUIET_MS,
 };
@@ -241,32 +241,347 @@ fn active(f: &Fx) -> String {
     hub.borrow().store().active_id("claude").to_string()
 }
 
-/// Rules 1666 and 1733: with "Switch account at the limit" on, the switch takes the stop and the line never comes.
-#[test]
-fn the_account_switch_goes_first_and_cancels_the_wait() {
+const SWITCHED: &str = "Limit reached on name@example.com. Switched to work@company.com.";
+
+/// One Claude tab that stopped on the limit at [`T0`], with "Switch account at the limit" on and other accounts with
+/// room; `reset`: "Continue after a usage limit" too. The second clock is the accounts' own.
+fn stopped_with_accounts(reset: bool) -> (Fx, String, Rc<Cell<i64>>, Arc<AtomicI64>) {
     let f = fx();
     f.start_restore_and_wait();
     let at = wall(&f);
     let clock = Arc::new(AtomicI64::new(1_000_000));
     with_accounts_live(&f, false, Some(Arc::clone(&clock)));
     set_auto_switch_on(&f.prefs, true);
-    switch(&f, true);
+    switch(&f, reset);
     f.open_tabs(&["C:\\a"]);
     let a = idle_claude(&f, "C:\\a");
     poll_says(&f, &a, true);
     limited(&f, "C:\\a");
-    f.pump_until("the switch by itself", |f| {
-        f.ctl.borrow_mut().claude_step();
-        active(f) == "3fa9c2d1"
-    });
-    assert_eq!(f.ctl.borrow().hub.failed_kind(&a), Some("rate_limit"));
-    assert!(!waits(&f), "the wait went with the old account");
-    usage(&f, T0 + 60, 100.0, RESET);
-    go_to(&f, &at, RESET);
-    usage(&f, RESET + 5, 2.0, RESET + 18_000);
-    go_to(&f, &at, RESET + 600);
+    (f, a, at, clock)
+}
+
+fn toast(f: &Fx) -> String {
+    f.h.comp.get_account_toast().to_string()
+}
+
+fn refused(f: &Fx) -> bool {
+    let hub = f.ctl.borrow().accounts_hub().expect("the accounts");
+    hub.borrow().limit_rejected()
+}
+
+/// The usage call says that the account is spent, and Flare switches. Nothing else happens in the window: every tab has
+/// stopped, so only the answers themselves may move it on.
+fn switches(f: &Fx) {
+    usage(f, T0 + 5, 100.0, RESET);
+    f.pump_until("the switch by itself", |f| active(f) == "3fa9c2d1");
+    read_out(f);
+}
+
+/// After a switch the account that was left is read once: a line waits for that answer, which comes from a thread.
+fn read_out(f: &Fx) {
+    let hub = f.ctl.borrow().accounts_hub().expect("the accounts");
+    f.pump_until("the readings", |_| !hub.borrow().switch_pending());
+}
+
+/// Rules 1666, 1733 and 1860: after the switch by itself the stopped tab goes on, once, with and without "Continue after
+/// a usage limit".
+#[test]
+fn after_the_account_switch_the_stopped_tab_goes_on_once() {
+    for reset in [false, true] {
+        let (f, a, at, _) = stopped_with_accounts(reset);
+        f.pump();
+        assert_eq!(active(&f), crate::accounts::DEFAULT_ID, "not judged yet");
+        switches(&f);
+        assert_eq!(toast(&f), format!("{SWITCHED} 1 tab goes on by itself."));
+        go_to(&f, &at, T0 + AFTER_SWITCH_S - 1);
+        assert!(lines(&f).is_empty(), "Undo still shows");
+        go_to(&f, &at, T0 + AFTER_SWITCH_S);
+        assert_eq!(lines(&f), std::slice::from_ref(&a));
+        poll_says(&f, &a, true);
+        f.pump_until("the words", |f| written(f, "C:\\a") == WORDS);
+        boxed(&f, "C:\\a", WORDS);
+        later(&f, ENTER_AFTER_MS);
+        poll_says(&f, &a, true);
+        f.pump_until("the Enter", |f| written(f, "C:\\a") == format!("{WORDS}\r"));
+        assert_eq!(lines_done(&f), [Outcome::Sent]);
+        // The old account's reset passes: the stop had its line.
+        boxed(&f, "C:\\a", "");
+        usage(&f, RESET + 5, 2.0, RESET + 18_000);
+        go_to(&f, &at, RESET + 600);
+        later(&f, 60_000);
+        assert_eq!(written(&f, "C:\\a"), format!("{WORDS}\r"));
+    }
+}
+
+/// With every tab stopped the window's own timer wakes it: no reading comes, and the refused call then counts.
+#[test]
+fn an_idle_window_switches_by_its_timer_when_no_reading_comes() {
+    let (f, _, _, clock) = stopped_with_accounts(false);
+    assert!(refused(&f));
+    assert!(crate::timer_registry::running(TIMER));
+    clock.fetch_add(crate::auto_switch::JUDGE_S, Ordering::SeqCst);
+    f.ctl.borrow_mut().auto_timer_fired();
+    f.pump_until("the switch by itself", |f| active(f) == "3fa9c2d1");
+}
+
+/// Rule 1733: a refused call with room in both limits is a short limit of the server: no switch, no line.
+#[test]
+fn a_short_limit_of_the_server_switches_nothing() {
+    let (f, _, at, clock) = stopped_with_accounts(false);
+    usage(&f, T0 + 5, 40.0, RESET);
+    assert!(!refused(&f));
+    clock.fetch_add(crate::auto_switch::JUDGE_S, Ordering::SeqCst);
+    f.ctl.borrow_mut().auto_timer_fired();
+    f.pump();
+    go_to(&f, &at, T0 + 600);
+    assert_eq!(active(&f), crate::accounts::DEFAULT_ID);
+    assert!(lines(&f).is_empty() && toast(&f).is_empty());
+    assert_eq!(written(&f, "C:\\a"), "");
+}
+
+/// Rule 1733: a usage call that was already under way when the turn stopped says nothing of the stop.
+#[test]
+fn a_reading_asked_for_before_the_stop_does_not_judge_it() {
+    let asked = |f: &Fx, ago: i64| {
+        let mut p = crate::usage_api::Pacer::default();
+        p.claim(0, None);
+        assert!(f.ctl.borrow().quick.api.take_held(p.held(ago)));
+    };
+    let (f, _, _, _) = stopped_with_accounts(false);
+    asked(&f, 5);
+    usage(&f, T0 + 1, 40.0, RESET);
+    assert!(refused(&f), "the call began before the stop");
+    let next = f.ctl.borrow().quick.api.next_in();
+    assert!(
+        next.is_some_and(|s| s < crate::auto_switch::JUDGE_S),
+        "{next:?}"
+    );
+    asked(&f, 0);
+    usage(&f, T0 + 60, 40.0, RESET);
+    assert!(!refused(&f));
+}
+
+/// Two Flares on one computer: the other one made the new account live first. The tabs stopped here go on too.
+#[test]
+fn a_switch_that_another_flare_made_first_continues_the_tabs_here() {
+    let f = fx();
+    f.start_restore_and_wait();
+    let at = wall(&f);
+    let clock = Arc::new(AtomicI64::new(1_000_000));
+    let io = with_accounts_live(&f, false, Some(clock));
+    set_auto_switch_on(&f.prefs, true);
+    f.open_tabs(&["C:\\a"]);
+    let a = idle_claude(&f, "C:\\a");
+    poll_says(&f, &a, true);
+    limited(&f, "C:\\a");
+    *io.live.lock().unwrap() = "3fa9c2d1".to_string();
+    switches(&f);
+    assert_eq!(toast(&f), format!("{SWITCHED} 1 tab goes on by itself."));
+    go_to(&f, &at, T0 + AFTER_SWITCH_S);
+    assert_eq!(lines(&f), [a]);
+}
+
+/// A switch by hand, and an Undo of the one by itself, continue no tab.
+#[test]
+fn a_switch_by_hand_or_an_undo_continues_nothing() {
+    let (f, _, at, _) = stopped_with_accounts(false);
+    f.ctl.borrow_mut().quick_account_picked("3fa9c2d1");
+    f.pump_until("the switch", |f| active(f) == "3fa9c2d1");
+    read_out(&f);
+    assert!(!toast(&f).contains("by itself"), "{}", toast(&f));
+    go_to(&f, &at, T0 + 600);
+    assert!(!waits(&f) && lines(&f).is_empty());
+
+    let (f, _, at, _) = stopped_with_accounts(false);
+    switches(&f);
+    f.ctl.borrow_mut().account_toast_clicked();
+    f.pump_until("back", |f| active(f) == crate::accounts::DEFAULT_ID);
+    read_out(&f);
+    go_to(&f, &at, T0 + 600);
+    assert!(!waits(&f) && lines(&f).is_empty());
+    assert_eq!(written(&f, "C:\\a"), "");
+}
+
+/// The person's own words and a question on the screen stay as they are after the switch.
+#[test]
+fn after_the_account_switch_a_draft_or_a_question_gets_nothing() {
+    let (f, _, at, _) = stopped_with_accounts(false);
+    switches(&f);
+    boxed(&f, "C:\\a", "half a thought");
+    go_to(&f, &at, T0 + 60);
     assert!(lines(&f).is_empty());
     assert_eq!(written(&f, "C:\\a"), "");
+
+    let (f, a, at, _) = stopped_with_accounts(false);
+    switches(&f);
+    f.say("C:\\a", OSC_QUESTION);
+    f.pump_until("the question", |f| f.ctl.borrow().hub.question_up(&a));
+    go_to(&f, &at, T0 + 60);
+    assert!(lines(&f).is_empty());
+    assert_eq!(written(&f, "C:\\a"), "");
+}
+
+/// A session another computer opened here, with Claude in it that stops on the limit.
+fn hidden_stopped() -> (Fx, String, Rc<Cell<i64>>) {
+    let f = fx();
+    f.start_restore_and_wait();
+    let at = wall(&f);
+    let clock = Arc::new(AtomicI64::new(1_000_000));
+    with_accounts_live(&f, false, Some(clock));
+    set_auto_switch_on(&f.prefs, true);
+    let id = {
+        let mut c = f.ctl.borrow_mut();
+        let id = c.model.open_hidden("C:\\hid", "Mac Mini", None, None, 0);
+        c.deps.host.spawn_hidden(&id, "C:\\hid", None, None, None);
+        id
+    };
+    f.wait_made("C:\\hid");
+    f.say("C:\\hid", TITLE_IDLE);
+    f.pump_until("the agent", |f| f.agent_here(&id));
+    hidden_box(&f, &id, "");
+    f.say(
+        "C:\\hid",
+        &format!("\x1b]777;flare-agent;state=done;session={SID}\x07"),
+    );
+    f.pump_until("the session", |f| {
+        f.ctl.borrow().hub.last_claude_session(&id) == Some(SID)
+    });
+    poll_says(&f, &id, true);
+    f.say(
+        "C:\\hid",
+        &format!(
+            "\x1b]777;flare-agent;state=working;session={SID}\x07\
+             \x1b]777;flare-agent;state=failed;kind=rate_limit;session={SID}\x07"
+        ),
+    );
+    f.pump_until("the stop", |f| {
+        f.ctl.borrow().hub.failed_kind(&id) == Some("rate_limit")
+    });
+    (f, id, at)
+}
+
+fn hidden_box(f: &Fx, id: &str, text: &str) {
+    let rule = "\u{2500}".repeat(40);
+    f.say(
+        "C:\\hid",
+        &format!("\r\n{rule}\r\n\u{276f} {text}\r\n{rule}\r\n  auto mode on"),
+    );
+    f.pump_until("the box", |f| {
+        f.ctl.borrow().claude_facts_of(id).prompt_box.as_deref() == Some(text)
+    });
+}
+
+fn hidden_written(f: &Fx) -> String {
+    let mgr = f.ctl.borrow().deps.host.manager();
+    let id = f.ctl.borrow().model.hidden()[0].tab.id.clone();
+    let end = std::time::Instant::now() + Duration::from_secs(5);
+    while mgr.queued_bytes(&id) > 0 {
+        assert!(std::time::Instant::now() < end, "never written");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    String::from_utf8_lossy(&f.made_with("C:\\hid")[0].written()).into_owned()
+}
+
+/// A session another computer opened here switches the account, and goes on after it.
+#[test]
+fn a_session_of_another_computer_switches_and_goes_on_too() {
+    let (f, id, at) = hidden_stopped();
+    switches(&f);
+    assert_eq!(toast(&f), format!("{SWITCHED} 1 tab goes on by itself."));
+    go_to(&f, &at, T0 + AFTER_SWITCH_S);
+    assert_eq!(lines(&f), std::slice::from_ref(&id));
+    poll_says(&f, &id, true);
+    f.pump_until("the words", |f| hidden_written(f) == WORDS);
+    hidden_box(&f, &id, WORDS);
+    later(&f, ENTER_AFTER_MS);
+    poll_says(&f, &id, true);
+    f.pump_until("the Enter", |f| hidden_written(f) == format!("{WORDS}\r"));
+    assert_eq!(lines_done(&f), [Outcome::Sent]);
+}
+
+/// A tab that shows a session of another computer is that computer's: its stop switches nothing here, and no line goes in.
+#[test]
+fn a_tab_that_shows_another_computers_session_is_left_alone() {
+    let f = fx();
+    f.start_restore_and_wait();
+    let at = wall(&f);
+    let clock = Arc::new(AtomicI64::new(1_000_000));
+    with_accounts_live(&f, false, Some(clock));
+    set_auto_switch_on(&f.prefs, true);
+    f.open_tabs(&["C:\\a"]);
+    let a = idle_claude(&f, "C:\\a");
+    poll_says(&f, &a, true);
+    f.ctl.borrow_mut().model.state.tabs[0].remote =
+        Some(flare_tabs::tabs::MachineTag::of_id("mac"));
+    limited(&f, "C:\\a");
+    f.ctl.borrow_mut().claude_step();
+    assert!(!refused(&f), "its refused turn is no limit here");
+    assert!(!f.ctl.borrow().session_runs_here(&a));
+    usage(&f, T0 + 5, 100.0, RESET);
+    f.pump_until("the account's own limit", |f| active(f) == "3fa9c2d1");
+    read_out(&f);
+    assert_eq!(toast(&f), SWITCHED);
+    go_to(&f, &at, T0 + 600);
+    assert!(lines(&f).is_empty());
+    assert_eq!(written(&f, "C:\\a"), "");
+}
+
+/// A tab on Fable whose new account has no Fable left stays stopped; it is not counted in the toast.
+#[test]
+fn a_fable_tab_stays_stopped_when_the_new_account_has_no_fable_left() {
+    let f = fx();
+    f.start_restore_and_wait();
+    let at = wall(&f);
+    let clock = Arc::new(AtomicI64::new(1_000_000));
+    let io = with_accounts_live(&f, false, Some(clock));
+    let r = crate::auto_switch::Reading {
+        five_hour: Some(10),
+        weekly: Some(10),
+        fable: Some(100),
+    };
+    *io.usages.lock().unwrap() = vec![("3fa9c2d1".to_string(), r)];
+    set_auto_switch_on(&f.prefs, true);
+    f.open_tabs(&["C:\\a"]);
+    let a = idle_claude(&f, "C:\\a");
+    poll_says(&f, &a, true);
+    usage_report(&f, &a, serde_json::json!({ "model": "Fable 5" }));
+    limited(&f, "C:\\a");
+    assert!(f.ctl.borrow().tab_on_fable(&a));
+    switches(&f);
+    assert_eq!(toast(&f), SWITCHED);
+    go_to(&f, &at, T0 + 60);
+    assert!(lines(&f).is_empty() && !waits(&f));
+}
+
+/// What the other computer types goes first: before the line starts, and between its words and the Enter.
+#[test]
+fn a_key_from_the_other_computer_stops_the_line() {
+    use flare_term::handle::RemoteIntent;
+    let key = |f: &Fx, id: &str| {
+        let h = f.ctl.borrow().handle_of(id).expect("a handle");
+        h.remote_input(&[RemoteIntent::Text("x".into())]);
+        f.ctl.borrow_mut().host_wake();
+        f.pump();
+    };
+    let (f, id, at) = hidden_stopped();
+    switches(&f);
+    key(&f, &id);
+    go_to(&f, &at, T0 + 60);
+    later(&f, 60_000);
+    assert!(lines(&f).is_empty() && !waits(&f));
+    assert_eq!(hidden_written(&f), "x");
+
+    let (f, id, at) = hidden_stopped();
+    switches(&f);
+    go_to(&f, &at, T0 + AFTER_SWITCH_S);
+    poll_says(&f, &id, true);
+    f.pump_until("the words", |f| hidden_written(f) == WORDS);
+    key(&f, &id);
+    hidden_box(&f, &id, &format!("{WORDS}x"));
+    later(&f, ENTER_AFTER_MS);
+    poll_says(&f, &id, true);
+    later(&f, 60_000);
+    assert!(!hidden_written(&f).contains('\r'), "never sent");
 }
 
 /// No account has room, so the stop waits for its reset. Once that is proved, the old refusal moves no account any more.
@@ -282,6 +597,7 @@ fn a_continued_stop_never_switches_the_account_later() {
         let r = Reading {
             five_hour: Some(five),
             weekly: Some(10),
+            ..Reading::default()
         };
         *io.usages.lock().unwrap() = vec![("3fa9c2d1".to_string(), r)];
     };
@@ -292,13 +608,12 @@ fn a_continued_stop_never_switches_the_account_later() {
     let a = idle_claude(&f, "C:\\a");
     poll_says(&f, &a, true);
     limited(&f, "C:\\a");
+    usage(&f, T0 + 10, 100.0, RESET);
     f.pump_until("no account has room", |f| {
-        f.ctl.borrow_mut().claude_step();
         f.h.comp.get_account_toast().as_str() == "All accounts are at their limit."
     });
     let hub = f.ctl.borrow().accounts_hub().expect("the accounts");
     assert!(hub.borrow().limit_rejected());
-    usage(&f, T0 + 10, 100.0, RESET);
     go_to(&f, &at, RESET);
     assert!(waits(&f));
     usage(&f, RESET + 5, 2.0, RESET + 18_000);

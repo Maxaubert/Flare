@@ -6,12 +6,13 @@ Task 29 of the M9 plan). Anything not seen with the eyes says so.
 ## How a release happens
 
 1. A PR bumps `version` under `[workspace.package]` in `Cargo.toml` (one place; every crate follows it) and is
-   merged to `main` (the owner says yes in chat first).
+   merged to `main` (the owner says yes in chat first). The same PR has the version's section in `CHANGELOG.md`: it is
+   the release's text on GitHub and the list in the update window, and a test fails without it (rule 2031).
 2. `.github/workflows/release.yml` runs on every push to `main`. It reads the version, and when `v<version>`
    already exists as a release it publishes nothing and says so (one release per version; it does not fail).
 3. A fresh version goes through the gates in this order: no em-dashes, `cargo fmt --check`, `cargo clippy
    --workspace --all-targets -- -D warnings`, `cargo nextest run --workspace`, `cargo deny check`. Then the
-   release build, the release notes (GitHub's generated notes through `tools/release/notes.ps1`), the download of
+   release build, the release notes (the version's section of `CHANGELOG.md`, through `tools/release/notes.ps1`), the download of
    the previous release (so the pack can make a delta), `tools/release/pack.ps1`, `tools/release/verify-pack.ps1`,
    and the publish (`vpk upload github --publish`, tag `v<version>`).
 4. The updater inside the app is still compiled out, until the flip in `docs/updater-flip.md` is applied.

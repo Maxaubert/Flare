@@ -1915,15 +1915,25 @@ impl Widget {
 #[cfg(windows)]
 fn follow_gpu(comp: &DictationWidget) {
     use slint::winit_030::{EventResult, winit::event::WindowEvent};
-    if comp.window().set_rendering_notifier(|_, _| {}).is_err() {
-        return;
+    let notifier = |state, _: &slint::GraphicsAPI| {
+        if matches!(state, slint::RenderingState::BeforeRendering) {
+            crate::gpu_pace::before_frame();
+        }
+    };
+    let gpu = comp.window().set_rendering_notifier(notifier).is_ok();
+    if gpu {
+        // Its card is see-through at the edges, so no still picture may stay behind it.
+        crate::gpu_recovery::follow(comp.window(), false);
     }
-    // Its card is see-through at the edges, so no still picture may stay behind it.
-    crate::gpu_recovery::follow(comp.window(), false);
-    // untimed: a look at two flags for a frame, nothing for any other event
-    comp.window().on_winit_window_event(|window, event| {
-        if matches!(event, WindowEvent::RedrawRequested) && crate::gpu_recovery::hold_frame(window)
-        {
+    // untimed: a look at two flags for a frame, two numbers for a new scale, nothing for any other event
+    comp.window().on_winit_window_event(move |window, event| {
+        crate::scale_guard::follow(window, event);
+        let held = match event {
+            WindowEvent::RedrawRequested => gpu && crate::gpu_recovery::hold_frame(window),
+            WindowEvent::Resized(_) => gpu && crate::gpu_recovery::hold_resize(window),
+            _ => false,
+        };
+        if held {
             EventResult::PreventDefault
         } else {
             EventResult::Propagate
@@ -1935,8 +1945,9 @@ fn follow_gpu(comp: &DictationWidget) {
 #[cfg(target_os = "macos")]
 fn follow_gpu(comp: &DictationWidget) {
     crate::gpu_resize::follow(comp.window());
-    // untimed: a look at one flag
-    comp.window().on_winit_window_event(|_, _| {
+    // untimed: a look at one flag, two numbers for a new scale
+    comp.window().on_winit_window_event(|window, event| {
+        crate::scale_guard::follow(window, event);
         crate::gpu_resize::before_frame();
         slint::winit_030::EventResult::Propagate
     });

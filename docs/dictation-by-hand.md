@@ -54,6 +54,13 @@ Set the dictation key to Right Alt in Settings > Dictation for checks 1 and 2 (t
    **Pass when:** the words are typed at that tab's cursor with no picker. After a 5-minute recording that the cap
    stopped, one press starts a new recording.
 
+10. **The hook hears the key (issue 492).** With "Dictate from any app" on and the key on Ctrl+Win, press it five times
+    with Flare in front and five times in Notepad, with a second between the presses. **Pass when:** each press
+    starts or stops a recording, and `diag.jsonl` has no `dictate-anywhere` line with `hook` `missed` or `deaf`. If it
+    has one: `kind` `silent` is a hook that never heard a key, `quiet` one that stopped, `partial` one that hears other
+    keys only, `higher` an administrator window in front. `front` `own` on every such line points at Flare's own input,
+    and a large `late_ms` or `removed` true at Windows taking out a slow hook.
+
 ## The ignored tests (run them by hand, not in the gate)
 
 Five tests are `#[ignore]` because they send real input, install the real keyboard hook, play a sound, or need the

@@ -56,6 +56,7 @@ pub fn status_of(answer: &Value, tab: &str) -> Option<HostStatus> {
         folder: word("folder").filter(|f| host_folder(f)),
         context: context_of(&t["context"]),
         compact: t.get("context").is_some(),
+        asks: crate::pending_question::from_host(&t["asks"]),
     })
 }
 
@@ -188,6 +189,7 @@ mod tests {
                 folder: Some("/Users/max/p".into()),
                 context: None,
                 compact: false,
+                asks: None,
             })
         );
         assert_eq!(

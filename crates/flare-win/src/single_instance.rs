@@ -394,6 +394,11 @@ impl PipeServer {
         let Some(thread) = self.thread.take() else {
             return;
         };
+        // A server that a thread-local still holds when the process ends: Windows has stopped its thread already, and a
+        // join of a thread that never came to its end panics.
+        if process_ends() {
+            return;
+        }
         self.stop.store(true, Ordering::SeqCst);
         // Connect once so the blocked ConnectNamedPipe returns. The one pipe instance may be busy
         // with a client (a second launch mid-write, or one that connected and never closes): try
@@ -417,6 +422,17 @@ impl PipeServer {
             log::warn!("the hand-off server is held by a client; leaving its thread behind");
         }
     }
+}
+
+/// True once Windows is ending this process: every thread but the calling one is gone.
+#[cfg(windows)]
+fn process_ends() -> bool {
+    #[link(name = "ntdll", kind = "raw-dylib")]
+    unsafe extern "system" {
+        fn RtlDllShutdownInProgress() -> u8;
+    }
+    // SAFETY: no arguments and no preconditions; it reads a flag of the loader.
+    unsafe { RtlDllShutdownInProgress() != 0 }
 }
 
 #[cfg(windows)]
@@ -1192,6 +1208,31 @@ mod tests {
         let h = sample();
         send_handoff(&n, &h, Duration::from_secs(3)).unwrap();
         assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap(), h);
+    }
+
+    /// The crash of 2026-12-29: after a panic the server was dropped with the UI thread's own data while Windows ended
+    /// the process. The join panicked there and the process died with an access violation. This test starts itself again
+    /// as the process that ends so.
+    #[cfg(windows)]
+    #[test]
+    fn a_server_still_held_when_the_process_ends_does_not_crash_it() {
+        const CHILD: &str = "FLARE_TEST_HANDOFF_CHILD";
+        thread_local!(static HELD: std::cell::RefCell<Option<PipeServer>> = const { std::cell::RefCell::new(None) });
+        if std::env::var_os(CHILD).is_some() {
+            let server = serve(&names_for_test(), |_| {}).unwrap();
+            HELD.with(|h| *h.borrow_mut() = Some(server));
+            std::process::exit(7);
+        }
+        let name =
+            "single_instance::tests::a_server_still_held_when_the_process_ends_does_not_crash_it";
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([name, "--exact", "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(7), "{said}");
+        assert!(!said.contains("panicked"), "{said}");
     }
 
     fn names_for_test() -> InstanceNames {

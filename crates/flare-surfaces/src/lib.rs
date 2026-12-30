@@ -21,6 +21,7 @@ pub mod code;
 pub mod devpreview;
 pub mod ended;
 pub mod files;
+pub mod hostproxy;
 pub mod kind;
 pub mod layout;
 pub mod link_place;
