@@ -354,6 +354,10 @@ fn command(program: &Path, args: &[String], place: &Place) -> io::Result<Command
         .stderr(Stdio::piped());
     c.env_clear();
     c.envs(place.env.iter().map(|(k, v)| (k, v)));
+    // A tool from npm is a `.cmd` that calls a bare `node`, and cmd.exe looks in the current folder first: the chat's own,
+    // where anyone's files may lie. With this it looks on the PATH alone. Set here, so no caller can leave it out.
+    #[cfg(windows)]
+    c.env("NoDefaultCurrentDirectoryInExePath", "1");
     Ok(c)
 }
 
@@ -476,6 +480,29 @@ mod tests {
             got.push(e)
         });
         (got, end)
+    }
+
+    /// Rule 2214: a program that lies in the chat's folder is never taken for one the tool calls by its bare name.
+    #[cfg(windows)]
+    #[test]
+    fn a_tool_never_runs_a_program_that_lies_in_the_chats_folder() {
+        let (tools, folder) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let write = |dir: &Path, name: &str, text: &str| {
+            std::fs::write(dir.join(name), format!("@{text}\r\n")).unwrap(); // sync-ok: test code only
+        };
+        write(tools.path(), "tool.cmd", "call flare-test-helper");
+        write(tools.path(), "flare-test-helper.cmd", "echo the real one");
+        write(folder.path(), "flare-test-helper.cmd", "echo planted");
+        let root = std::env::var("SystemRoot").unwrap();
+        let path = format!("{};{root}\\System32", tools.path().display());
+        let place = Place {
+            program: tools.path().join("tool.cmd"),
+            folder: folder.path().to_path_buf(),
+            env: vec![("SystemRoot".into(), root), ("PATH".into(), path)],
+        };
+        let mut c = command(&place.program, &[], &place).unwrap();
+        let out = c.output().unwrap(); // sync-ok: test code only
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "the real one");
     }
 
     #[test]

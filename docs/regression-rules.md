@@ -13018,3 +13018,10 @@ talk in it. Held by `a_late_yes_is_no_answer_to_the_next_process_s_question`.
 
 2077. **A question that ends with its turn is answered with a no when an agent asked it.** Held by
 `an_agent_that_outlives_the_turn_is_not_left_waiting`.
+
+## A chat's tool never runs what lies in the chat's folder, 2026-12-31
+
+2214. **`flare-chat` starts every tool with `NoDefaultCurrentDirectoryInExePath` set (Windows).** A tool from npm is a
+`.cmd` that calls a bare `node`, and cmd.exe looks in the current folder first, which is the chat's own: a `node.cmd` in
+a cloned project would run. It is set in `command` (`run.rs`), so no caller can leave it out. Held by
+`a_tool_never_runs_a_program_that_lies_in_the_chats_folder`.
