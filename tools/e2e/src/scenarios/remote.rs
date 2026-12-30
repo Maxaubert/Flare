@@ -1110,8 +1110,7 @@ $e = [string][char]27; $bell = [string][char]7
 function Hook($state) { [Console]::Write($e + ']777;flare-agent;state=' + $state + $bell) }
 function Tell($json) {
   $f = [IO.Path]::GetTempFileName(); [IO.File]::WriteAllText($f, $json)
-  if ($env:OS -eq 'Windows_NT') { cmd /c "`"$Mcp`" --hook-context --question < `"$f`"" | Out-Null }
-  else { Get-Content -Raw $f | & $Mcp --hook-context --question | Out-Null }
+  cmd /c "`"$Mcp`" --hook-context --question < `"$f`"" | Out-Null
   Remove-Item $f
 }
 $line = [string][char]0x2500 * 60
@@ -1282,12 +1281,7 @@ fn answer_on(ctx: &mut Ctx, host: &mut App, alpha: &Path) -> Result<(), String> 
         type_line(
             &mut a,
             &format!(
-                "{}& '{}' '{}'",
-                if cfg!(windows) {
-                    "Set-ExecutionPolicy -Scope Process Bypass -Force; "
-                } else {
-                    ""
-                },
+                "Set-ExecutionPolicy -Scope Process Bypass -Force; & '{}' '{}'",
                 script.display(),
                 mcp.display()
             ),
