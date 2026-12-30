@@ -517,3 +517,34 @@ fn the_plain_letters_stay_the_shells_in_a_plain_shell() {
     assert!(f.ctl.borrow().closed_tabs().is_empty());
     assert_eq!(f.cwds(), ["C:\\a"]);
 }
+
+/// Rule 2078: closing a remote tab writes its close down before its host hears of it; the quit writes none (rule 288).
+#[test]
+fn a_closed_remote_tab_is_remembered_and_the_quit_remembers_none() {
+    let f = fx();
+    f.start_restore_and_wait();
+    let dir = tempfile::tempdir().unwrap();
+    let nobody = crate::sessions_scene::Told(Arc::new(|_, _, _| {
+        Err(crate::remote_link::LinkError::Down("no answer".into()))
+    }));
+    let closes = crate::remote_closes::Closes::new(
+        dir.path(),
+        Arc::new(nobody),
+        crate::remote_closes::Times::default(),
+    );
+    f.ctl.borrow_mut().set_remote_closes(Arc::clone(&closes));
+    let open = |cwd: &str| f.ctl.borrow_mut().open_remote("mac", cwd, None, false);
+    let (shut, kept) = (open("/Users/me/a"), open("/Users/me/b"));
+    let open_id = |id: &str| f.ctl.borrow().model().remote_live(id).unwrap().open_id();
+    let (gone, stays) = (open_id(&shut).unwrap(), open_id(&kept).unwrap());
+    f.ctl.borrow_mut().request_close(&shut);
+    let names = || -> Vec<(String, String, bool)> {
+        let all = closes.pending().into_iter();
+        all.map(|c| (c.machine, c.open_id, c.opened)).collect()
+    };
+    assert_eq!(names(), [("mac".to_string(), gone.clone(), false)]);
+    f.ctl.borrow_mut().end();
+    assert_eq!(names().len(), 1, "the quit closes nothing");
+    let file = std::fs::read_to_string(dir.path().join("remote-closes.json")).unwrap();
+    assert!(file.contains(&gone) && !file.contains(&stays), "{file}");
+}
