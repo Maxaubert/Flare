@@ -820,7 +820,7 @@ fn the_default_account_is_removed_from_the_page() {
             runs.iter().map(mid).collect::<Vec<f32>>()
         };
         let avatars = middles(304.0, 328.0, &|p| p[..3].iter().all(|c| *c > 200));
-        let logos = middles(497.0, 511.0, &|p| {
+        let logos = middles(491.0, 505.0, &|p| {
             crate::ui_harness::Frame::near(p, [217, 119, 87, 255], 12)
         });
         assert_eq!(logos.len(), 2, "scale {s}: {logos:?}");
@@ -1070,9 +1070,10 @@ fn screenshots_of_what_is_left_on_the_accounts_page() {
             for s in [1.0_f32, 2.25] {
                 let f = Fx::wide(s, w);
                 if light {
+                    let paper = flare_theme::preset::find_preset("paper").expect("the light one");
                     f.page("appearance");
                     for (row, colour) in
-                        [("window-background", "#f6f4ee"), ("window-text", "#2b2a27")]
+                        [("window-background", paper.bg), ("window-text", paper.fg)]
                     {
                         f.b().invoke_colour_edited(row.into(), colour.into());
                         f.b().invoke_colour_committed(row.into());

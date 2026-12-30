@@ -105,6 +105,12 @@ pub fn week(w: &Who, k: Known, now_unix: i64, tz: &dyn Fn(i64) -> [i32; 7]) -> W
                 .unwrap_or_default(),
         };
     }
+    // An amount with no whole to take a part of (agy may give one): "12 left", as in the popover.
+    if let Some((l, n)) = holds.and_then(|l| Some((l, l.left?))) {
+        let t = format!("{} left", n.trunc() as i64);
+        let reset = (l.resets_at).map(|t| format!("Resets {}", reset_text(t, now_unix, tz)));
+        return words(&t, &t, &reset.unwrap_or_default());
+    }
     if k.off {
         return words("Usage is off", "Usage is off", "Turn it on in Agents");
     }
@@ -168,6 +174,20 @@ mod tests {
 
     fn says(short: &str, text: &str, sub: &str) -> (String, String, String, bool) {
         (short.into(), text.into(), sub.into(), false)
+    }
+
+    /// agy may give an amount with no percent: it is not "Asking" for ever.
+    #[test]
+    fn an_amount_without_a_percent_is_said_as_it_is() {
+        let mut w = who(Some(0.0), 3_600, 0);
+        let weekly = w.used.last_mut().unwrap();
+        (weekly.used, weekly.left) = (None, Some(12.0));
+        let (short, text, sub, meter) = said(&w, Known::default());
+        assert_eq!(
+            (short.as_str(), text.as_str(), meter),
+            ("12 left", "12 left", false)
+        );
+        assert!(sub.starts_with("Resets "), "{sub}");
     }
 
     #[test]

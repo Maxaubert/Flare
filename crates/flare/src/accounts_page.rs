@@ -3935,7 +3935,7 @@ mod tests {
     /// [`AccountsHub::set_weeks`] says whether something changed.
     #[test]
     fn every_listed_account_gets_what_is_left_of_its_week() {
-        let (mut h, _io, seen, _now) = timed_hub(false);
+        let (mut h, io, seen, _now) = timed_hub(false);
         assert_eq!(
             weeks(&mut h, CLAUDE, &AiUsage::default(), false)[1].1,
             "Asking"
@@ -3959,12 +3959,29 @@ mod tests {
         let agy = weeks(&mut h, "agy", &usage(T, Some(100.0)), false);
         assert_eq!(agy.len(), 1);
         assert_eq!(agy[0].0, "0% left");
+        // agy's own answer: its one group is its weekly limit. Its reset passed: the next answer is on its way.
+        let mut real =
+            crate::agy_usage::parse_usage(include_str!("../tests/fixtures/agy_usage.json"))
+                .unwrap();
+        real.at = Some(T);
+        for l in &mut real.limits {
+            l.resets_at = Some(T + 3_600);
+        }
+        assert_eq!(weeks(&mut h, "agy", &real, false)[0].0, "41% left");
+        let agy = weeks(&mut h, "agy", &real.live(T + 3_600), false);
+        assert_eq!(agy[0].1, "Asking");
         // An answer without a weekly limit says so, and no 5-hour number stands in.
         let agy = weeks(&mut h, "agy", &usage(T, None), false);
         assert_eq!(agy[0].0, "No weekly limit");
         h.set_weeks("agy", &AiUsage::default(), None, false, true);
         let agy = h.info().rows.into_iter().find(|r| r.ai == "agy").unwrap();
         assert_eq!(agy.week.text, "No weekly limit", "an API key has none");
+        // Where a login not in use cannot be read (Claude on a Mac), its row says so and the one in use has its number.
+        io.hides_others.lock().unwrap().push(CLAUDE);
+        h.limits.kept.clear();
+        let got = weeks(&mut h, CLAUDE, &own, false);
+        assert_eq!(got[0].0, "74% left");
+        assert_eq!(got[1].0, "Not read on a Mac");
         // The user's choice: no number, and why.
         let codex = weeks(&mut h, "codex", &AiUsage::default(), true);
         assert!(!codex.is_empty());
