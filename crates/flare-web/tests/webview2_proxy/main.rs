@@ -11,6 +11,7 @@
 #![cfg(windows)]
 
 mod browser;
+mod crossing;
 mod panel;
 mod servers;
 

@@ -246,6 +246,13 @@ fn answer(mut s: impl Read + Write, seen: &Seen, who: &str) -> io::Result<()> {
                 "",
             )
         }
+        // `/opener?<url>`: a pop-up whose script sends its opener on, when the click that opened it is long over.
+        "/opener" => {
+            let js = format!(
+                "<script>setTimeout(() => {{ opener.location = '{query}'; }}, 7000)</script>"
+            );
+            page(&mut s, "200 OK", "text/html", "", &js)
+        }
         "/page" => page(&mut s, "200 OK", "text/html", "", include_str!("page.html")),
         "/attached" => {
             let more = "Content-Disposition: attachment; filename=a.txt\r\n";

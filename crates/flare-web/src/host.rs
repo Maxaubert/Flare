@@ -103,7 +103,9 @@ use crate::backend::{
 use crate::engines::{Engines, START_LIMIT, start_overdue};
 use crate::page_guard::REMOTE_SCRIPT;
 use crate::popups::PopupBook;
-use crate::remote::{Computer, Crossing, RemoteBrowser, Trail, crossing, origin, side_for};
+use crate::remote::{
+    Computer, Crossing, Going, RemoteBrowser, Start, Trail, crossing, origin, side_for,
+};
 
 mod native_ui;
 use crate::seal::{DownloadWall, Seal, plugin_seal};
@@ -540,11 +542,19 @@ struct RemoteNav {
     generation: u64,
     side: Side,
     trail: Rc<RefCell<Trail>>,
+    popups: Popups,
     inbox: Rc<RefCell<VecDeque<Inbound>>>,
     sink: Sink,
 }
 
 impl RemoteNav {
+    /// No pop-up is over the page, nor about to be.
+    fn alone(&self) -> bool {
+        self.popups
+            .try_borrow()
+            .is_ok_and(|b| b.counts(&self.slot).0 == 0)
+    }
+
     /// Has `url` opened in the computer's other browser, by `pump`; `page` is the page that goes there.
     fn cross(&self, url: String, page: &str) {
         self.inbox.borrow_mut().push_back(Inbound::Cross {
@@ -1740,13 +1750,24 @@ impl WebHost {
                     // SAFETY: as above.
                     let (user, redirected) = unsafe {
                         (
-                            get_bool(|b| args.IsUserInitiated(b)) && new_page(&args),
+                            get_bool(|b| args.IsUserInitiated(b)),
                             get_bool(|b| args.IsRedirected(b)),
                         )
                     };
-                    let mut trail = r.trail.borrow_mut();
-                    let click = trail.begins(nav, user, redirected);
-                    match crossing(r.side, &uri, click, trail.came_from()) {
+                    let going = Going {
+                        nav,
+                        from: &from,
+                        to: &uri,
+                        start: match new_page(&args) {
+                            false => Start::Again,
+                            true if user => Start::Click,
+                            true => Start::Itself,
+                        },
+                        redirected,
+                        alone: r.alone(),
+                    };
+                    let goes = r.trail.borrow_mut().goes(r.side, going);
+                    match goes {
                         Crossing::Stay => {}
                         Crossing::Cross => {
                             // SAFETY: as above.
@@ -2146,6 +2167,7 @@ impl WebHost {
             generation: v.generation,
             side,
             trail: Rc::clone(&v.trail),
+            popups: Rc::clone(&self.popups),
             inbox: Rc::clone(&self.inbox),
             sink: Arc::clone(&self.sink),
         })
@@ -3933,7 +3955,7 @@ impl WebHost {
         self.new_view(slot, url, None, Some((computer, to)), bounds, visible);
         if let Some(v) = self.state.views.get_mut(slot) {
             v.page.set(page);
-            v.trail = Rc::new(RefCell::new(Trail::sent_from(from)));
+            v.trail = Rc::new(RefCell::new(Trail::sent_from(from, url)));
             v.crossed = crossed;
             v.behind = behind;
         }

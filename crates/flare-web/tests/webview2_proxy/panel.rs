@@ -18,26 +18,26 @@ use crate::browser;
 use crate::servers::Site;
 use crate::{TEST_CERT, Walls, walls};
 
-const AT: PhysRect = PhysRect {
+pub(crate) const AT: PhysRect = PhysRect {
     x: 0,
     y: 0,
     w: 800,
     h: 600,
 };
-const SOON: Duration = Duration::from_secs(30);
+pub(crate) const SOON: Duration = Duration::from_secs(30);
 
 /// Flare's web host and the window's part of it: its queue is taken here, as the window does.
-struct Panels {
-    host: WebHost,
+pub(crate) struct Panels {
+    pub(crate) host: WebHost,
     queue: Arc<Mutex<VecDeque<WebEvent>>>,
     /// What the window was told since the last [`Panels::told`].
-    heard: Vec<WebEvent>,
+    pub(crate) heard: Vec<WebEvent>,
     asked: u64,
     dir: PathBuf,
 }
 
 impl Panels {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         browser::no_overrides();
         let dir = browser::folder();
         std::fs::create_dir_all(&dir).unwrap();
@@ -61,7 +61,11 @@ impl Panels {
         }
     }
 
-    fn turn(&mut self, limit: Duration, mut done: impl FnMut(&mut Self) -> bool) -> bool {
+    pub(crate) fn turn(
+        &mut self,
+        limit: Duration,
+        mut done: impl FnMut(&mut Self) -> bool,
+    ) -> bool {
         let end = Instant::now() + limit;
         loop {
             browser::turn(Duration::ZERO, || true);
@@ -85,12 +89,12 @@ impl Panels {
     }
 
     /// Lets a moment pass, for what must not happen.
-    fn wait(&mut self) {
+    pub(crate) fn wait(&mut self) {
         self.turn(Duration::from_secs(3), |_| false);
     }
 
     /// The tab's page answers `js`, as JSON. An error while the page changes is an empty text.
-    fn say(&mut self, tab: &str, js: &str) -> String {
+    pub(crate) fn say(&mut self, tab: &str, js: &str) -> String {
         self.asked += 1;
         let id = self.asked;
         self.host.run_script(tab, id, js);
@@ -110,7 +114,7 @@ impl Panels {
     }
 
     /// Runs `js` in the tab's page as if the person had clicked.
-    fn click(&mut self, tab: &str, js: &str) {
+    pub(crate) fn click(&mut self, tab: &str, js: &str) {
         self.asked += 1;
         let id = self.asked;
         let ask = serde_json::json!({ "expression": js, "userGesture": true });
@@ -123,7 +127,7 @@ impl Panels {
     }
 
     /// Waits until the tab's page is the one at `url`, whole.
-    fn is_at(&mut self, tab: &str, url: &str) {
+    pub(crate) fn is_at(&mut self, tab: &str, url: &str) {
         let js = "document.readyState === 'complete' ? location.href : ''";
         let want = format!("\"{url}\"");
         let mut last = String::new();
@@ -134,21 +138,21 @@ impl Panels {
         assert!(there, "the page is {last}, not {want}");
     }
 
-    fn probe(&self, tab: &str) -> ControllerProbe {
+    pub(crate) fn probe(&self, tab: &str) -> ControllerProbe {
         self.host.probe(tab).expect("a page")
     }
 
-    fn told(&mut self) -> Vec<WebEvent> {
+    pub(crate) fn told(&mut self) -> Vec<WebEvent> {
         std::mem::take(&mut self.heard)
     }
 
     /// Waits until the window is told something `what` is true of.
-    fn hears(&mut self, what: impl Fn(&WebEvent) -> bool) -> bool {
+    pub(crate) fn hears(&mut self, what: impl Fn(&WebEvent) -> bool) -> bool {
         self.turn(SOON, |p| p.heard.iter().any(&what))
     }
 
     /// Ends every browser and removes the folders: a browser that still runs holds its own.
-    fn end(mut self) {
+    pub(crate) fn end(mut self) {
         self.host.close_all();
         let dir = self.dir.clone();
         let gone = self.turn(Duration::from_secs(60), |_| {
@@ -158,7 +162,7 @@ impl Panels {
     }
 }
 
-fn remote(computer: Computer, w: &Walls) -> RemoteBrowser {
+pub(crate) fn remote(computer: Computer, w: &Walls) -> RemoteBrowser {
     let mut r = RemoteBrowser::new(computer, w.own.clone(), w.public.clone());
     r.test_arguments = TEST_CERT;
     r
@@ -765,7 +769,7 @@ fn a_browser_with_the_proxy_of_the_other_side_shows_no_page() {
 }
 
 /// `base`'s own server sends whoever asks for this address on to `url`.
-fn sent_on(base: &str, how: &str, url: &str) -> String {
+pub(crate) fn sent_on(base: &str, how: &str, url: &str) -> String {
     format!("{base}/{how}?{}", url.replace("://", "%3A%2F%2F"))
 }
 

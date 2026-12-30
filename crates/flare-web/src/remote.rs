@@ -117,53 +117,112 @@ pub fn crossing(side: Side, uri: &str, user: bool, came_from: Option<&str>) -> C
     }
 }
 
-/// What a view knows of how its page got where it is, for [`crossing`]. The browser's word for a click is right only as
-/// long as Flare sends its views on with `Page.navigate` (`go_by_flare` in the Windows host): it calls a page that
-/// `Navigate` asks for the person's own, and a redirect has the word of what it follows, so a public page that Flare
-/// opened could send the person on to the computer with no click (measured on WebView2 159).
+/// How a navigation begins. The browser's word for a click is right only as long as Flare sends its views on with
+/// `Page.navigate` (`go_by_flare` in the Windows host): it calls a page that `Navigate` asks for the person's own, and a
+/// redirect has the word of what it follows, so a public page that Flare opened could send the person on to the computer
+/// with no click (measured on WebView2 159).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Start {
+    /// The person's click on the page.
+    Click,
+    /// By itself: the page's script, a form it posts, its server's word to go on, or Flare.
+    Itself,
+    /// A reload or a step in the history.
+    Again,
+}
+
+/// A navigation that a view's page begins, or that a server sends on.
+#[derive(Clone, Copy, Debug)]
+pub struct Going<'a> {
+    pub nav: u64,
+    /// The page that it leaves.
+    pub from: &'a str,
+    pub to: &'a str,
+    pub start: Start,
+    pub redirected: bool,
+    /// No pop-up is over the page: a pop-up can send its opener on, and the browser does not say which of them did.
+    pub alone: bool,
+}
+
+/// What a view knows of how its page got where it is, for [`crossing`].
 #[derive(Debug, Default)]
 pub struct Trail {
-    /// On a public view: the origin of the computer's page that sent the person there.
-    came_from: Option<String>,
-    /// The navigation that began last, and whether a click began it.
-    last: Option<(u64, bool)>,
+    /// On a public view: the sign-in that the computer's page sent the person to.
+    sign_in: Option<SignIn>,
+    /// The navigation that began last: its number, how it began and where it goes now.
+    last: Option<(u64, Start, String)>,
+}
+
+/// A sign-in may go back to the computer with no click, once. That is the right of the site it began on, and of the
+/// sites that it went on to by itself. A site that the person clicked on to has none: only what one of these sites sends
+/// goes back.
+#[derive(Debug)]
+struct SignIn {
+    /// The origin of the computer's page that sent the person there.
+    back_to: String,
+    /// The origins of the sign-in's own sites.
+    sites: Vec<String>,
 }
 
 impl Trail {
-    /// A page of the computer (`came_from`) sends the person to this view's first page.
-    pub fn sent_from(came_from: Option<String>) -> Self {
+    /// A page of the computer (`came_from`) sends the person to `url`, this view's first page.
+    pub fn sent_from(came_from: Option<String>, url: &str) -> Self {
+        let sign_in = came_from
+            .zip(web_origin(url))
+            .map(|(back_to, site)| SignIn {
+                back_to,
+                sites: vec![site],
+            });
         Self {
-            came_from,
+            sign_in,
             last: None,
         }
     }
 
     /// Flare goes elsewhere: the sign-in that could come back with no click is over.
     pub fn no_way_back(&mut self) {
-        self.came_from = None;
+        self.sign_in = None;
     }
 
-    pub fn came_from(&self) -> Option<&str> {
-        self.came_from.as_deref()
-    }
-
-    /// The navigation `nav` begins, or is redirected: whether the person's click on a page led there. `user` is the
-    /// browser's word for it, false for a reload and a step in the history.
-    pub fn begins(&mut self, nav: u64, user: bool, redirected: bool) -> bool {
-        if redirected {
-            return self.last == Some((nav, true));
+    /// A navigation begins in the browser of `side`, or is redirected: what becomes of it.
+    pub fn goes(&mut self, side: Side, g: Going) -> Crossing {
+        // A redirect began as what it follows did, and the server before it sends the person on.
+        let known = self.last.as_ref().filter(|(nav, ..)| *nav == g.nav);
+        let (start, sender) = match known {
+            _ if !g.redirected => (g.start, g.from),
+            Some((_, start, at)) => (*start, at.as_str()),
+            None => return crossing(side, g.to, false, None),
+        };
+        let sender = web_origin(sender);
+        let own = |s: &&mut SignIn| g.alone && sender.is_some_and(|o| s.sites.contains(&o));
+        let mut sign_in = self.sign_in.as_mut().filter(own);
+        let back_to = sign_in.as_ref().map(|s| s.back_to.as_str());
+        let what = crossing(side, g.to, start == Start::Click, back_to);
+        if what == Crossing::Stay
+            && start == Start::Itself
+            && let Some(s) = &mut sign_in
+            && let Some(to) = web_origin(g.to)
+            && !s.sites.contains(&to)
+        {
+            s.sites.push(to);
         }
-        self.last = Some((nav, user));
-        user
+        if what == Crossing::Cross {
+            self.sign_in = None;
+        }
+        self.last = Some((g.nav, start, g.to.to_string()));
+        what
     }
+}
+
+fn web_origin(url: &str) -> Option<String> {
+    flare_surfaces::web::web_origin(url).map(|o| o.ascii_serialization())
 }
 
 /// `scheme://host:port` of a page of the computer; None for any other address.
 pub fn origin(url: &str) -> Option<String> {
     (Side::of(url) == Some(Side::Host))
-        .then(|| flare_surfaces::web::web_origin(url))
+        .then(|| web_origin(url))
         .flatten()
-        .map(|o| o.ascii_serialization())
 }
 
 #[cfg(test)]
@@ -239,22 +298,103 @@ pub(crate) mod tests {
         );
     }
 
+    const OWN: &str = "http://localhost:1/in";
+
+    /// The view of a sign-in that the computer's page began at the site `a`.
+    fn sign_in() -> Trail {
+        Trail::sent_from(origin(OWN), "https://a.example/in")
+    }
+
+    /// One navigation in the public browser. A redirect has no page of its own to come from.
+    fn goes(t: &mut Trail, nav: u64, from: &str, to: &str, start: Start) -> Crossing {
+        let g = Going {
+            nav,
+            from,
+            to,
+            start,
+            redirected: from.is_empty(),
+            alone: true,
+        };
+        t.goes(Side::Public, g)
+    }
+
     #[test]
     fn a_redirect_is_a_click_only_after_a_click() {
+        use {Crossing::*, Start::*};
+        let (a, b) = ("https://a.example/", "https://b.example/");
         let mut t = Trail::default();
-        assert!(!t.begins(1, false, false));
-        assert!(!t.begins(1, true, true), "whatever the browser says of it");
-        assert!(t.begins(2, true, false));
-        assert!(t.begins(2, false, true));
-        assert!(!t.begins(1, true, true), "a redirect of an older one");
-        assert!(!t.begins(3, true, true), "a redirect of nothing known");
-        assert!(!t.begins(4, false, false));
-        assert!(!t.begins(2, true, true), "the click is over");
+        assert_eq!(goes(&mut t, 1, a, b, Itself), Stay);
+        assert_eq!(goes(&mut t, 1, "", OWN, Click), Refuse, "by any word");
+        assert_eq!(goes(&mut t, 2, a, b, Click), Stay);
+        assert_eq!(goes(&mut t, 1, "", OWN, Click), Refuse, "an older one");
+        assert_eq!(goes(&mut t, 3, "", OWN, Click), Refuse, "of nothing known");
+        assert_eq!(goes(&mut t, 2, "", b, Itself), Stay);
+        assert_eq!(goes(&mut t, 2, "", OWN, Itself), Cross);
+        assert_eq!(goes(&mut t, 4, a, b, Itself), Stay);
+        assert_eq!(goes(&mut t, 2, "", OWN, Click), Refuse, "the click is over");
+        assert_eq!(goes(&mut t, 5, a, b, Again), Stay);
+        assert_eq!(goes(&mut t, 5, "", OWN, Click), Refuse, "a reload");
+    }
 
-        let mut t = Trail::sent_from(origin("http://localhost:1/"));
-        assert_eq!(t.came_from(), Some("http://localhost:1"));
+    #[test]
+    fn the_way_back_is_used_once_and_ends_when_flare_goes_elsewhere() {
+        use {Crossing::*, Start::*};
+        let a = "https://a.example/in";
+        let mut t = sign_in();
+        let other = "http://localhost:2/";
+        assert_eq!(goes(&mut t, 1, a, other, Itself), Refuse, "another origin");
+        assert_eq!(goes(&mut t, 2, a, OWN, Itself), Cross);
+        assert_eq!(goes(&mut t, 3, a, OWN, Itself), Refuse, "a second time");
+        assert_eq!(goes(&mut t, 4, a, OWN, Click), Cross);
+        let mut t = sign_in();
         t.no_way_back();
-        assert_eq!(t.came_from(), None);
+        assert_eq!(goes(&mut t, 1, a, OWN, Itself), Refuse);
+    }
+
+    #[test]
+    fn the_way_back_is_the_sign_ins_own_sites() {
+        use {Crossing::*, Start::*};
+        let [a, b, c] = ["a", "b", "c"].map(|n| format!("https://{n}.example/in"));
+        let (a, b, c) = (a.as_str(), b.as_str(), c.as_str());
+        // A click on to another site, and where that one goes by itself.
+        let mut t = sign_in();
+        assert_eq!(goes(&mut t, 1, a, b, Click), Stay);
+        assert_eq!(goes(&mut t, 2, b, OWN, Itself), Refuse);
+        assert_eq!(goes(&mut t, 3, b, c, Itself), Stay);
+        assert_eq!(goes(&mut t, 4, c, OWN, Itself), Refuse);
+        // A step in the history or a reload brings nobody in.
+        assert_eq!(goes(&mut t, 5, a, b, Again), Stay);
+        assert_eq!(goes(&mut t, 6, b, OWN, Itself), Refuse);
+        // The server that a click led to sends it on: still a click, and the site at its end has no way of its own.
+        assert_eq!(goes(&mut t, 7, a, a, Click), Stay);
+        assert_eq!(goes(&mut t, 7, "", b, Click), Stay);
+        assert_eq!(goes(&mut t, 8, b, OWN, Itself), Refuse);
+        // The other site sends the person back to the first.
+        assert_eq!(goes(&mut t, 9, b, a, Itself), Stay);
+        assert_eq!(goes(&mut t, 9, "", OWN, Itself), Cross);
+
+        // A sign-in that goes on by itself: redirects, then a script.
+        let mut t = sign_in();
+        assert_eq!(goes(&mut t, 1, "about:blank", a, Itself), Stay);
+        assert_eq!(goes(&mut t, 1, "", b, Itself), Stay);
+        assert_eq!(goes(&mut t, 2, b, c, Itself), Stay);
+        assert_eq!(goes(&mut t, 3, c, OWN, Itself), Cross);
+
+        // While a pop-up is there, nobody knows who sent the page on.
+        let mut t = sign_in();
+        for to in [b, OWN] {
+            let g = Going {
+                nav: 1,
+                from: a,
+                to,
+                start: Itself,
+                redirected: false,
+                alone: false,
+            };
+            assert_eq!(t.goes(Side::Public, g), if to == b { Stay } else { Refuse });
+        }
+        assert_eq!(goes(&mut t, 2, b, OWN, Itself), Refuse);
+        assert_eq!(goes(&mut t, 3, a, OWN, Itself), Cross);
     }
 
     #[test]
