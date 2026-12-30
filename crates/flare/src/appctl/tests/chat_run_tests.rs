@@ -1728,6 +1728,10 @@ fn nothing_writes_to_a_session_before_it_is_read_and_each_message_stands_there_o
     r.slow.store(true, Ordering::SeqCst);
     let id = r.comes_back();
     r.say(&id, "hello");
+    // Its shell runs by now, so nothing else holds the start.
+    r.until("the shell", |r| {
+        r.w.f.ctl.borrow().deps.host.agent_env(&id).is_some()
+    });
     r.later(1000);
     assert!(matches!(r.step(&id), Step::Shell(_)), "it waits");
     assert_eq!((r.running(), r.items(&id)), (0, 1));
