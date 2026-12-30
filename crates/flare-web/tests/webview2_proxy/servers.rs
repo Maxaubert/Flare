@@ -280,6 +280,11 @@ fn answer(mut s: impl Read + Write, seen: &Seen, who: &str) -> io::Result<()> {
             );
             page(&mut s, "200 OK", "text/html", "", &js)
         }
+        // A page of a slow server.
+        "/late" => {
+            std::thread::sleep(Duration::from_secs(3));
+            page(&mut s, "200 OK", "text/html", "", "late")
+        }
         // A page that is not loaded for a long time.
         "/loading" => page(&mut s, "200 OK", "text/html", "", "<img src=/long>"),
         "/long" => {

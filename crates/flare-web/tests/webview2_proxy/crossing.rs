@@ -560,6 +560,57 @@ fn a_step_during_a_way_over_never_ends_on_the_empty_page() {
     d.p.end();
 }
 
+/// A reload while the way over is under way asks for the address as the page did. After a stop or a step back it asks for
+/// nothing, and neither it nor a second stop keeps the page before from coming back, also from a slow server. An address of
+/// the person's is asked for again as theirs.
+#[test]
+fn a_reload_during_a_way_over_is_not_the_persons_own_way() {
+    use flare_web::Nav;
+    let mut d = Desk::new();
+    let (late, there) = (
+        format!("{}/late", d.own),
+        format!("{}/blank", d.public("login")),
+    );
+    d.p.say("t", COOKIES);
+    for (label, steps) in [
+        ("reload", &[Nav::Reload][..]),
+        ("stop-reload", &[Nav::Stop, Nav::Reload]),
+        ("back-reload", &[Nav::Back, Nav::Reload]),
+        ("stop-stop", &[Nav::Stop, Nav::Stop]),
+        ("mine", &[Nav::Reload]),
+    ] {
+        d.anew(&late);
+        d.script(&there);
+        d.p.is_at("t", &there);
+        let slow = sent_on(&d.own, "slow", &format!("{}/came/{label}", d.own));
+        if label == "mine" {
+            d.script(&sent_on(&d.own, "slow", &d.hit("theirs")));
+        } else {
+            d.script(&slow);
+        }
+        d.p.turn(Duration::from_millis(1500), |_| false);
+        if label == "mine" {
+            d.p.host.navigate("t", &slow);
+            d.p.turn(Duration::from_millis(500), |_| false);
+        }
+        for step in steps {
+            d.p.host.go("t", *step);
+        }
+        let at = settled(&mut d);
+        let heard = d.host.seen.came.lock().unwrap().get(label).cloned();
+        match (label, heard) {
+            ("reload", Some(c)) => from_another_site(&c, label),
+            ("mine", Some(c)) => assert_eq!(
+                (c.cookies.as_str(), c.site.as_str()),
+                ("lax none strict", "none")
+            ),
+            (_, None) => assert_eq!(at, format!("\"{late}\""), "{label}"),
+            (_, Some(c)) => panic!("{label} opened the address: {c:?}"),
+        }
+    }
+    d.p.end();
+}
+
 /// A page that led over just before the person gave an address, and that the window did not deal with yet.
 #[test]
 fn an_address_of_the_person_wins_over_a_way_over_that_waits_its_turn() {

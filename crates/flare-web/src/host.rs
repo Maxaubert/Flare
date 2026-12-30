@@ -543,6 +543,8 @@ struct Over {
     next: RefCell<Next>,
     /// The address that the empty page went to, for a reload before a page of it shows.
     sent: RefCell<Option<String>>,
+    /// The address that Flare asked for since. Never one that a page chose: a reload asks for it as the person's own.
+    mine: RefCell<Option<String>>,
     /// The empty page that sends the view there is in it, or about to be. The window is told nothing of it.
     empty: Cell<bool>,
     /// The number of the navigation to that empty page.
@@ -569,15 +571,16 @@ enum Next {
 impl Over {
     /// A page leads to `url`; `back`: another page is in the view.
     fn begin(&self, url: &str, back: bool) {
-        self.next.replace(Next::Go(url.to_string()));
+        self.give_up(Next::Go(url.to_string()));
         self.empty.set(true);
         self.back.set(back);
     }
 
-    /// Flare or the person goes elsewhere.
+    /// What was under way is over.
     fn give_up(&self, next: Next) {
         self.next.replace(next);
         self.sent.take();
+        self.mine.take();
         self.way.set(None);
     }
 
@@ -626,15 +629,18 @@ impl Over {
                     let _ = unsafe { webview.Stop() };
                 }
             }
-            Nav::Stop => return false,
+            Nav::Stop => return self.sent.borrow().is_none() && self.mine.borrow().is_none(),
             Nav::Reload if shows && !self.waits() => {
-                let Some(url) = self.sent.take() else {
-                    return false;
-                };
-                self.give_up(Next::Go(url));
-                send_over(webview, self, sink);
+                let (sent, mine) = (self.sent.take(), self.mine.borrow().clone());
+                if let Some(url) = sent {
+                    self.give_up(Next::Go(url));
+                    send_over(webview, self, sink);
+                } else if let Some(url) = mine {
+                    self.way.set(None);
+                    go_by_flare(webview, &url, true);
+                }
             }
-            // The way goes on: there is no page before the empty one here, and none after it.
+            // It goes on, there or back to the page before.
             _ => {}
         }
         true
@@ -4346,6 +4352,7 @@ impl WebHost {
             v.url = url.to_string();
             v.trail.borrow_mut().no_way_back();
             v.over.give_up(Next::Rest);
+            v.over.mine.replace(Some(url.to_string()));
             if v.live.is_none() {
                 v.over.empty.set(false);
             }
@@ -4422,16 +4429,9 @@ impl WebBackend for WebHost {
             return;
         }
         if let Some(l) = self.panel(tab) {
-            let at = self.state.views.get(&slot);
-            if let Some((over, url)) = at.map(|v| (Rc::clone(&v.over), v.url.clone())) {
-                if over.takes(&l.webview, nav, self.view_sink(&slot)) {
-                    return;
-                }
-                if nav == Nav::Reload && over.shows(&l.webview) {
-                    // Flare's own way elsewhere, that shows no page yet.
-                    self.go_to(&slot, &url);
-                    return;
-                }
+            let over = self.state.views.get(&slot).map(|v| Rc::clone(&v.over));
+            if over.is_some_and(|o| o.takes(&l.webview, nav, self.view_sink(&slot))) {
+                return;
             }
             // SAFETY: `webview` is a live COM object.
             let _ = unsafe {
