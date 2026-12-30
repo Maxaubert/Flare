@@ -116,6 +116,7 @@ file is Claude's: nothing writes to it. [convo.md](convo.md) has more about its 
 - Each turn is played into a `Chat` with the events of a live one, so its steps, diffs, answers and times are the same.
 - **A line that is not known says nothing.** A file with nothing that is known gives no items: the app says so in one line.
 - A turn with no end in the file (its process died) is `Failed` with `history::CUT_OFF`, never "You stopped".
+- A message that the person took back before an answer (the next message follows the same line) is not drawn.
 - A message said while a turn ran stands only in an `attachment` of the type `queued_command` (`commandMode` `prompt`).
 - A message from a chat has `promptSource` `sdk` and no `origin`. One of a background task or of another agent has its own `origin.kind`:
   it begins a turn and is not drawn.

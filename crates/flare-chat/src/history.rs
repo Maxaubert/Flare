@@ -220,6 +220,8 @@ impl Back {
 struct Row {
     /// Ms since 1970.
     at: Option<u64>,
+    /// The line that it follows.
+    after: Option<String>,
     what: What,
 }
 
@@ -266,6 +268,7 @@ fn read(line: &[u8]) -> Option<Row> {
         return None;
     }
     let at = m["timestamp"].as_str().and_then(parse_iso_ms);
+    let after = m["parentUuid"].as_str().map(str::to_string);
     let kind = text(&m["type"]);
     let what = match kind.as_str() {
         "assistant" => {
@@ -295,7 +298,7 @@ fn read(line: &[u8]) -> Option<Row> {
         _ => return None,
     };
     let at = at.and_then(|at| u64::try_from(at).ok());
-    Some(Row { at, what })
+    Some(Row { at, after, what })
 }
 
 fn user(m: &Value) -> Option<What> {
@@ -426,6 +429,14 @@ struct Play {
     asked: HashMap<String, Vec<Question>>,
 }
 
+/// The person took the message back before Claude said anything, and wrote another in its place.
+fn taken_back(row: &Row, next: &Row) -> bool {
+    matches!(&row.what, What::Said(m) if !m.command)
+        && matches!(next.what, What::Said(_))
+        && row.after.is_some()
+        && row.after == next.after
+}
+
 /// `inside`: the turn at the end goes on in the part after this one.
 fn play(rows: Vec<Row>, inside: bool) -> Vec<Item> {
     let mut p = Play::default();
@@ -433,6 +444,9 @@ fn play(rows: Vec<Row>, inside: bool) -> Vec<Item> {
     // Nobody knows when a turn began whose beginning is in the part before this one.
     let mut timed = false;
     while let Some(row) = rows.next() {
+        if rows.peek().is_some_and(|next| taken_back(&row, next)) {
+            continue;
+        }
         // A turn ends with its last line, not with the message that came hours later. What wakes Claude while it works goes
         // into the turn that runs.
         match row.what {

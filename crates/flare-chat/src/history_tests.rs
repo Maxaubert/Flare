@@ -298,6 +298,25 @@ fn a_turn_with_no_end_is_said_and_nothing_goes_on() {
 }
 
 #[test]
+fn a_message_that_was_taken_back_before_an_answer_is_not_there() {
+    let mut s = Session::default();
+    let mut said = |id: &str, after: &str, text: &str| {
+        let message = json!({"role": "user", "content": text});
+        s.add(json!({"type": "user", "uuid": id, "parentUuid": after, "message": message}));
+    };
+    said("a", "root", "Helo");
+    said("b", "root", "Hello");
+    // Another place in the talk: the process died before it said anything.
+    said("c", "b", "Again");
+    let items = s.items();
+    let end = End::Failed(CUT_OFF.into());
+    let took = |n: usize| matches!(&items[n], Item::Answer { end: Some(e), .. } if *e == end);
+    assert_eq!(items.len(), 4);
+    assert_eq!((&items[0], &items[2]), (&me("b", "Hello"), &me("c", "Again")));
+    assert!(took(1) && took(3));
+}
+
+#[test]
 fn a_line_that_is_not_known_is_passed_over_and_the_file_stays_as_it_is() {
     let mut s = Session::default();
     s.raw("not json").raw("").raw(r#"{"type":"user","uuid":1"#);
