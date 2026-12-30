@@ -226,6 +226,8 @@ pub struct SettingsCtl {
     worktrees: Option<flare_settings::page::worktrees::WorktreesInfo>,
     /// The window was told that the Tabs page shows: it looks for worktrees only then.
     worktrees_on: bool,
+    /// The window knows that the Accounts page shows.
+    accounts_on: bool,
     /// Settings > Accounts (rules 1533 to 1541): shared with the quick view, which switches the account in use.
     accounts: Option<crate::accounts_page::Hub>,
     /// The App icon row's shell restart (rule 1263): one runs on a worker now (the button is off).
@@ -724,7 +726,7 @@ pub fn to_slint_machine(m: &flare_settings::page::machines::MachineRow, y: f64, 
 /// AI's name, `vendor` its id (the logo), `state` and `badge` the status, `sub` "Checked N min ago", `button-title`
 /// the status's button, `on` in use, `code` the default avatar's letter, `art` the account's own picture, `testing`
 /// the inline remove question, `placeholder` and `num-text` its words and its red button's, `sub-tip` the line under
-/// the row, `off` no account of the AI left.
+/// the row, `off` no account of the AI left, `week` what is left of its weekly limit.
 pub fn to_slint_account(a: &flare_settings::page::accounts::AccountRow, y: f64, h: f64) -> SetRow {
     // The account's own picture: a 128 px PNG Flare made (rule 1541), kept until a picture changes.
     let art: Vec<slint::Image> = a
@@ -750,6 +752,15 @@ pub fn to_slint_account(a: &flare_settings::page::accounts::AccountRow, y: f64, 
         num_text: a.remove_button().into(),
         sub_tip: a.note().into(),
         off: a.empty,
+        week: crate::SetWeek {
+            left: a.week.left.map_or(-1, i32::from),
+            tone: a.week.tone,
+            dim: a.week.dim,
+            meter: a.week.meter,
+            text: a.week.text.as_str().into(),
+            sub: a.week.sub.as_str().into(),
+            spoken: a.week.spoken_row().into(),
+        },
         ..block_row(&a.row_id(), SlintBlock::Account, y, h)
     }
 }
@@ -1009,6 +1020,7 @@ impl SettingsCtl {
             temp: None,
             worktrees: None,
             worktrees_on: false,
+            accounts_on: false,
             accounts: None,
             restarting: false,
             gh_trouble: None,
@@ -1510,9 +1522,14 @@ impl SettingsCtl {
         }
     }
 
-    /// Tells the window when the Tabs page comes to the front and when it goes: git is asked for the worktrees only
-    /// while their list shows.
+    /// Tells the window when the Tabs page or the Accounts page comes to the front and when it goes: git is asked for the
+    /// worktrees, and the accounts for their weekly limits, only while their list shows.
     fn tell_worktrees(&mut self) {
+        let accounts = self.visible && self.page == "accounts";
+        if accounts != self.accounts_on {
+            self.accounts_on = accounts;
+            (self.deps.post)(UiMsg::AccountsPage(accounts));
+        }
         let on = self.visible && self.page == "tabs";
         if on != self.worktrees_on {
             self.worktrees_on = on;
@@ -1595,7 +1612,7 @@ impl SettingsCtl {
     fn accounts_effect(&mut self, e: crate::accounts_page::Effect) {
         use crate::accounts_page::Effect;
         match e {
-            // The page shows no limits.
+            // The window hears the limits and gives the page what is left ([`Self::accounts_changed`]).
             Effect::Nothing | Effect::Limits | Effect::LimitsInUse(_) => {}
             Effect::Redraw => self.rebuild(),
             Effect::Removed(ai, in_use) => {

@@ -397,7 +397,7 @@ fn the_usage_limits_item_names_the_other_accounts() {
     let limits = item("Usage limits");
     for part in [
         "also reads the other accounts' limits",
-        "only while the quick view's popover is open",
+        "only while the quick view's popover or its account menu is open for that AI, or while Settings > Accounts shows",
         "each with that account's own saved login",
         "never refreshes or changes that login",
     ] {

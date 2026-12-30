@@ -1,6 +1,6 @@
 //! The Accounts page (rules 1533 to 1541; approved mockup `docs/mockups/2026-12-13-settings-accounts.html`, the one
-//! table): every AI's accounts in one table (avatar, Account with a read-only "In use" tag, AI, Plan, Status, ⋯), then
-//! "Add account", then for agy one dim line. The page never picks the account in use: only the quick view switches
+//! table): every AI's accounts in one table (avatar, Account with a read-only "In use" tag, AI, Plan, Weekly limit,
+//! Status, ⋯; the limit: `docs/mockups/2026-12-29-account-week-left.html`, Settings A), then "Add account", then for agy one dim line. The page never picks the account in use: only the quick view switches
 //! (Max, 2026-12-13).
 //!
 //! This is data only. The app's `accounts_page` reads the accounts, checks their status on a worker while the page
@@ -106,6 +106,63 @@ pub fn checked_text(ago_s: i64) -> String {
     }
 }
 
+/// What is left of an account's weekly limit, as the Weekly limit column and the quick view's account menu draw it.
+/// The app's `account_week` makes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WeekLeft {
+    /// The percent left; `None`: no number.
+    pub left: Option<u8>,
+    /// 0 plain, 1 warn, 2 danger.
+    pub tone: i32,
+    /// Not a fresh reading: drawn dim, whatever its tone.
+    pub dim: bool,
+    /// The bar and the ring are drawn (an empty track without a number); else only the words.
+    pub meter: bool,
+    /// The menu's words: "74%", or why there is no number.
+    pub short: String,
+    /// The page's words: "74% left", or why there is no number.
+    pub text: String,
+    /// The page's second line: "Resets Sat 14:00".
+    pub sub: String,
+}
+
+/// No reading yet: the empty track and the dash.
+impl Default for WeekLeft {
+    fn default() -> Self {
+        WeekLeft {
+            left: None,
+            tone: 0,
+            dim: true,
+            meter: true,
+            short: "\u{2013}".to_string(),
+            text: "\u{2013}".to_string(),
+            sub: "Asking".to_string(),
+        }
+    }
+}
+
+impl WeekLeft {
+    /// What a screen reader says of it.
+    pub fn spoken(&self) -> String {
+        match self.left {
+            Some(n) if self.dim => format!("{n}% of the weekly limit left, old reading"),
+            Some(n) => format!("{n}% of the weekly limit left"),
+            None if self.meter => "Weekly limit not known yet".to_string(),
+            None => self.text.clone(),
+        }
+    }
+
+    /// What a screen reader says of the page's cell: the second line too.
+    pub fn spoken_row(&self) -> String {
+        let waiting = self.left.is_none() && self.meter;
+        if waiting || self.sub.is_empty() {
+            self.spoken()
+        } else {
+            format!("{}. {}", self.spoken(), self.sub)
+        }
+    }
+}
+
 /// The name of an account whose email is not known.
 pub const NEW_ACCOUNT: &str = "New account";
 
@@ -136,6 +193,8 @@ pub struct AccountRow {
     pub failed: String,
     /// No account of this AI is left (rule 1601): the row says so and offers Add account, and nothing else.
     pub empty: bool,
+    /// What is left of its weekly limit.
+    pub week: WeekLeft,
 }
 
 /// The line of an account whose login changed or is another row's (rule 1606).
@@ -176,6 +235,7 @@ impl AccountRow {
             notice: None,
             failed: String::new(),
             empty: true,
+            week: WeekLeft::default(),
         }
     }
 
@@ -359,6 +419,7 @@ mod tests {
             notice: None,
             failed: String::new(),
             empty: false,
+            week: WeekLeft::default(),
         }
     }
 
@@ -540,6 +601,33 @@ mod tests {
         ] {
             assert_eq!(parse_row_id(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn the_weekly_limit_is_spoken_in_words() {
+        let mut w = WeekLeft::default();
+        assert_eq!(w.spoken(), "Weekly limit not known yet");
+        (w.left, w.dim) = (Some(74), false);
+        assert_eq!(w.spoken(), "74% of the weekly limit left");
+        w.dim = true;
+        assert_eq!(w.spoken(), "74% of the weekly limit left, old reading");
+        (w.left, w.meter, w.text) = (None, false, "Sign in to see it".into());
+        assert_eq!(w.spoken(), "Sign in to see it");
+    }
+
+    /// The page's second line is heard too, also under words: what to do, or when it resets.
+    #[test]
+    fn the_second_line_of_the_weekly_limit_is_spoken_too() {
+        let mut w = WeekLeft::default();
+        assert_eq!(w.spoken_row(), "Weekly limit not known yet");
+        (w.left, w.dim, w.sub) = (Some(74), false, "Resets Sat 14:00".into());
+        assert_eq!(
+            w.spoken_row(),
+            "74% of the weekly limit left. Resets Sat 14:00"
+        );
+        (w.left, w.meter, w.text) = (None, false, "Usage is off".into());
+        w.sub = "Turn it on in Agents".into();
+        assert_eq!(w.spoken_row(), "Usage is off. Turn it on in Agents");
     }
 
     #[test]

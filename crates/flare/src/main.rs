@@ -3,6 +3,7 @@
 mod account_limits;
 mod account_moves;
 mod account_settings;
+mod account_week;
 mod accounts;
 mod accounts_page;
 mod agent_hub;

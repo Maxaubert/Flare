@@ -7,7 +7,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use flare_settings::page::accounts::{AccountRow, AccountsInfo, NEW_ACCOUNT, checked_text};
+use flare_settings::page::accounts::{
+    AccountRow, AccountsInfo, NEW_ACCOUNT, WeekLeft, checked_text,
+};
 
 use crate::account_limits::{AccountUse, MAIN, Unread, Who};
 use crate::account_moves::Why;
@@ -18,7 +20,7 @@ use crate::appctl::{Post, UiMsg};
 use crate::auto_switch::{Decision, Facts, LIMIT_PCT, REFUSED_S, Reading, Refusal, Wait};
 use crate::live_switch::{Done, Fail, Watch, Watched};
 use crate::usage_api::{EVERY_S, FRESH_S, Failure, Held, Pacer};
-use crate::usage_feed::{AgentKind, AiUsage};
+use crate::usage_feed::{AgentKind, AiUsage, Window};
 
 /// How often the live login is looked at for a refresh of another account's (rule 1665), in seconds.
 pub const WATCH_S: i64 = 15;
@@ -481,6 +483,8 @@ pub struct AccountsHub {
     watch_fast_until: i64,
     auto: AutoState,
     limits: LimitsState,
+    /// What is left of each account's weekly limit, as last drawn ([`AccountsHub::set_weeks`]).
+    weeks: HashMap<Key, WeekLeft>,
 }
 
 pub type Hub = std::rc::Rc<std::cell::RefCell<AccountsHub>>;
@@ -532,6 +536,7 @@ impl AccountsHub {
             watch_fast_until: i64::MIN / 2,
             auto: AutoState::default(),
             limits: LimitsState::default(),
+            weeks: HashMap::new(),
         }
     }
 
@@ -943,54 +948,122 @@ impl AccountsHub {
         if !self.loaded || !self.io.reads_others(ai) {
             return Vec::new();
         }
+        let one = |i| self.who_of(ai, kind, of, i, active, active_failed);
+        (0..of.list.len()).map(one).collect()
+    }
+
+    /// What is known of the limits of the account at place `i` of `of`, `ai`'s list; `active` and `active_failed` as in
+    /// [`Self::limits_of_all`].
+    fn who_of(
+        &self,
+        ai: &str,
+        kind: AgentKind,
+        of: &flare_settings::accounts::AiAccounts,
+        i: usize,
+        active: &AiUsage,
+        active_failed: Option<Unread>,
+    ) -> Who {
+        let (now, a) = ((self.clock)(), &of.list[i]);
+        let key = (ai.to_string(), a.id.clone());
+        let in_use = a.id == of.active;
+        let kept = self
+            .limits
+            .kept
+            .get(&key)
+            .filter(|k| !other_login(a.email.as_ref(), k.email.as_ref()));
+        // After a removal the source still has the removed account's numbers, until the window hears of it.
+        let asks = in_use && (!multi(ai) || self.limits.in_use.get(ai) == Some(&a.id));
+        let own = asks.then_some(active).filter(|u| u.at.is_some());
+        let used = MAIN.into_iter().filter_map(|w| {
+            let last = kept.and_then(|k| k.used.main(w, k.at));
+            match own {
+                // The source leaves out a limit whose reset has passed: its row stays, with the dash.
+                Some(u) => u
+                    .main(w)
+                    .cloned()
+                    .or(last.filter(|l| l.resets_at.is_some_and(|t| t <= now))),
+                None => last,
+            }
+        });
+        let at = own.map_or(kept.map(|k| k.at), |u| u.at);
+        let failed = if asks {
+            active_failed
+        } else {
+            self.limits.failed.get(&key).map(|(why, _)| *why)
+        };
+        // The Accounts page's own check said so, and nothing was read of the account since.
+        let checked_out = self.status.get(&key).is_some_and(|(s, t)| {
+            *s == Status::SignedOut && at.is_none_or(|at| t.is_some_and(|t| at < t))
+        });
+        Who {
+            name: a
+                .email
+                .as_ref()
+                .map_or(NEW_ACCOUNT, |e| e.as_str())
+                .to_string(),
+            in_use,
+            same_login: same_login(of, i),
+            signed_out: checked_out
+                || failed.is_some_and(|u| u.gone && u.failure == Failure::NoLogin),
+            used: used.collect(),
+            at,
+            failed,
+            ai: kind,
+        }
+    }
+
+    /// Reads what is left of the weekly limit of every listed account of `ai` for [`Self::info`]; true when something
+    /// changed. `active` and `active_failed` as in [`Self::limits_of_all`], which draws nothing for one account alone;
+    /// `off`: the user turned the reading of this AI's usage off; `none`: it has no limits to give (agy with an API key).
+    pub fn set_weeks(
+        &mut self,
+        ai: &str,
+        active: &AiUsage,
+        active_failed: Option<Unread>,
+        off: bool,
+        none: bool,
+    ) -> bool {
+        let (Some(kind), Some(of)) = (AgentKind::parse(ai), self.store.of(ai)) else {
+            return false;
+        };
         let now = (self.clock)();
+        let hidden = !self.io.reads_others(ai);
         let one = |(i, a): (usize, &flare_settings::accounts::Account)| {
             let key = (ai.to_string(), a.id.clone());
-            let in_use = a.id == of.active;
-            let kept = self
-                .limits
-                .kept
-                .get(&key)
-                .filter(|k| !other_login(a.email.as_ref(), k.email.as_ref()));
-            let own = in_use.then_some(active).filter(|u| u.at.is_some());
-            let used = MAIN.into_iter().filter_map(|w| {
-                let last = kept.and_then(|k| k.used.main(w, k.at));
-                match own {
-                    // The source leaves out a limit whose reset has passed: its row stays, with the dash.
-                    Some(u) => u
-                        .main(w)
-                        .cloned()
-                        .or(last.filter(|l| l.resets_at.is_some_and(|t| t <= now))),
-                    None => last,
-                }
+            let who = self.who_of(ai, kind, of, i, active, active_failed);
+            // The page's own check said so, and nothing was read of the account since.
+            let sign_in = self.status.get(&key).is_some_and(|(s, t)| {
+                matches!(s, Status::SignedOut | Status::Expired)
+                    && who.at.is_none_or(|at| t.is_some_and(|t| at < t))
             });
-            let at = own.map_or(kept.map(|k| k.at), |u| u.at);
-            let failed = if in_use {
-                active_failed
-            } else {
-                self.limits.failed.get(&key).map(|(why, _)| *why)
+            // Only an answer of the account's own login proves that there is no weekly limit. agy has one source.
+            let kept = self.limits.kept.get(&key);
+            let no_limit = none
+                || kept.is_some_and(|k| k.used.main(Window::Weekly, k.at).is_none())
+                || (kind == AgentKind::Agy
+                    && active.at.is_some()
+                    && active.main(Window::Weekly).is_none());
+            let facts = crate::account_week::Known {
+                off,
+                sign_in,
+                no_limit,
+                hidden: hidden && !who.in_use,
             };
-            // The Accounts page's own check said so, and nothing was read of the account since.
-            let checked_out = self.status.get(&key).is_some_and(|(s, t)| {
-                *s == Status::SignedOut && at.is_none_or(|at| t.is_some_and(|t| at < t))
-            });
-            Who {
-                name: a
-                    .email
-                    .as_ref()
-                    .map_or(NEW_ACCOUNT, |e| e.as_str())
-                    .to_string(),
-                in_use,
-                same_login: same_login(of, i),
-                signed_out: checked_out
-                    || failed.is_some_and(|u| u.gone && u.failure == Failure::NoLogin),
-                used: used.collect(),
-                at,
-                failed,
-                ai: kind,
-            }
+            let week =
+                crate::account_week::week(&who, facts, now, &crate::quick_items::local_fields);
+            (key, week)
         };
-        of.list.iter().enumerate().map(one).collect()
+        let new: Vec<(Key, WeekLeft)> = of.list.iter().enumerate().map(one).collect();
+        self.weeks
+            .retain(|k, _| k.0 != ai || new.iter().any(|(n, _)| n == k));
+        let mut changed = false;
+        for (key, week) in new {
+            if self.weeks.get(&key) != Some(&week) {
+                self.weeks.insert(key, week);
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// Forgets what is kept of `ai`'s accounts that are not listed any more, and a reading of a login that another one
@@ -1595,6 +1668,7 @@ impl AccountsHub {
                         _ => String::new(),
                     },
                     empty: false,
+                    week: self.weeks.get(&key).cloned().unwrap_or_default(),
                 });
             }
         }
@@ -4227,6 +4301,92 @@ mod tests {
         h.limits.kept.get(&claude_key(id)).map(|k| k.at)
     }
 
+    /// The words of each listed account's weekly limit, after [`AccountsHub::set_weeks`].
+    fn weeks(h: &mut AccountsHub, ai: &str, active: &AiUsage, off: bool) -> Vec<(String, String)> {
+        h.set_weeks(ai, active, None, off, false);
+        let rows = h.info().rows;
+        (rows.iter())
+            .filter(|r| r.ai == ai && !r.empty)
+            .map(|r| (r.week.text.clone(), r.week.sub.clone()))
+            .collect()
+    }
+
+    /// A reading with a 5-hour limit all used and `weekly` percent of the week, made at `now`.
+    fn usage(now: i64, weekly: Option<f32>) -> AiUsage {
+        let limit = |w, name: &str, u| {
+            crate::usage_feed::NamedLimit::pct(None, w, name, u, Some(now + 86_400))
+        };
+        AiUsage {
+            limits: std::iter::once(limit(Window::FiveHour, "5-hour", 100.0))
+                .chain(weekly.map(|u| limit(Window::Weekly, "Weekly", u)))
+                .collect(),
+            at: Some(now),
+            ..AiUsage::default()
+        }
+    }
+
+    /// What is left of the weekly limit reaches the page's rows for every account, also an AI's only one, and
+    /// [`AccountsHub::set_weeks`] says whether something changed.
+    #[test]
+    fn every_listed_account_gets_what_is_left_of_its_week() {
+        let (mut h, io, seen, _now) = timed_hub(false);
+        assert_eq!(
+            weeks(&mut h, CLAUDE, &AiUsage::default(), false)[1].1,
+            "Asking"
+        );
+        open_round(&mut h, &seen);
+        let own = usage(T, Some(26.0));
+        assert!(h.set_weeks(CLAUDE, &own, None, false, false));
+        assert!(
+            !h.set_weeks(CLAUDE, &own, None, false, false),
+            "nothing new"
+        );
+        let got = weeks(&mut h, CLAUDE, &own, false);
+        assert_eq!(got.len(), 3);
+        assert_eq!(got[0].0, "74% left");
+        assert_eq!(
+            (got[1].0.as_str(), got[2].0.as_str()),
+            ("80% left", "80% left")
+        );
+        assert!(got.iter().all(|g| g.1.starts_with("Resets ")), "{got:?}");
+        // One login alone: the popover has no list for it, the page has its row.
+        let agy = weeks(&mut h, "agy", &usage(T, Some(100.0)), false);
+        assert_eq!(agy.len(), 1);
+        assert_eq!(agy[0].0, "0% left");
+        // agy's own answer: its one group is its weekly limit. Its reset passed: the next answer is on its way.
+        let mut real =
+            crate::agy_usage::parse_usage(include_str!("../tests/fixtures/agy_usage.json"))
+                .unwrap();
+        real.at = Some(T);
+        for l in &mut real.limits {
+            l.resets_at = Some(T + 3_600);
+        }
+        assert_eq!(weeks(&mut h, "agy", &real, false)[0].0, "41% left");
+        let agy = weeks(&mut h, "agy", &real.live(T + 3_600), false);
+        assert_eq!(agy[0].1, "Asking");
+        // An answer without a weekly limit says so, and no 5-hour number stands in.
+        let agy = weeks(&mut h, "agy", &usage(T, None), false);
+        assert_eq!(agy[0].0, "No weekly limit");
+        h.set_weeks("agy", &AiUsage::default(), None, false, true);
+        let agy = h.info().rows.into_iter().find(|r| r.ai == "agy").unwrap();
+        assert_eq!(agy.week.text, "No weekly limit", "an API key has none");
+        // Where a login not in use cannot be read (Claude on a Mac), its row says so and the one in use has its number.
+        io.hides_others.lock().unwrap().push(CLAUDE);
+        h.limits.kept.clear();
+        let got = weeks(&mut h, CLAUDE, &own, false);
+        assert_eq!(got[0].0, "74% left");
+        assert_eq!(got[1].0, "Not read on a Mac");
+        // The user's choice: no number, and why.
+        let codex = weeks(&mut h, "codex", &AiUsage::default(), true);
+        assert!(!codex.is_empty());
+        assert!(
+            codex
+                .iter()
+                .all(|c| c.0 == "Usage is off" || c.0 == "Sign in to see it"),
+            "{codex:?}"
+        );
+    }
+
     /// Rule 1410: the popover and the automatic switch share one pace per account, and the readings too.
     #[test]
     fn an_account_is_never_asked_twice_in_a_minute_whoever_asks() {
@@ -4432,6 +4592,30 @@ mod tests {
         assert!(h.limits_moved(CLAUDE, none(), None).is_some());
         h.limits_seen(CLAUDE, used(), T);
         assert_eq!(kept_at(&h, DEFAULT_ID), Some(T));
+        crate::accounts::set_active_dir(CLAUDE, None);
+    }
+
+    /// Between a removal and the source's own switch the source still has the removed account's numbers: they are never
+    /// drawn as the new account's, nor why its last try failed.
+    #[test]
+    fn after_a_removal_the_old_numbers_are_not_the_new_accounts() {
+        let (mut h, _io, seen, _) = timed_hub(false);
+        let none = || Pacer::default().held(0);
+        h.switch(CLAUDE, WORK);
+        settle(&mut h, &seen);
+        assert!(h.limits_moved(CLAUDE, none(), None).is_some());
+        let old = usage(T, Some(26.0));
+        let busy = Some(Unread {
+            failure: Failure::Busy,
+            gone: false,
+        });
+        assert_eq!(weeks(&mut h, CLAUDE, &old, false)[1].0, "74% left");
+        assert_eq!(h.remove(CLAUDE, WORK), Effect::Removed(CLAUDE, true));
+        assert_eq!(h.store().active_id(CLAUDE), DEFAULT_ID);
+        assert_eq!(weeks(&mut h, CLAUDE, &old, false)[0].1, "Asking");
+        assert_eq!(h.limits_of_all(CLAUDE, &old, busy)[0].failed, None);
+        assert!(h.limits_moved(CLAUDE, none(), None).is_some());
+        assert_eq!(weeks(&mut h, CLAUDE, &old, false)[0].0, "74% left");
         crate::accounts::set_active_dir(CLAUDE, None);
     }
 

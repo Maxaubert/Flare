@@ -123,6 +123,8 @@ pub enum UiMsg {
     Accounts(crate::accounts_page::AccountsMsg),
     /// An account of an AI was removed in Settings, and whether it was the one in use (rules 1538 and 1600).
     AccountRemoved(&'static str, bool),
+    /// Settings' Accounts page came to the front, or went: it shows what is left of each account's weekly limit.
+    AccountsPage(bool),
     /// What a worker found of a tab that is to leave a removed account (rule 1608).
     AccountTabChecked(accounts_glue::TabChecked),
     RestoreDone(Restored),
@@ -248,6 +250,7 @@ pub enum UiMsg {
     Trees(crate::trees_work::TreesMsg),
 }
 
+mod account_week_glue;
 mod accounts_glue;
 mod answer_glue;
 mod app_keys_glue;
@@ -1827,6 +1830,8 @@ impl AppCtl {
         bind!(app, rc, on_quick_account_picked, |c, id: SharedString| c
             .quick_account_picked(&id));
         bind!(app, rc, on_quick_account_add, |c| c.quick_account_add());
+        bind!(app, rc, on_quick_account_opened, |c| c
+            .quick_account_opened());
         bind!(app, rc, on_plugins_clicked, |c| c.plugins_clicked());
         bind!(app, rc, on_plugins_dismissed, |c| c.plugins_dismissed());
         bind!(app, rc, on_plugin_top_clicked, |c, i: i32| c
@@ -7172,6 +7177,7 @@ impl AppCtl {
             UiMsg::PrefsChanged => self.on_prefs_changed(),
             UiMsg::Accounts(m) => self.on_accounts_msg(m),
             UiMsg::AccountRemoved(ai, in_use) => self.account_removed(ai, in_use),
+            UiMsg::AccountsPage(on) => self.accounts_page_shows(on),
             UiMsg::AccountTabChecked(c) => self.account_tab_checked(c),
             UiMsg::Settings(m) => {
                 if let Some(s) = self.settings.clone()

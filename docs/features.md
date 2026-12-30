@@ -3931,15 +3931,15 @@ remove account, add new ones there too".
   list (after the limits, with Credits and Agents), with the avatar and the email on the left and the plan in dim text
   at the right edge, where the other rows' values end. A long email is cut with "…" before the plan. The Plan item is
   gone: the Account row shows the plan, and a stored list that names Plan drops it. The whole row is the button (no caret). It opens a menu upward, kept
-  inside the window: one line per account of the AI the card shows (avatar and email left, the plan at the right edge, a
-  check left of the plan on the account in use), then "Add account" with a plain "+" at the same height. Picking a line switches the account in use.
+  inside the window: one line per account of the AI the card shows (avatar and email left, the ring and the percent left of the weekly
+  limit at the right edge, a check left of the ring on the account in use), then "Add account" with a plain "+" at the same height. Picking a line switches the account in use.
   An account you add is in use as soon as its sign-in finished, with its email and plan shown; a sign-in you give up
   switches nothing and leaves nothing: the new account is in no list before its sign-in finished, and "Add account"
   pressed again goes on with the same one. Nothing else switches. Mockup: `docs/mockups/2026-12-13-quickview-account-avatars.html`, variant H.
 - **Avatars.** One default: the first letter, dark `#1a1a1a` on a light `#e8e6e3` rounded square. The other choice is
   your own picture (PNG or JPG), copied, cropped to its centre square and resized into the profile's `avatars` folder.
 - **Settings > Accounts.** A rail page after Agents with one table: avatar, Account (the email, and a read-only "In use"
-  tag), AI, Plan, Status and a ⋯ menu ("Change avatar…", "Use the default avatar", "Sign in again", "Open its folder",
+  tag), AI, Plan, Weekly limit, Status and a ⋯ menu ("Change avatar…", "Use the default avatar", "Sign in again", "Open its folder",
   then "Remove account" in red). Remove asks in the row. A press on the avatar opens the file picker at once.
   "+ Add account…" asks which AI (Claude or Codex) and opens a tab that runs that AI's sign-in in the new account's own
   folder. The account joins the table once that sign-in finished (rule 1617).
@@ -4419,7 +4419,8 @@ Rules 1870 to 1872. User doc: `docs/quick-view.md`.
 - **Every account.** With two or more Claude or Codex accounts, the quick view's popover starts with each account's 5-hour
   and weekly limit and its reset time, the account in use first. An old or failed reading is dim and says why and how old
   it is. The card does not change. On a Mac there is no such list for Claude.
-- **When Flare asks.** Only while the popover is open, one account at a time, with each account's own saved login, never
+- **When Flare asks.** Only while the popover, the account menu or Settings > Accounts
+  shows, one account at a time, with each account's own saved login, never
   twice in a minute. Flare never renews a login that is not in use, so "Login expired, renews when used" is normal there.
 - **Pace.** Each limit in the popover says "runs out early" or "will last" when Flare can tell from the use so far.
 - **Tests.** `account_limits.rs`, `accounts_page.rs`, `quick_items.rs`, `usage_api.rs`, `codex_usage.rs`,
@@ -4603,3 +4604,15 @@ Rules 1989 to 2025. Spec: `docs/superpowers/specs`, the design round of 2026-12-
 - The mouse picks the right row of a program also while the view is scrolled back.
 - Session bridge: a question of a Claude session on a linked computer can be answered too (one option, several, a typed
   answer, Submit). Both computers need this version. A permission prompt there is still answered in its tab.
+## What is left of each account's weekly limit, 2026-12-29
+
+User doc: `docs/quick-view.md`.
+
+- **The account menu.** Each account has a small ring and the percent left of its weekly limit. The plan is on the
+  card's row and in Settings.
+- **Settings > Accounts.** A new column, Weekly limit: a bar, "74% left" and "Resets Sat 14:00".
+- **Colours.** Grey is fine, orange is 30% or less left, red is 0%. An old number is dim. The 5-hour limit is in neither
+  place.
+- **No number.** A few words say why, such as "Sign in again", "No weekly limit" or "Usage is off".
+- **When Flare asks.** Only while the menu, the popover or the page shows, one account at a time and never twice in a
+  minute. With the usage turned off in Settings > Agents the page asks nothing (rules 2210 and 2211).

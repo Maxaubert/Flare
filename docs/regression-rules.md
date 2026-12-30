@@ -7037,12 +7037,13 @@ after the stop is dropped. RAM and CPU: Windows `GlobalMemoryStatusEx` and `GetS
 
 ## The sidebar quick view's account source (2026-11-30)
 
-1408. **The account source is always on; it asks while the card shows, and else only for rule 1733.** There is no switch
-(2026-12-04: the owner asked for it always on; the Settings row "Read limits from your Claude account",
-`flare.quickview.api` and the popover's "Read from your account" link are gone, and a stored value is ignored). The
-worker (`usage_api::ApiPoller`) runs while the card shows Claude, and also in the two cases of rule 1733 (switching by
-itself is on, or a tab that stopped on a usage limit needs a reading); at other times no thread starts, and never under
-`cfg(test)` (tests inject a fetcher); an answer that comes after it stopped is dropped. Held by
+1408. **The account source is always on; it asks while the card or Settings > Accounts shows, and else only for rule
+1733.** There is no switch (2026-12-04: the owner asked for it always on; the Settings row "Read limits from your Claude
+account", `flare.quickview.api` and the popover's "Read from your account" link are gone, and a stored value is
+ignored). The worker (`usage_api::ApiPoller`) runs while the card shows Claude, while Settings > Accounts shows with a
+Claude account in use whose usage is not turned off, and also in the two cases of rule 1733 (switching by itself is on,
+or a tab that stopped on a usage limit needs a reading); at other times no thread starts, and never under `cfg(test)`
+(tests inject a fetcher); an answer that comes after it stopped is dropped. Held by
 `off_means_no_worker_and_a_restart_keeps_the_floor` (`usage_api.rs`), `the_account_is_asked_only_while_the_card_shows`
 and `a_failed_try_says_why_and_a_late_answer_is_dropped` (`quickview_tests.rs`).
 1409. **Claude Code's token is read-only and goes only into one request header.** Flare reads
@@ -7056,13 +7057,13 @@ says. An expired token is never sent. Held by `raw_http_traces_never_reach_the_l
 `the_token_never_appears_in_any_debug_or_error`, `an_expired_or_missing_login_makes_no_call`,
 `the_token_is_read_unless_missing_or_expired` and `the_request_carries_the_token_only_in_its_header` (`usage_api.rs`).
 
-1410. **The account is asked every 2 minutes at most, backs off, and never twice within 60 s.** At once when switched
-on or when the card appears, then every 120 s; on a popover open when the newest reading is over 30 s old. 429, 5xx or
-an answer that is not the usage: 10 minutes. 401, 403, no login or an expired one: when the credentials file changes, or
-5 minutes. A network error: the next 120 s tick. The 60 s floor holds against every one of these, also across a stop and
-a start (the `Pacer` is the window's, shared with each worker, and a try is claimed before its request; Flare runs one
-window per process and one process per user, so this is per PC user). Held by
-`the_backoff_timings` and `off_means_no_worker_and_a_restart_keeps_the_floor` (`usage_api.rs`).
+1410. **The account is asked every 2 minutes at most, backs off, and never twice within 60 s.** At once when switched on
+or when the card appears, then every 120 s; when the popover, the account menu or Settings > Accounts opens and the
+newest reading is over 30 s old. 429, 5xx or an answer that is not the usage: 10 minutes. 401, 403, no login or an
+expired one: when the credentials file changes, or 5 minutes. A network error: the next 120 s tick. The 60 s floor holds
+against every one of these, also across a stop and a start (the `Pacer` is the window's, shared with each worker, and a
+try is claimed before its request; Flare runs one window per process and one process per user, so this is per PC user).
+Held by `the_backoff_timings` and `off_means_no_worker_and_a_restart_keeps_the_floor` (`usage_api.rs`).
 Amended 2026-12-25: The floor and the back-off belong to the account and survive a switch of the account in use (rule
 1871). When an account comes into use while the popover or the automatic switch is asking it, that answer goes to the
 quick view's own source: its pace and back-off, its reading when it is fresh and newer, and the reason when it failed.
@@ -7806,32 +7807,35 @@ tabs whose agent is the selected AI (a tab whose agent is not named yet counts a
 `agents_working_leaves_out_questions_failures_and_hidden_sessions` (`quick_items.rs`). Source: the spec, 2026-12-10.
 
 1464. **Codex's login is read, never refreshed, and its token goes only to `chatgpt.com`.** `auth.json` (under
-`$CODEX_HOME`, else `~/.codex`) is read-only; the token's own `exp` is checked first and an expired token is never
-sent (the session files answer instead, and the foot says "Open Codex to refresh its login."). The request carries only
+`$CODEX_HOME`, else `~/.codex`) is read-only; the token's own `exp` is checked first and an expired token is never sent
+(the session files answer instead, and the foot says "Open Codex to refresh its login."). The request carries only
 `Authorization` and `ChatGPT-Account-Id` (and `User-Agent: flare`), follows no redirect, times out at 10 s, and the
-token and account id print as hidden in every `Debug`. It runs only while the card shows Codex, at the Claude pacer's
-pace and backoff. Held by `an_expired_token_is_never_sent`, `the_token_never_appears_in_any_debug_or_error`,
-`a_request_carries_only_the_two_headers`, `codex_home_follows_the_variable`, `the_jsonl_reads_the_newest_record`,
-`the_fixture_reads_every_shared_item` and `nulls_unlimited_and_junk` (`codex_usage.rs`), and
-`the_strip_shows_found_ais_and_a_pick_switches_the_source` (`quickview_tests.rs`). Source: the spec, 2026-12-10.
-Amended 2026-12-25: A Codex account that is not in use is read while the popover is open, with its own `auth.json` only
-(`codex_usage::fetch_account`). The session files are never used for it, because all Codex accounts share them and the
-numbers can be another account's; a missing, expired or refused login gives the failure. A reading of the account in use
-that came from the session files is not kept for that account either. Held by
-`a_codex_account_not_in_use_never_reads_the_session_files` (`codex_usage.rs`) and
+token and account id print as hidden in every `Debug`. It runs only while the card shows Codex or Settings > Accounts
+shows, at the Claude pacer's pace and backoff. Held by `an_expired_token_is_never_sent`,
+`the_token_never_appears_in_any_debug_or_error`, `a_request_carries_only_the_two_headers`,
+`codex_home_follows_the_variable`, `the_jsonl_reads_the_newest_record`, `the_fixture_reads_every_shared_item` and
+`nulls_unlimited_and_junk` (`codex_usage.rs`), and `the_strip_shows_found_ais_and_a_pick_switches_the_source`
+(`quickview_tests.rs`). Source: the spec, 2026-12-10.
+Amended 2026-12-25: A Codex account that is not in use is read while the popover or the account menu is open for Codex,
+or while Settings > Accounts shows, with its own `auth.json` only (`codex_usage::fetch_account`). The session files are
+never used for it, because all Codex accounts share them and the numbers can be another account's; a missing, expired or
+refused login gives the failure. A reading of the account in use that came from the session files is not kept for that
+account either. Held by `a_codex_account_not_in_use_never_reads_the_session_files` (`codex_usage.rs`) and
 `codex_numbers_from_the_session_files_are_never_given_to_an_account` (`quickview_tests.rs`).
 
-1465. **`agy usage` runs only while the agy tab shows and its status line is quiet, with no window, killed after 20
-s.** It runs on the poller's worker at most every 5 min (never twice within 60 s), at once on selection only when the
-newest reading is over 2 min old, and not at all while the helper reported within 5 min. Windows: `CREATE_NO_WINDOW`,
-stdin and stderr null, stdout capped at 256 KiB. `/credits` runs right after it only while Credits is ticked, at most once in 30 min.
-A Gemini API key (its message; exit 2 alone is a failure, not API-key mode) hides the tab. The output is waited for at
-most 2 s after the program ends (a leftover child may hold the pipe); a timeout ends the whole tree (a job object on
-Windows). Held by `a_run_returns_its_output_and_the_code`, `a_leftover_holding_stdout_does_not_hang_the_run`,
-`a_hung_run_is_killed_with_its_children`, `credits_are_asked_at_most_every_30_minutes`,
-`credits_run_only_when_asked`, `a_gemini_api_key_hides_the_tab`, `the_fixture_reads_groups_by_id` and
-`amounts_unknown_groups_and_junk` (`agy_usage.rs`), and `an_agy_line_fills_agys_tab_only` (`quickview_tests.rs`, the
-quiet poller). Not held by a test: the 20 s kill against a real hung agy. Source: the spec, 2026-12-10.
+1465. **`agy usage` runs only while the agy tab or Settings > Accounts shows and its status line is quiet, with no
+window, killed after 20 s.** It runs on the poller's worker at most every 5 min (never twice within 60 s), at once on
+selection only when the newest reading is over 2 min old, and not at all while the helper reported within 5 min.
+Windows: `CREATE_NO_WINDOW`, stdin and stderr null, stdout capped at 256 KiB. `/credits` runs right after it only while
+the card shows agy with Credits ticked, at most once in 30 min. A Gemini API key (its message; exit 2 alone is a
+failure, not API-key mode) hides the tab. The output is waited for at most 2 s after the program ends (a leftover child
+may hold the pipe); a timeout ends the whole tree (a job object on Windows). Held by
+`a_run_returns_its_output_and_the_code`, `a_leftover_holding_stdout_does_not_hang_the_run`,
+`a_hung_run_is_killed_with_its_children`, `credits_are_asked_at_most_every_30_minutes`, `credits_run_only_when_asked`,
+`the_accounts_page_never_asks_agys_credits` (`quickview_tests.rs`), `a_gemini_api_key_hides_the_tab`,
+`the_fixture_reads_groups_by_id` and `amounts_unknown_groups_and_junk` (`agy_usage.rs`), and
+`an_agy_line_fills_agys_tab_only` (`quickview_tests.rs`, the quiet poller). Not held by a test: the 20 s kill against a
+real hung agy. Source: the spec, 2026-12-10.
 
 1466. **The agy hook keeps every other key of agy's settings, is written atomically, and never touches a file that does
 not parse.** Install reads `~/.gemini/antigravity-cli/settings.json` with `preserve_order`, changes only `statusLine`,
@@ -8053,18 +8057,22 @@ have extra accounts with 8-hex ids; agy keeps one login. A file that is junk, an
 too long or a plan with a control character reads as nothing, so no path can leave the profile. Held by the tests of
 `flare-settings` `accounts.rs` and `paths_stay_in_the_profile` (`flare` `accounts.rs`). Source: Max, 2026-12-13 ("in settings add a new tab called accounts, here you can manage the account, change the avatar, you can see the status like is it logged in etc, you can delete or remove account, add new ones there too").
 
-1534. **Only a pick in the quick view switches the account in use (and a finished "Add account", rule 1586), and the card shows it in its list position.** The Account item
-(`ai.account`, ticked by default where Plan was) draws one 30 px row at its place in the list, among the words (after
-the limits, rule 1462; in Dials a full row), and only when the AI has an account to show (or
-its last one was removed: "No account", rule 1601). The row: avatar and email on
-the left, the plan in dim text at the right edge where the other rows' values end, no " · " between them, and a long
-email cut with "…" before the plan. The whole row opens a menu upward with one line per account of the AI shown, laid
-out the same way with a check on the one in use (rule 1585), then "Add account". Settings > Accounts has no pick. The email is never part of the card's
-accessible label or a quick view item. Held by `the_account_item_joins_a_stored_list_once_ticked` (`flare-settings`
-`quick_view.rs`), `the_account_row_follows_the_list_order` (`quick_items.rs`),
-`the_account_menu_opens_upward_inside_the_window` (`ui_tests` `quick_view.rs`) and `a_switch_changes_what_new_tabs_get`
-(`accounts_page.rs`). The row's look is checked only by the headless screenshots of
-`screenshots_of_the_account_row_and_menu` (`FLARE_ACCOUNTS_SHOTS`), not by an assertion. Source: Max, 2026-12-13 ("show the account in the quick view like the email"); Max, 2026-12-13 ("it needs a drop down since we're gonna use it to have multiple accounts for a given ai so you can easily switch"); Max, 2026-12-13 ("for account make it show it like this: email nothing plan all the way to the right no dot in between, so email and avatar is left aligned and plan is right aligned").
+1534. **Only a pick in the quick view switches the account in use (and a finished "Add account", rule 1586), and the
+card shows it in its list position.** The Account item (`ai.account`, ticked by default where Plan was) draws one 30 px
+row at its place in the list, among the words (after the limits, rule 1462; in Dials a full row), and only when the AI
+has an account to show (or its last one was removed: "No account", rule 1601). The row: avatar and email on the left,
+the plan in dim text at the right edge where the other rows' values end, no " · " between them, and a long email cut
+with "…" before the plan. The whole row opens a menu upward with one line per account of the AI shown, laid out the same
+way with a check on the one in use (rule 1585) and what is left of its weekly limit in the plan's place, then "Add
+account". Settings > Accounts has no pick. The email is never part of the card's accessible label or a quick view item.
+Held by `the_account_item_joins_a_stored_list_once_ticked` (`flare-settings` `quick_view.rs`),
+`the_account_row_follows_the_list_order` (`quick_items.rs`), `the_account_menu_opens_upward_inside_the_window`
+(`ui_tests` `quick_view.rs`) and `a_switch_changes_what_new_tabs_get` (`accounts_page.rs`). The row's look is checked
+only by the headless screenshots of `screenshots_of_the_account_row_and_menu` (`FLARE_ACCOUNTS_SHOTS`), not by an
+assertion. Source: Max, 2026-12-13 ("show the account in the quick view like the email"); Max, 2026-12-13 ("it needs a
+drop down since we're gonna use it to have multiple accounts for a given ai so you can easily switch"); Max, 2026-12-13
+("for account make it show it like this: email nothing plan all the way to the right no dot in between, so email and
+avatar is left aligned and plan is right aligned").
 
 1535. **New tabs get the account's variable; the default adds none.** (Open Claude tabs follow a switch: rule 1544.)
 An extra Claude
@@ -8073,13 +8081,15 @@ inherited value whatever its case. The account variables are part of the warm sp
 account is never adopted by a tab of another. Held by `a_tab_gets_the_variables_of_its_extra_accounts_only`
 (`accounts.rs`), `a_switch_changes_what_new_tabs_get` (`accounts_page.rs`) and the `flare-shells` `env.rs` tests. Source: Max, 2026-12-13 ("it needs a drop down since we're gonna use it to have multiple accounts for a given ai so you can easily switch").
 
-1536. **Statuses are checked only while the Accounts page shows and after a sign-in (rule 1587), for a removed default account (rule 1603) for a typed "/login" (rule 1604) and for an account that never signed in (rule 1617), and the usage follows the account in use.** A check
-runs `claude auth status` (with the API key and token variables removed), `codex login status` or `agy login --status`
-on a worker with no window, at below-normal priority, stdin closed, a 20 s budget and the whole tree killed on a
-timeout. Once when the page opens and again after 5 min. The card reads the login of the account in use only, and the
-open popover the other accounts' too (rule 1870); a switch takes the old account's numbers off the card, its last
-reading stays in memory for the popover's list of accounts, and its floor and back-off go with it (rule 1410). A status
-line report from a tab of another Claude account is not heard. Held by `the_status_signals` (`accounts.rs`),
+1536. **Statuses are checked only while the Accounts page shows and after a sign-in (rule 1587), for a removed default
+account (rule 1603) for a typed "/login" (rule 1604) and for an account that never signed in (rule 1617), and the usage
+follows the account in use.** A check runs `claude auth status` (with the API key and token variables removed), `codex
+login status` or `agy login --status` on a worker with no window, at below-normal priority, stdin closed, a 20 s budget
+and the whole tree killed on a timeout. Once when the page opens and again after 5 min. The card reads the login of the
+account in use only; the open popover, the open account menu and Settings > Accounts read the other accounts' too (rules
+1870 and 1871); a switch takes the old account's numbers off the card, its last reading stays in memory for the
+popover's list of accounts, and its floor and back-off go with it (rule 1410). A status line report from a tab of
+another Claude account is not heard. Held by `the_status_signals` (`accounts.rs`),
 `the_page_checks_once_then_keeps_a_fresh_status` (`accounts_page.rs`). Source: Max, 2026-12-13 ("in settings add a new
 tab called accounts, here you can manage the account, change the avatar, you can see the status like is it logged in
 etc, you can delete or remove account, add new ones there too").
@@ -8093,6 +8103,8 @@ source asks the account in use: one that comes between a removal in Settings and
 account's and is not kept. Held by `a_switch_shows_the_new_accounts_last_reading_at_once`,
 `a_switch_puts_no_old_reading_on_the_card` (`quickview_tests.rs`) and
 `an_answer_after_a_removal_is_not_the_new_accounts` (`accounts_page.rs`).
+Amended 2026-12-30: Between a removal in Settings and the source's own switch, the source's numbers and its last failure
+are drawn for no account. Held by `after_a_removal_the_old_numbers_are_not_the_new_accounts` (`accounts_page.rs`).
 
 1537. **Add account opens a sign-in tab, never an agent tab.** "+ Add account…" (Settings) or "Add account" (quick
 view) makes the account's folder, then opens a tab in the home folder that types the fixed line `claude auth login` or
@@ -8371,11 +8383,13 @@ the fact (`not-local`, `no-claude`, `no-session`, `shell-not-known`, `shell-cann
 of the prompt, a session's name or an email. Held by `a_waiting_move_says_why_once_per_change` (`account_moves.rs`).
 Source: Max, 2026-12-13.
 
-1585. **The account menu's lines look like the card's row.** Avatar and email on the left, the plan at the line's right
-edge (8 px in, as the avatar is at the left), no dot between them. The check of the account in use sits left of the plan
-and touches neither the plan nor the email; a long email is cut with "…" before them. Held by
-`the_account_menus_plans_end_at_the_right_edge_clear_of_the_check` (`ui_tests` `quick_view.rs`) at every scale, and seen
-in the images of `screenshots_of_the_account_row_and_menu` (`FLARE_ACCOUNTS_SHOTS`). Source: Max, 2026-12-13.
+1585. **The account menu's lines look like the card's row, with what is left in the plan's place.** Avatar and email on
+the left, the ring and the percent left (rule 2210) at the line's right edge (8 px in, as the avatar is at the left),
+the ring always at the same place. The check of the account in use sits left of the ring and touches neither it nor the
+email; a long email is cut with "…" before them. The lines are changed in place while the menu is open. Held by
+`the_account_menus_limits_end_at_the_right_edge_clear_of_the_check` (`ui_tests` `quick_view.rs`) at every scale and
+`the_account_menu_asks_and_shows_what_is_left_only_while_it_is_open` (`quickview_tests.rs`), and seen in the images of
+`screenshots_of_the_account_row_and_menu` (`FLARE_ACCOUNTS_SHOTS`). Source: Max, 2026-12-13, and the owner, 2026-12-29.
 
 1547. **The AI strip's logos are changed in place, never rebuilt.** The card is given to the window again on every tooltip,
 reading and PC sample. A new model for the strip rebuilt its cells each time, so the logo under the pointer lost its hover
@@ -8515,12 +8529,13 @@ on a worker. In a session shown on another machine no tab can open there: with a
 tests of rule 1604. Source: issue #402.
 
 1606. **A login that changed, and one login on two rows, are said on the row.** When an account's email becomes another
-one, its row says which it was and offers "Sign in again" (to get the old one back) and "Keep this login" in the ⋯
-menu, which ends the notice (agy's row has only the second, as Flare never starts its sign-in). Of two rows of one AI with one email (the case of the letters does not count), one says
-so: the one that changed, else the later. The quick view's menu shows "Login changed" or "Same login" where the plan
-is. This also catches `claude auth login` and `codex login` typed in a shell, which Flare cannot answer. The log never
-names an email. Held by the notice tests of `flare-settings` `accounts.rs` and `page/accounts.rs`,
-`a_changed_or_shared_login_is_said_on_the_row` (`accounts_page.rs`) and the images of
+one, its row says which it was and offers "Sign in again" (to get the old one back) and "Keep this login" in the ⋯ menu,
+which ends the notice (agy's row has only the second, as Flare never starts its sign-in). Of two rows of one AI with one
+email (the case of the letters does not count), one says so: the one that changed, else the later. The quick view's menu
+shows and speaks "Login changed" or "Same login" where the ring and the percent are. This also catches `claude auth
+login` and `codex login` typed in a shell, which Flare cannot answer. The log never names an email. Held by the notice
+tests of `flare-settings` `accounts.rs` and `page/accounts.rs`, `a_changed_or_shared_login_is_said_on_the_row`
+(`accounts_page.rs`), `a_changed_login_is_drawn_and_spoken_in_the_account_menu` (`quickview_tests.rs`) and the images of
 `the_default_account_is_removed_from_the_page` (`FLARE_ACCOUNTS_SHOTS`). Source: issue #402.
 
 1607. **A Flare started from a Flare tab never takes that tab's account for the user's own.** The tab's `CLAUDE_CONFIG_DIR`
@@ -10288,19 +10303,22 @@ While a drag runs the block does not change. The card does not change, and no `D
 `codex_numbers_from_the_session_files_are_never_given_to_an_account` (`quickview_tests.rs`),
 `the_accounts_block_moves_the_list_down_and_a_drag_still_works`, `a_long_email_is_cut_before_its_state` and
 `an_old_reading_has_no_warning_colour` (`ui_tests/quick_view.rs`). Source: the owner, 2026-12-25.
-1871. **One pace per account, whoever asks.** The quick view's popover (only while it is open, one account at a time,
-each answer starting the next) and the automatic switch (rule 1666) share one `Pacer` per account not in use: never
-twice in 60 s, every 2 minutes while the popover stays open, 10 minutes after busy, 5 minutes after a login problem. The
-pace runs on a clock that never steps. A switch hands the pace over both ways: the account left behind keeps the floor
-and back-off of the source that asked it, and that source goes on with the new account's own. An account its pace skips
-keeps its last reading; a failed try keeps the popover's last reading with its own time. Not asked for the popover: a
-second row with the same email as the account in use or an earlier row, and any Claude account while a live switch runs.
-An answer for a login that another one took the place of is dropped. Readings stay in memory. Native:
-`AccountsHub::limits_step`, `limits_moved`, `auto_due` (`accounts_page.rs`), `Pacer::held` and `Pacer::from_held`
-(`usage_api.rs`). Held by `an_account_is_never_asked_twice_in_a_minute_whoever_asks`,
-`a_busy_answer_holds_an_account_for_ten_minutes`, `the_others_are_asked_only_while_the_popover_is_open_one_at_a_time`,
-`an_account_skipped_by_its_pace_keeps_its_reading`, `two_rows_with_one_login_are_asked_once`,
-`a_switch_hands_the_pace_over_both_ways`, `a_changed_login_drops_the_old_reading` (`accounts_page.rs`) and
+1871. **One pace per account, whoever asks.** The quick view's popover, its account menu and Settings > Accounts (only
+while one of them shows, one account at a time, each answer starting the next) and the automatic switch (rule 1666)
+share one `Pacer` per account not in use: never twice in 60 s, every 2 minutes while one of them stays open, 10 minutes
+after busy, 5 minutes after a login problem. The pace runs on a clock that never steps. A switch hands the pace over
+both ways: the account left behind keeps the floor and back-off of the source that asked it, and that source goes on
+with the new account's own. An account its pace skips keeps its last reading; a failed try keeps the popover's last
+reading with its own time. Not asked for the popover: a second row with the same email as the account in use or an
+earlier row, and any Claude account while a live switch runs. An answer for a login that another one took the place of
+is dropped. Readings stay in memory. Native: `AccountsHub::limits_step`, `limits_moved`, `auto_due`
+(`accounts_page.rs`), `Pacer::held` and `Pacer::from_held` (`usage_api.rs`). Held by
+`an_account_is_never_asked_twice_in_a_minute_whoever_asks`, `a_busy_answer_holds_an_account_for_ten_minutes`,
+`the_others_are_asked_only_while_the_popover_is_open_one_at_a_time`, `an_account_skipped_by_its_pace_keeps_its_reading`,
+`two_rows_with_one_login_are_asked_once`, `a_switch_hands_the_pace_over_both_ways`,
+`a_changed_login_drops_the_old_reading` (`accounts_page.rs`),
+`the_account_menu_asks_and_shows_what_is_left_only_while_it_is_open` (`quickview_tests.rs`),
+`the_accounts_page_shows_what_is_left_and_asks_only_while_it_shows` (`ui_tests/settings_live.rs`) and
 `a_held_pace_keeps_its_floor_and_back_off_on_another_clock` (`usage_api.rs`). Source: the owner, 2026-12-25.
 1872. **Pace is words only.** Beside a limit's detail in the quick view's popover: "runs out early" when the used share
 is larger than the share of the window that had passed at the reading, else "will last". Nothing with no reset time or
@@ -12734,3 +12752,31 @@ Windows ends the process. `PipeServer` joins nothing once the process is ending,
 already and the join would panic. Held by `a_panic_ends_the_process_without_dropping_what_the_thread_holds`
 (`crates/flare/src/main.rs`) and `a_server_still_held_when_the_process_ends_does_not_crash_it` (`crates/flare-win`).
 Source: a crash after a driver reset, 2026-12-29.
+## What is left of each account's weekly limit, 2026-12-29
+
+2210. **The account menu and Settings > Accounts show what is left of the weekly limit, and never the 5-hour one.** The
+menu: a 20 px ring and the percent left (`WeekRing`, `quick_view.slint`). Settings: the column Weekly limit with a bar,
+"74% left" and "Resets Sat 14:00" (`AccountWeek`, `settings/accounts.slint`). The percent left is 100 minus used, 0 only
+when all is used and 100 only when nothing is. Orange at 30% or less (`SettingsInk.warn`, not the look's own warning
+ink, which is a pale yellow in the default look), the theme's danger colour at 0%. An old reading is dim (over 5
+minutes; agy's over 6, because it is asked every 5), and an old 0% is the empty track, never a whole grey ring. It says
+0%, never "Empty". Until the first answer the ring or bar is empty with a dash, in the same places. With no number a few
+words say why; a refused login says "Sign in again" once its last number is old. A screen reader hears the same words,
+the page's second line too. Native: `account_week.rs`, `AccountsHub::set_weeks`. Held by
+`the_percent_left_is_0_or_100_only_when_it_is_true`, `an_amount_without_a_percent_is_said_as_it_is`,
+`a_refused_login_asks_to_sign_in_once_its_number_is_old`, `agys_number_stays_bright_between_two_answers`
+(`account_week.rs`), `every_listed_account_gets_what_is_left_of_its_week` (`accounts_page.rs`),
+`the_ring_shows_the_part_that_is_left`, `a_low_ring_is_orange`, `the_account_menu_draws_words_without_a_number`
+(`ui_tests/quick_view.rs`), `the_accounts_columns_stay_apart_in_the_smallest_window` (`ui_tests/settings_live.rs`),
+`the_weekly_limit_is_spoken_in_words` and `the_second_line_of_the_weekly_limit_is_spoken_too` (`flare-settings`
+`page/accounts.rs`). Source: the owner, 2026-12-29 ("I only want to see my weekly limit, not the five hour one.");
+mockup `docs/mockups/2026-12-29-account-week-left.html`, menu 5 and Settings A.
+
+2211. **Settings > Accounts asks for usage only while it shows, and never for an AI whose usage is off.** With "Usage in
+the sidebar" off or the AI hidden in Settings > Agents the page makes no call, brings none forward and says "Usage is
+off"; a number already read still shows. It never starts agy's credits run. The page tells the window when it comes and
+goes (`UiMsg::AccountsPage`), also when a search opened it. Native: `appctl/account_week_glue.rs`. Held by
+`the_accounts_page_shows_what_is_left_and_asks_only_while_it_shows`, `the_accounts_page_found_by_search_asks_too`,
+`with_the_usage_off_the_accounts_page_asks_nothing_and_says_so` (`ui_tests/settings_live.rs`),
+`the_accounts_page_never_hurries_a_source_whose_usage_is_off` and `the_accounts_page_never_asks_agys_credits`
+(`quickview_tests.rs`). Source: the owner, 2026-12-29.

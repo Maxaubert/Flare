@@ -40,7 +40,12 @@ export struct SharingAskLook { title: string, line: string, spin: bool, cancel: 
 // icon: path data (24 unit box); with an empty label it is a square icon button. tip: said on hover. warn: the
 // icon in the warning colour.
 export struct SetButton { id: string, label: string, label-alt: string, off: bool, alt: bool, icon: string, tip: string, warn: bool }
+// What is left of an account's weekly limit (Settings > Accounts): the percent (-1 none), `tone` 0 plain, 1 warn, 2
+// danger, `dim` not a fresh reading, `meter` the bar is drawn (empty with no number), its words, the second line, and
+// the words for a screen reader.
+export struct SetWeek { left: int, tone: int, dim: bool, meter: bool, text: string, sub: string, spoken: string }
 export struct SetRow {
+    week: SetWeek,                              // an account's row
     id: string, icon: string, label: string, sub: string, sub-tip: string, row-tip: string,
     warn: bool, off: bool, tap: bool,
     block: BlockKind, kind: SetKind,
