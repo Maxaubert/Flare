@@ -4,6 +4,7 @@
 
 import { Theme, Px } from "theme.slint";
 import { TipKind } from "tip.slint";
+import { MarkRing } from "tabmark.slint";
 
 export component PreviewChip inherits Rectangle {
     // "localhost:5173"; the chip is hidden while this is empty.
@@ -64,5 +65,50 @@ export component PreviewChip inherits Rectangle {
                 }
             }
         }
+    }
+}
+
+// The "Reconnecting" chip: a remote tab's link to its computer is gone, so a click does nothing there. The Preview
+// chip's shape in quiet colours, since it is no button: it has no touch area and no tooltip, and a click goes to the
+// terminal under it. Its ring is the sidebar's, on the same mark clock: still with reduced motion and while minimised.
+export component ReconnectingChip inherits Rectangle {
+    in property <bool> shown;
+
+    height: Px.snap(26px);
+    width: Px.snap(10px + 12px + 6px + word.preferred-width + 12px);
+
+    Rectangle {
+        visible: root.shown;
+        border-radius: Px.snap(13px);
+        background: Theme.side-flat;
+        border-width: Px.hair();
+        border-color: Theme.line;
+        MarkRing {
+            x: Px.snap(10px);
+            y: Px.snap((parent.height - self.height) / 2);
+            // No ring while hidden, so the clock's turns draw nothing here.
+            state: root.shown ? 1 : 0;
+            ink: Theme.accent;
+        }
+        word := Text {
+            x: Px.snap(10px + 12px + 6px);
+            y: Px.snap((parent.height - self.preferred-height) / 2);
+            text: "Reconnecting";
+            font-family: Theme.font-ui;
+            font-size: 12px;
+            color: Theme.text;
+            // Said below, once.
+            accessible-role: none;
+        }
+    }
+    // Always there, so a screen reader hears its word come.
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 1px;
+        height: 1px;
+        accessible-role: text;
+        accessible-live-region: polite;
+        accessible-label: root.shown ? "Reconnecting" : "";
     }
 }

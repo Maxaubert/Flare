@@ -47,6 +47,20 @@ pub(crate) fn hidden_unavailable(opener: &str) -> String {
     format!("this session shows on {opener}; its panels cannot show there yet")
 }
 
+/// How long a remote tab's link is gone before the "Reconnecting" chip shows: a hiccup shows nothing.
+pub(crate) const RECONNECTING_AFTER_MS: u64 = 1000;
+
+/// The "Reconnecting" chip of the tab in front, and since when each remote tab's link is gone.
+#[derive(Default)]
+pub(crate) struct Reconnecting {
+    /// Per remote tab whose link was live and is gone: how many times it had been live, and when that was seen.
+    away: std::collections::HashMap<String, (u64, u64)>,
+    /// The chip is on the window.
+    pub(crate) shown: bool,
+    /// When the chip shows, while the tab in front waits for it.
+    pub(crate) due: Option<u64>,
+}
+
 /// A remote tab's fitted conversation view (remote sessions PR 7, rule 1193): what the host last said of each remote
 /// tab, the tabs whose live terminal was taken back here, and what the window shows.
 #[derive(Default)]
@@ -764,6 +778,45 @@ impl AppCtl {
                 self.notify_silence(&id);
             }
         }
+    }
+
+    /// The "Reconnecting" chip: over the tab in front once its link was live and has been gone for
+    /// [`RECONNECTING_AFTER_MS`], until it is live again. A tab that never connected has its own look, a tab whose
+    /// session ended is not coming back, and a machine that does not respond has its red line (rule 1613): none of
+    /// them has the chip. True when it came or went.
+    pub(crate) fn sync_reconnecting(&mut self) -> bool {
+        use flare_term::remote_pty::LinkState;
+        let now = self.now();
+        let old = std::mem::take(&mut self.reconnecting.away);
+        // Every remote tab, not the front one alone: a tab that has been away behind it shows the chip when picked.
+        for t in &self.model.state.tabs {
+            let Some(l) = self.model.remote_live(&t.id) else {
+                continue;
+            };
+            let gone = matches!(l.link(), LinkState::Down | LinkState::Connecting);
+            let lives = l.lives();
+            if gone && lives > 0 && !l.silent() {
+                let since = old
+                    .get(&t.id)
+                    .filter(|(n, _)| *n == lives)
+                    .map_or(now, |(_, since)| *since);
+                self.reconnecting.away.insert(t.id.clone(), (lives, since));
+            }
+        }
+        let at = self
+            .model
+            .active_shell()
+            .filter(|_| !self.skeleton.get())
+            .and_then(|t| self.reconnecting.away.get(&t.id))
+            .map(|(_, since)| since + RECONNECTING_AFTER_MS);
+        let shown = at.is_some_and(|t| now >= t);
+        self.reconnecting.due = at.filter(|_| !shown);
+        let changed = shown != self.reconnecting.shown;
+        self.reconnecting.shown = shown;
+        if changed && let Some(app) = self.app() {
+            app.set_reconnecting(shown);
+        }
+        changed
     }
 
     /// A remote tab's link and the agent its host last named, for dictation. None for a tab that runs here.

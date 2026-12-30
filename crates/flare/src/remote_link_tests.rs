@@ -2031,6 +2031,60 @@ fn the_link_speaks_the_remote_protocol_over_a_stdio_wire() {
 
 // ---- remote sessions PR 4: the host's status of the tab ----
 
+/// The "Reconnecting" chip follows the link, so the window is woken when the link breaks, when it is live again and when
+/// the session ends; the tries of a link that is down are quiet. This host has no `remote.status`, so nothing else wakes
+/// the window.
+#[test]
+fn the_window_is_woken_as_the_link_breaks_returns_and_ends() {
+    let host = FakeHost::default();
+    let woke = Arc::new(AtomicU64::new(0));
+    let w2 = Arc::clone(&woke);
+    let live = flare_term::remote_pty::RemoteLive::new(None, 0, None);
+    let sp = RemoteSpawner::new(
+        Arc::new(FakeConnector {
+            host: host.clone(),
+            conns: AtomicU64::new(1),
+        }),
+        fast(),
+    )
+    .with_wake(Arc::new(move || {
+        w2.fetch_add(1, Ordering::SeqCst);
+    }));
+    let spec = SpawnSpec {
+        exe: String::new(),
+        args: Vec::new(),
+        cwd: "/work/p".into(),
+        env: Vec::new(),
+        cols: 80,
+        rows: 24,
+        remote: Some(RemoteSpec {
+            machine: "mac".into(),
+            folder: "/work/p".into(),
+            resume: None,
+            past: None,
+            live: live.clone(),
+        }),
+    };
+    let _pty = sp.spawn(&spec).unwrap();
+    let woken = || woke.load(Ordering::SeqCst);
+    wait_for("the link", || {
+        live.link() == LinkState::Live && woken() == 1
+    });
+    assert_eq!(live.lives(), 1);
+    lk(&host).refuse = true;
+    host.cut();
+    wait_for("the wake of the break", || woken() == 2);
+    assert_ne!(live.link(), LinkState::Live);
+    std::thread::sleep(Duration::from_millis(100)); // sync-ok: test code only, some tries go by
+    assert_eq!(woken(), 2, "the tries are quiet");
+    lk(&host).refuse = false;
+    wait_for("the wake of the new link", || woken() == 3);
+    assert_eq!((live.link(), live.lives()), (LinkState::Live, 2));
+    lk(&host).tabs.remove("h1");
+    wait_for("the wake of the end", || woken() == 4);
+    assert_eq!(live.link(), LinkState::Ended);
+}
+
 /// Rule 294: the link polls `remote.status`, hands the window a change of its own host tab's words and wakes it; the
 /// same words again are no news, and a reconnect hands them on once more (the hub applies only a new word).
 #[test]

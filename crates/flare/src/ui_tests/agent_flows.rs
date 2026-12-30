@@ -39,6 +39,7 @@ use crate::{AppWindow, MarkMotion, TabRow};
 
 mod convo_flows;
 mod ended_flows;
+mod reconnecting;
 mod remote_flows;
 mod remote_words;
 mod review_flows;

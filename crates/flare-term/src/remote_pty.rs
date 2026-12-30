@@ -73,6 +73,8 @@ struct LiveInner {
     open_id: Mutex<Option<String>>,
     seq: AtomicU64,
     state: AtomicU8,
+    /// How many times the link went live: 0 is a tab that never connected yet.
+    lives: AtomicU64,
     /// The host's newest status of the tab that the window has not taken yet (remote sessions PR 4).
     status: Mutex<Option<HostStatus>>,
     /// The window's question mark is out of step with the host's last word: the next status is wanted even if it says
@@ -315,7 +317,16 @@ impl RemoteLive {
     }
 
     pub fn set_link(&self, s: LinkState) {
+        // Before the state, so who reads a link that broke reads the count of that outage.
+        if s == LinkState::Live {
+            self.0.lives.fetch_add(1, Ordering::SeqCst);
+        }
         self.0.state.store(s.code(), Ordering::SeqCst);
+    }
+
+    /// How many times the link went live (0: this tab never connected yet).
+    pub fn lives(&self) -> u64 {
+        self.0.lives.load(Ordering::SeqCst)
     }
 
     /// The link heard a new status of the tab from the host (it keeps only the newest until the window takes it).
@@ -1944,7 +1955,11 @@ mod tests {
         let a = RemoteLive::new(Some("t1".into()), 7, None);
         let b = a.clone();
         b.set_seq(9);
+        b.set_link(LinkState::Connecting);
+        b.set_link(LinkState::Down);
+        assert_eq!(a.lives(), 0, "it never connected");
         b.set_link(LinkState::Live);
+        assert_eq!(a.lives(), 1);
         assert_eq!(a.seq(), 9);
         assert_eq!(a.link(), LinkState::Live);
         assert_eq!(a, b);
