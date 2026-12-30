@@ -4616,3 +4616,11 @@ User doc: `docs/quick-view.md`.
 - **No number.** A few words say why, such as "Sign in again", "No weekly limit" or "Usage is off".
 - **When Flare asks.** Only while the menu, the popover or the page shows, one account at a time and never twice in a
   minute. With the usage turned off in Settings > Agents the page asks nothing (rules 2210 and 2211).
+## A linked computer's agent asks for a browser page: the host's half, 2026-12-29
+
+- **Off for now.** No Flare says yet that it takes such calls, so the agent of a hidden session hears what it always
+  heard.
+- **Once a viewer says it takes them,** the agent's own browser calls go to the computer where the person looks at the
+  tab, in order and each once. The answer comes back with its picture (rules 2086 to 2091).
+- **A viewer that is silent or gone holds nobody.** The agent hears whether nothing was done or whether it may have
+  happened. The protocol is in `docs/surfaces/protocol.md`.

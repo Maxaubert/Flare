@@ -232,6 +232,17 @@ pub mod testwire {
     pub struct MemWire {
         pub rx: Arc<Mutex<Half>>,
         pub tx: Arc<Mutex<Half>>,
+        /// Shared by the clones of this end.
+        _open: Arc<OpenEnd>,
+    }
+
+    /// Closes an end when its last clone is dropped, as a pipe's is: the other end reads its end.
+    struct OpenEnd(Arc<Mutex<Half>>);
+
+    impl Drop for OpenEnd {
+        fn drop(&mut self) {
+            self.0.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
+        }
     }
 
     pub fn pair() -> (MemWire, MemWire) {
@@ -241,8 +252,13 @@ pub mod testwire {
             MemWire {
                 rx: a.clone(),
                 tx: b.clone(),
+                _open: Arc::new(OpenEnd(b.clone())),
             },
-            MemWire { rx: b, tx: a },
+            MemWire {
+                rx: b,
+                tx: a.clone(),
+                _open: Arc::new(OpenEnd(a)),
+            },
         )
     }
 

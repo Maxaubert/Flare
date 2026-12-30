@@ -41,6 +41,8 @@ use crate::appctl::{Post, UiMsg};
 
 #[path = "ctl_device.rs"]
 mod device;
+#[path = "ctl_remote_web.rs"]
+mod remote_web;
 
 /// The most text `view.text` takes, and so the most a panel shows of it (the same 4 MB a file gets).
 pub const TEXT_MAX: usize = preview::TEXT_CAP;
@@ -748,7 +750,7 @@ pub struct AppDispatcher {
     decor_plugin_rate: Mutex<HashMap<String, flare_ctl::session::Bucket>>,
     /// `sidebar.set` per section and `actions.set` per plugin (design 13), spent here like the decor limit.
     surface_rate: Mutex<HashMap<String, flare_ctl::session::Bucket>>,
-    /// The decor limit's clock (a test passes a still one).
+    /// The clock of the decor limit and of the browser calls in remote tabs (a test passes its own).
     clock: fn() -> Instant,
     /// Remote sessions (PR 2): the bridge key and the tabs remote viewers follow. Without it no token is the bridge and
     /// the `remote.*` methods are neither listed nor answered.
@@ -2924,6 +2926,38 @@ fn size_param(params: &Value) -> Result<Option<NavTo>, CtlError> {
     Ok(Some(NavTo::Size { size, rotated }))
 }
 
+/// Where `browser.navigate` goes: exactly one of `url`, `action` and `size`.
+fn nav_param(params: &Value) -> Result<NavTo, CtlError> {
+    let url = str_param(params, "url")?;
+    let action = str_param(params, "action")?;
+    Ok(match (url, action, size_param(params)?) {
+        (Some(u), None, None) => NavTo::Url(web_url(u)?),
+        (None, Some("back"), None) => NavTo::Back,
+        (None, Some("forward"), None) => NavTo::Forward,
+        (None, Some("reload"), None) => NavTo::Reload,
+        (None, None, Some(size)) => size,
+        (None, Some(_), None) => {
+            return Err(CtlError::new(
+                code::BAD_PARAMS,
+                "action is back, forward or reload",
+            ));
+        }
+        _ => {
+            return Err(CtlError::new(
+                code::BAD_PARAMS,
+                "give exactly one of url, action or size",
+            ));
+        }
+    })
+}
+
+/// The address of a `browser.open`, vetted.
+fn open_param(params: &Value) -> Result<String, CtlError> {
+    let url = str_param(params, "url")?
+        .ok_or_else(|| CtlError::new(code::BAD_PARAMS, "url is required"))?;
+    web_url(url)
+}
+
 /// The `ref` param: the short name a look gave an element (`e12`).
 fn ref_param(params: &Value) -> Result<Option<String>, CtlError> {
     match str_param(params, "ref")? {
@@ -3469,13 +3503,18 @@ impl AppDispatcher {
                 let max = remote::output_max(count_param(params, "max", false)?);
                 let (_, tail) = host.followed(&tab).ok_or_else(no_tab)?;
                 let r = tail.read(since, max);
-                Ok(json!({
+                let mut v = json!({
                     "tab": tab,
                     "from": r.from,
                     "to": r.to,
                     "data": b64.encode(&r.data),
                     "gap": r.gap,
-                }))
+                });
+                // The viewer hears here that its browser is asked for; it is there only while there is something to say.
+                if let Some(web) = host.web().news(&tab, (self.clock)()) {
+                    v["web"] = web;
+                }
+                Ok(v)
             }
             Method::RemoteSnapshot => {
                 only_fields(params, &["tab", "styled"], "remote.snapshot")?;
@@ -3544,6 +3583,9 @@ impl AppDispatcher {
             Method::RemoteConvo => self.remote_convo(host, params),
             Method::RemoteFetch => self.remote_fetch(host, params),
             Method::RemotePut => remote_put(host, params),
+            Method::RemoteWebReady | Method::RemoteWebTake | Method::RemoteWebAnswer => {
+                self.remote_web_call(host, ctx, method, params)
+            }
             _ => Err(CtlError::new(code::INTERNAL, "not a remote method")),
         }
     }
@@ -3997,6 +4039,10 @@ impl AppDispatcher {
         {
             return Err(CtlError::new(code::RATE_LIMITED, over.why()));
         }
+        // The browser of a hidden session is on the computer that shows it, when its viewer takes such calls.
+        if let Some(answer) = self.forward_web(ctx, method, &params) {
+            return answer;
+        }
         match method {
             // A plugin that holds `tabs` sees every tab, with what its agent is doing (plugins phase 3).
             Method::TabsList
@@ -4175,9 +4221,7 @@ impl AppDispatcher {
             }
             Method::BrowserOpen => {
                 let tab = Self::tab_of_call(ctx)?;
-                let url = str_param(&params, "url")?
-                    .ok_or_else(|| CtlError::new(code::BAD_PARAMS, "url is required"))?;
-                let url = web_url(url)?;
+                let url = open_param(&params)?;
                 self.ask_until(
                     CtlOp::BrowserOpen {
                         tab,
@@ -4190,27 +4234,7 @@ impl AppDispatcher {
             }
             Method::BrowserNavigate => {
                 let tab = Self::tab_of_call(ctx)?;
-                let url = str_param(&params, "url")?;
-                let action = str_param(&params, "action")?;
-                let to = match (url, action, size_param(&params)?) {
-                    (Some(u), None, None) => NavTo::Url(web_url(u)?),
-                    (None, Some("back"), None) => NavTo::Back,
-                    (None, Some("forward"), None) => NavTo::Forward,
-                    (None, Some("reload"), None) => NavTo::Reload,
-                    (None, None, Some(size)) => size,
-                    (None, Some(_), None) => {
-                        return Err(CtlError::new(
-                            code::BAD_PARAMS,
-                            "action is back, forward or reload",
-                        ));
-                    }
-                    _ => {
-                        return Err(CtlError::new(
-                            code::BAD_PARAMS,
-                            "give exactly one of url, action or size",
-                        ));
-                    }
-                };
+                let to = nav_param(&params)?;
                 self.ask_until(
                     CtlOp::BrowserNavigate {
                         tab,
@@ -4328,7 +4352,10 @@ impl AppDispatcher {
             | Method::RemoteFetch
             | Method::RemotePut
             | Method::RemoteFind
-            | Method::RemoteCompact => self.remote_call(ctx, method, &params),
+            | Method::RemoteCompact
+            | Method::RemoteWebReady
+            | Method::RemoteWebTake
+            | Method::RemoteWebAnswer => self.remote_call(ctx, method, &params),
             Method::OpenRemoteSession => self.open_remote(ctx, &params),
             Method::OpenClaudeHere => self.open_claude(ctx, &params),
             Method::SessionsList => self.sessions_list(ctx, &params),
@@ -8936,6 +8963,370 @@ mod tests {
             (none["entries"].clone(), none["reset"].clone()),
             (json!([]), json!(true))
         );
+    }
+
+    // ---- the browser panel in remote tabs, host side ------------------------------------------------------------
+
+    /// Every call of the agent that can go to the viewer, with params that pass, and some that cannot.
+    fn web_calls() -> Vec<(Method, Value)> {
+        vec![
+            (
+                Method::BrowserOpen,
+                json!({"url": "http://localhost:5173/"}),
+            ),
+            (Method::BrowserNavigate, json!({"action": "reload"})),
+            (Method::BrowserLook, json!({})),
+            (Method::BrowserClick, json!({"ref": "e1"})),
+            (Method::BrowserType, json!({"text": "hi", "ref": "e2"})),
+            (
+                Method::BrowserPress,
+                json!({"key": "a", "modifiers": ["Control"]}),
+            ),
+            (Method::BrowserScroll, json!({"dy": 10})),
+            (Method::BrowserWait, json!({"ms": 1})),
+            (Method::BrowserEval, json!({"expression": "1"})),
+            (
+                Method::BrowserPoint,
+                json!({"x": 1, "y": 2, "label": "here"}),
+            ),
+            (Method::PanelClose, json!({})),
+            (Method::PanelState, json!({"tool": true})),
+        ]
+    }
+
+    /// [`remote_rig`] with a clock that goes, so a call that gets no answer ends and a failed test does not hang.
+    fn web_rig() -> (
+        AppDispatcher,
+        Arc<Mutex<Vec<String>>>,
+        Arc<crate::remote_host::RemoteHost>,
+    ) {
+        let (mut d, ops, host) = remote_rig();
+        d.clock = Instant::now;
+        (d, ops, host)
+    }
+
+    /// Waits until the tab's viewer hears that a call waits, and takes it.
+    fn take_one(d: &AppDispatcher, conn: u64) -> Value {
+        let end = Instant::now() + Duration::from_secs(5);
+        loop {
+            let v = d
+                .call(
+                    &bridge(conn),
+                    Method::RemoteWebTake,
+                    json!({"tab": "tab-1"}),
+                )
+                .expect("this connection takes the calls");
+            if let Some(c) = v["calls"].get(0) {
+                return c.clone();
+            }
+            assert!(Instant::now() < end, "no call came");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn web_ready(d: &AppDispatcher, conn: u64, on: bool) -> Result<Value, CtlError> {
+        d.call(
+            &bridge(conn),
+            Method::RemoteWebReady,
+            json!({"tab": "tab-1", "on": on}),
+        )
+    }
+
+    /// No viewer says it takes browser calls yet, so an agent in a hidden tab a viewer follows hears exactly what it
+    /// hears with no remote host at all: each call reaches the window as the same op, with the same answer. So it does
+    /// again once a viewer that was ready is no more, and `remote.output` has no word of it.
+    #[test]
+    fn with_no_ready_viewer_a_hidden_tabs_agent_hears_what_it_always_heard() {
+        let refuse = |op: &CtlOp| Err(CtlError::new(code::UNAVAILABLE, format!("{op:?}")));
+        let plain = rig(refuse, false, &[]);
+        let r = rig(refuse, false, &[]);
+        let host = crate::remote_host::RemoteHost::with_key("k".into());
+        let d = r.d.with_remote(Arc::clone(&host));
+        a_followed_tab(&host, "tab-1", 1);
+        let agent = ctx(Some("tab-1"), Grant::Agent { eval: true });
+        let told = |d: &AppDispatcher| -> Vec<_> {
+            web_calls()
+                .into_iter()
+                .chain([
+                    (Method::BrowserOpen, json!({"url": "file:///x"})),
+                    // Too long for a viewer, not for this window.
+                    (
+                        Method::BrowserPress,
+                        json!({"key": "a", "modifiers": vec!["Shift"; 100_000]}),
+                    ),
+                ])
+                .map(|(m, p)| {
+                    let e = d.call(&agent, m, p).expect_err("the window refuses");
+                    (m.name(), e.code, e.message)
+                })
+                .collect()
+        };
+        let want = told(&plain.d);
+        assert_eq!(told(&d), want);
+        web_ready(&d, 1, true).unwrap();
+        web_ready(&d, 1, false).unwrap();
+        assert_eq!(told(&d), want);
+        assert_eq!(r.ops.lock().unwrap()[..13], plain.ops.lock().unwrap()[..]);
+        let out = d
+            .call(
+                &bridge(1),
+                Method::RemoteOutput,
+                json!({"tab": "tab-1", "since": 0}),
+            )
+            .unwrap();
+        let mut keys: Vec<&String> = out.as_object().unwrap().keys().collect();
+        keys.sort();
+        assert_eq!(keys, ["data", "from", "gap", "tab", "to"]);
+    }
+
+    /// With a ready viewer each call goes there and not to the window: the method's own fields and nothing else of this
+    /// computer, and the viewer's answer is the agent's.
+    #[test]
+    fn a_ready_viewer_gets_the_agents_browser_calls_and_its_answer_is_the_agents() {
+        let (d, ops, host) = web_rig();
+        a_followed_tab(&host, "tab-1", 1);
+        web_ready(&d, 1, true).unwrap();
+        let agent = ctx(Some("tab-1"), Grant::Agent { eval: true });
+        for (m, p) in web_calls() {
+            let mut sent = p.clone();
+            sent["cwd"] = json!("C:\\work\\secret");
+            let answer = std::thread::scope(|s| {
+                let call = s.spawn(|| d.call(&agent, m, sent));
+                let c = take_one(&d, 1);
+                assert_eq!((c["method"].as_str(), &c["params"]), (Some(m.name()), &p));
+                let left = c["left_ms"].as_u64().unwrap();
+                let most = if m.name().starts_with("panel.") {
+                    10_000
+                } else {
+                    55_000
+                };
+                assert!(left <= most && left > most - 8_000, "{} {left}", m.name());
+                let v = d
+                    .call(
+                        &bridge(1),
+                        Method::RemoteWebAnswer,
+                        json!({
+                            "tab": "tab-1", "id": c["id"], "part": 0, "parts": 1,
+                            "text": json!({"result": {"did": m.name()}}).to_string(),
+                        }),
+                    )
+                    .unwrap();
+                assert_eq!(v, json!({"tab": "tab-1", "id": c["id"], "wanted": false}));
+                call.join().unwrap()
+            });
+            assert_eq!(answer.unwrap(), json!({"did": m.name()}));
+        }
+        // A wrong call is refused here, and the viewer hears nothing of it.
+        for (m, p) in [
+            (Method::BrowserOpen, json!({"url": "file:///x"})),
+            (Method::BrowserNavigate, json!({})),
+            (Method::BrowserClick, json!({"ref": "e1", "x": 1})),
+            (Method::BrowserPoint, json!({})),
+            (
+                Method::BrowserPress,
+                json!({"key": "a", "modifiers": vec!["Shift"; 100_000]}),
+            ),
+        ] {
+            assert_eq!(code_of(d.call(&agent, m, p)), code::BAD_PARAMS);
+        }
+        assert!(host.web().news("tab-1", Instant::now()).is_none());
+        assert!(ops.lock().unwrap().is_empty(), "the window heard nothing");
+    }
+
+    /// Rule 1306: a plugin that names the tab must not learn that its session exists, so its calls never go to the
+    /// viewer. Neither do the agent's other panels, its hooks' own questions, or a script while the switch here is off.
+    #[test]
+    fn only_the_agents_own_browser_calls_go_to_the_viewer() {
+        let (d, ops, host) = web_rig();
+        a_followed_tab(&host, "tab-1", 1);
+        web_ready(&d, 1, true).unwrap();
+        let plugin = Grant::Mod {
+            id: "demo".into(),
+            permissions: Permission::ALL.to_vec(),
+            plugin: true,
+        };
+        let mut calls: Vec<(Grant, Method, Value)> = web_calls()
+            .into_iter()
+            .map(|(m, p)| (plugin.clone(), m, p))
+            .collect();
+        let agent = |m, p| (Grant::agent(), m, p);
+        calls.extend([
+            agent(Method::PanelState, json!({})),
+            agent(Method::PanelState, json!({"tool": true, "context": true})),
+            agent(Method::PanelState, json!({"tool": "yes"})),
+            agent(
+                Method::PanelOpen,
+                json!({"kind": "web", "url": "https://a.example/"}),
+            ),
+            agent(Method::ViewText, json!({"text": "hi"})),
+            agent(Method::BrowserEval, json!({"expression": "1"})),
+        ]);
+        let want = calls.len();
+        for (g, m, p) in calls {
+            let mut c = ctx(Some("tab-1"), g);
+            c.conn = 0;
+            d.call(&c, m, p).expect("the window answers");
+        }
+        assert_eq!(ops.lock().unwrap().len(), want);
+        // An agent of another tab is not this tab's.
+        let other = ctx(Some("tab-2"), Grant::agent());
+        d.call(&other, Method::BrowserLook, json!({})).unwrap();
+        assert_eq!(ops.lock().unwrap().len(), want + 1);
+        assert!(host.web().news("tab-1", Instant::now()).is_none());
+    }
+
+    /// `remote.output` says that a call waits, and which ones to end once their agent went, on an answer with a gap too.
+    /// A viewer that lost the tab is told so by `take`, in another word than one that never had it.
+    #[test]
+    fn remote_output_says_what_the_viewers_browser_is_asked_for() {
+        let (d, _, host) = web_rig();
+        a_followed_tab(&host, "tab-1", 1);
+        assert_eq!(code_of(web_ready(&d, 2, true)), code::NO_TAB);
+        let take = |conn| {
+            d.call(
+                &bridge(conn),
+                Method::RemoteWebTake,
+                json!({"tab": "tab-1"}),
+            )
+        };
+        assert_eq!(code_of(take(1)), code::NO_TAB);
+        web_ready(&d, 1, true).unwrap();
+        // Another pooled connection polls (rule 286): the news is the tab's, not the connection's.
+        let web = |since: u64| {
+            let v = d
+                .call(
+                    &bridge(5),
+                    Method::RemoteOutput,
+                    json!({"tab": "tab-1", "since": since}),
+                )
+                .unwrap();
+            assert_eq!(v["gap"], since != 0);
+            v.get("web").cloned()
+        };
+        assert_eq!(web(0), None);
+        let agent = agent_in_tab();
+        std::thread::scope(|s| {
+            let call = s.spawn(|| d.call(&agent, Method::BrowserLook, json!({})));
+            while web(0).is_none() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(web(99), Some(json!({"waiting": 1})));
+            let id = take_one(&d, 1)["id"].clone();
+            assert_eq!(web(0), None);
+            agent.cancel.set();
+            assert_eq!(code_of(call.join().unwrap()), code::UNAVAILABLE);
+            let want = Some(json!({"waiting": 0, "cancel": [id]}));
+            assert_eq!((web(0), web(99)), (want.clone(), want));
+        });
+        a_followed_tab(&host, "tab-1", 2);
+        web_ready(&d, 2, true).unwrap();
+        // The one that lost the tab takes nothing back by leaving.
+        web_ready(&d, 1, false).unwrap();
+        assert_eq!(code_of(take(1)), code::BUSY);
+        assert!(take(2).is_ok());
+    }
+
+    #[test]
+    fn a_waiting_browser_call_ends_when_flare_quits_or_the_viewer_goes() {
+        let (d, _, host) = web_rig();
+        a_followed_tab(&host, "tab-1", 1);
+        let agent = agent_in_tab();
+        let end = |go: &dyn Fn()| {
+            web_ready(&d, 1, true).unwrap();
+            std::thread::scope(|s| {
+                let call = s.spawn(|| d.call(&agent, Method::BrowserLook, json!({})));
+                take_one(&d, 1);
+                go();
+                call.join().unwrap().unwrap_err().message
+            })
+        };
+        assert!(end(&|| d.client_gone(&bridge(1))).ends_with("look again"));
+        a_followed_tab(&host, "tab-1", 1);
+        assert_eq!(
+            end(&|| d.stopping.store(true, Ordering::SeqCst)),
+            "Flare is shutting down"
+        );
+    }
+
+    /// A viewer that went silent asks for nothing any more, so the agent's own worker looks at the time: with nobody to
+    /// take the call it ends after 8 s.
+    #[test]
+    fn a_browser_call_ends_by_itself_when_the_viewer_is_silent() {
+        /// The time of the call, and 8 s later at every look after it.
+        fn jumps() -> Instant {
+            static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            let later = ASKED.swap(true, Ordering::SeqCst);
+            still() + Duration::from_secs(if later { 8 } else { 0 })
+        }
+        let (mut d, _, host) = web_rig();
+        d.clock = jumps;
+        a_followed_tab(&host, "tab-1", 1);
+        web_ready(&d, 1, true).unwrap();
+        let agent = agent_in_tab();
+        let cancel = agent.cancel.clone();
+        // So a call that never ends fails the test and does not hang it.
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(5));
+            cancel.set();
+        });
+        let e = d.call(&agent, Method::BrowserLook, json!({})).unwrap_err();
+        assert!(e.message.ends_with("nothing was done"), "{}", e.message);
+    }
+
+    /// Wrong params are `bad_params`, and nothing these methods answer closes the connection that follows the tab.
+    #[test]
+    fn the_viewers_browser_methods_check_their_params() {
+        let (d, _, host) = web_rig();
+        a_followed_tab(&host, "tab-1", 1);
+        web_ready(&d, 1, true).unwrap();
+        for (m, p) in [
+            (Method::RemoteWebReady, json!({"tab": "tab-1"})),
+            (Method::RemoteWebReady, json!({"tab": "tab-1", "on": 1})),
+            (Method::RemoteWebReady, json!({"on": true})),
+            (
+                Method::RemoteWebReady,
+                json!({"tab": "tab-1", "on": true, "eval": true}),
+            ),
+            (Method::RemoteWebTake, json!({"tab": "tab-1", "max": 1})),
+            (
+                Method::RemoteWebAnswer,
+                json!({"tab": "tab-1", "id": "x", "part": 0, "parts": 1, "text": "", "more": 1}),
+            ),
+            (
+                Method::RemoteWebAnswer,
+                json!({"tab": "tab-1", "id": "", "part": 0, "parts": 1, "text": ""}),
+            ),
+            (
+                Method::RemoteWebAnswer,
+                json!({"tab": "tab-1", "part": 0, "parts": 1, "text": ""}),
+            ),
+            (
+                Method::RemoteWebAnswer,
+                json!({"tab": "tab-1", "id": "x".repeat(65), "part": 0, "parts": 1, "text": ""}),
+            ),
+            (
+                Method::RemoteWebAnswer,
+                json!({"tab": "tab-1", "id": "x", "part": -1, "parts": 1, "text": ""}),
+            ),
+            (
+                Method::RemoteWebAnswer,
+                json!({"tab": "tab-1", "id": "x", "part": 0, "parts": 1}),
+            ),
+        ] {
+            assert_eq!(
+                code_of(d.call(&bridge(1), m, p.clone())),
+                code::BAD_PARAMS,
+                "{p}"
+            );
+        }
+        let v = d
+            .call(
+                &bridge(1),
+                Method::RemoteWebAnswer,
+                json!({"tab": "tab-1", "id": "x", "part": 9, "parts": 1, "text": "?"}),
+            )
+            .expect("a call that is over is no error");
+        assert_eq!(v["wanted"], false);
     }
 
     // ---- device panel PR 5: the agent's `device.*` ---------------------------------------------------------------
