@@ -12780,3 +12780,34 @@ goes (`UiMsg::AccountsPage`), also when a search opened it. Native: `appctl/acco
 `with_the_usage_off_the_accounts_page_asks_nothing_and_says_so` (`ui_tests/settings_live.rs`),
 `the_accounts_page_never_hurries_a_source_whose_usage_is_off` and `the_accounts_page_never_asks_agys_credits`
 (`quickview_tests.rs`). Source: the owner, 2026-12-29.
+2080. **A linked computer's browser reaches this PC through nothing.** Every connection of it goes to Flare's SOCKS5
+proxy for that computer (`flare_surfaces::hostproxy`). `localhost` in any spelling, private addresses and local names go
+through ssh, as the host sees them. A public name goes direct to an address that was looked up once and checked here. A
+public name that leads to a private address, this PC or a device beside it (the same /64, or the same /24) is refused
+and never sent to the host. 169.254.0.0/16 and the other places where a cloud computer gives out its keys are refused.
+When ssh or the proxy is gone, the page fails. Held by the tests in `hostproxy.rs` and
+`crates/flare-surfaces/tests/hostproxy.rs`, and in a real WebView2 by
+`everything_a_page_asks_of_localhost_goes_through_the_socks_proxy`, `no_name_is_looked_up_beside_the_proxy` and
+`a_browser_whose_ssh_or_proxy_is_gone_never_turns_to_this_pc`. Source: the plan of the browser in remote tabs,
+2026-12-28.
+2081. **The host's ssh is never asked for `localhost` by the browser's proxy.** Windows' ssh stops at `::1` and never
+tries `127.0.0.1` (measured with OpenSSH 9.5, 2026-12-28). The proxy asks for each loopback address itself, the one the
+page named first and `::1` for a name. Held by `a_server_on_one_loopback_address_of_the_host_is_found` and
+`two_servers_on_one_port_of_the_host_are_told_apart`. Source: the plan of the browser in remote tabs, 2026-12-28.
+2082. **A linked computer's browser never signs in to Windows on its own.** As it comes, WebView2 answers NTLM and
+Negotiate from `localhost` with no question, and an empty `--auth-server-allowlist` changes nothing (measured on runtime
+159, 2026-12-28). The list must name a server that does not exist (`flare.invalid`). Held by
+`no_server_gets_a_windows_sign_in`, which first shows that a list with `*` signs in on every name and in every way it
+checks. Source: the plan of the browser in remote tabs, 2026-12-28.
+2083. **One ssh for each linked computer carries every port and every page.** It starts on a thread of its own, once for
+everyone who asks, and only while a page of that computer is open. It closes 30 s after the last page. A failed start is
+the answer for 5 s, and an ssh that ended is opened again. The computer is its id with its host key, or with its ssh
+target and port when it has none. Held by the tests in `host_tunnels.rs`. Source: the plan of the browser in remote
+tabs, 2026-12-28.
+2084. **A quiet connection to the host stays, and a left one goes.** A tunnel to the host has no idle limit while both
+sides are open, so a dev server's web socket does not drop. Once one side has ended the limit counts, and a write that
+the host takes nothing of has the limit from the start. On Windows each copied socket handle needs its own read time.
+Held by `a_quiet_connection_to_the_host_is_not_closed`,
+`a_silent_server_does_not_keep_the_tunnel_of_a_browser_that_left` and
+`a_stuck_upload_does_not_keep_the_tunnel_of_a_browser_that_left`. Source: the plan of the browser in remote tabs,
+2026-12-28.

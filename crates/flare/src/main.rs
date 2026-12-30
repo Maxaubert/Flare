@@ -72,6 +72,7 @@ mod help_ctl;
 mod hidden_start;
 mod host;
 mod host_os;
+mod host_tunnels;
 mod host_wake;
 mod ime;
 mod keymap;

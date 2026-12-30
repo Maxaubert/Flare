@@ -18,7 +18,7 @@ use std::io::{self, Read, Write};
 use std::net::{
     IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket,
 };
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -93,11 +93,25 @@ pub fn port() -> Result<u16, String> {
 
 /// Starts a proxy on `127.0.0.1` with a port the system picks and answers that port. It runs until the process ends.
 pub fn start(rule: Rule, limits: Limits) -> io::Result<u16> {
+    listen(
+        "flare-netwall",
+        limits.connections,
+        Arc::new(move |client| serve(client, &rule, limits)),
+    )
+}
+
+/// Listens on `127.0.0.1` with a port the system picks and gives each connection to `serve` on a thread of its own, at
+/// most `connections` at once; answers the port. It runs until the process ends. `name` names its threads.
+pub(crate) fn listen(
+    name: &'static str,
+    connections: usize,
+    serve: Arc<dyn Fn(TcpStream) + Send + Sync>,
+) -> io::Result<u16> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let port = listener.local_addr()?.port();
     let live = Arc::new(AtomicUsize::new(0));
     std::thread::Builder::new()
-        .name("flare-netwall".into())
+        .name(name.into())
         .spawn(move || {
             for conn in listener.incoming() {
                 let Ok(stream) = conn else {
@@ -105,19 +119,19 @@ pub fn start(rule: Rule, limits: Limits) -> io::Result<u16> {
                     std::thread::sleep(Duration::from_millis(20)); // sync-ok: the proxy's own accept thread
                     continue;
                 };
-                if live.fetch_add(1, Ordering::SeqCst) >= limits.connections {
+                if live.fetch_add(1, Ordering::SeqCst) >= connections {
                     live.fetch_sub(1, Ordering::SeqCst);
                     continue;
                 }
                 let slot = Slot(Arc::clone(&live));
-                let rule = Arc::clone(&rule);
+                let serve = Arc::clone(&serve);
                 // A thread that could not start drops its slot and its stream with the closure.
                 let _ = std::thread::Builder::new()
-                    .name("flare-netwall-conn".into())
+                    .name(format!("{name}-conn"))
                     .stack_size(128 * 1024)
                     .spawn(move || {
                         let _slot = slot;
-                        serve(stream, &rule, limits);
+                        serve(stream);
                     });
             }
         })?;
@@ -170,7 +184,7 @@ fn serve(mut client: TcpStream, rule: &Rule, limits: Limits) {
     {
         return;
     }
-    relay(client, upstream, limits.idle);
+    relay(client, upstream, limits.idle, true);
 }
 
 /// Answers `answer` and closes.
@@ -236,6 +250,8 @@ fn connect_target(head: &[u8]) -> Result<(String, u16), &'static [u8]> {
 struct Clock {
     start: Instant,
     last_ms: AtomicU64,
+    /// Whether a quiet tunnel is closed now: from the start, or once one side has ended.
+    limited: AtomicBool,
 }
 
 impl Clock {
@@ -250,21 +266,28 @@ impl Clock {
     }
 }
 
-/// Copies both ways until both sides have closed, one fails, or nothing moved for `idle`.
-fn relay(client: TcpStream, upstream: TcpStream, idle: Duration) {
+/// Copies both ways until both sides have closed, one fails, or nothing moved for `idle`. With `limited` false a quiet
+/// tunnel stays while both sides are open, and the limit counts from the end of the first of them: a server that never
+/// notices that the browser left does not keep its tunnel.
+pub(crate) fn relay(client: TcpStream, upstream: TcpStream, idle: Duration, limited: bool) {
     let (Ok(client2), Ok(upstream2)) = (client.try_clone(), upstream.try_clone()) else {
         return;
     };
     // Reads wake up this often to look at the shared clock (well inside `idle`, so a read that timed out and was tried
     // again is the usual path, and the tests take it too); a write that cannot finish in `idle` fails.
     let tick = (idle / 4).clamp(Duration::from_millis(10), Duration::from_secs(5));
-    for s in [&client, &upstream] {
+    // Each handle of its own: on Windows a copy does not get the times that are set after it was made.
+    for s in [&client, &upstream, &client2, &upstream2] {
         let _ = s.set_read_timeout(Some(tick));
-        let _ = s.set_write_timeout(Some(idle));
     }
+    // A server that takes no more of what the browser sent hides the browser's end behind it, so that write always has
+    // its limit. The other way needs none: a write to a browser that left fails.
+    let _ = upstream.set_write_timeout(Some(idle));
+    let _ = client2.set_write_timeout(limited.then_some(idle));
     let clock = Arc::new(Clock {
         start: Instant::now(),
         last_ms: AtomicU64::new(0),
+        limited: AtomicBool::new(limited),
     });
     let back = Arc::clone(&clock);
     let down = std::thread::Builder::new()
@@ -290,6 +313,9 @@ fn pipe(mut from: TcpStream, mut to: TcpStream, clock: &Clock, idle: Duration) {
         match from.read(&mut buf) {
             Ok(0) => {
                 let _ = to.shutdown(Shutdown::Write);
+                clock.touch();
+                // Its reader must see the touch above too, or a long quiet tunnel would end at once.
+                clock.limited.store(true, Ordering::Release);
                 return;
             }
             Ok(n) => {
@@ -304,7 +330,7 @@ fn pipe(mut from: TcpStream, mut to: TcpStream, clock: &Clock, idle: Duration) {
                     io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
                 ) =>
             {
-                if clock.idle() >= idle {
+                if clock.limited.load(Ordering::Acquire) && clock.idle() >= idle {
                     break;
                 }
             }

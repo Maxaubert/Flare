@@ -136,7 +136,7 @@ pub fn is_public_https(uri: &str) -> bool {
 }
 
 /// A name that stays on this PC or its network.
-fn local_name(name: &str) -> bool {
+pub(crate) fn local_name(name: &str) -> bool {
     let n = name.trim_end_matches('.').to_ascii_lowercase();
     n.is_empty()
         || n == "localhost"

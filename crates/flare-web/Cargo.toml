@@ -28,6 +28,10 @@ rustls.workspace = true
 
 [dev-dependencies]
 
+# The real-browser tests' HTTPS server (`tests/webview2_proxy`).
+[target.'cfg(windows)'.dev-dependencies]
+rustls.workspace = true
+
 # The web host tests' browser process and its CEF helper, run inside a dev bundle (macOS only; on Windows they only
 # say so).
 [[bin]]
