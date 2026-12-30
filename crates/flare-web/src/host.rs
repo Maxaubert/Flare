@@ -3436,7 +3436,11 @@ fn lead_over(webview: &ICoreWebView2, over: &Rc<Over>, sink: ViewSink) {
 /// The view's empty page goes to `over.to` and leaves no step in the history. Any other page sends the view nowhere: from
 /// a page of the server's own site it would be that site's own way.
 fn send_over(webview: &ICoreWebView2, over: &Rc<Over>, sink: ViewSink) {
-    let Some(url) = over.to.take() else { return };
+    let Some(url) = over.to.take() else {
+        // The person stopped it: the page before is there again.
+        over.step_off(webview);
+        return;
+    };
     // JSON is a string of a script too, whatever is in the address.
     let to = serde_json::Value::from(pdf_view(&url));
     let js = format!(
@@ -4273,8 +4277,11 @@ impl WebBackend for WebHost {
             return;
         }
         if let Some(l) = self.panel(tab) {
-            if let Some(v) = self.state.views.get(&slot) {
-                v.over.give_up();
+            match self.state.views.get(&slot) {
+                // The way over ends, and the page before the empty one comes back.
+                Some(v) if nav == Nav::Stop => drop(v.over.to.take()),
+                Some(v) => v.over.give_up(),
+                None => {}
             }
             // SAFETY: `webview` is a live COM object.
             let _ = unsafe {

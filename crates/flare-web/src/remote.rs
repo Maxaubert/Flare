@@ -154,14 +154,16 @@ pub struct Trail {
 }
 
 /// A sign-in may go back to the computer with no click, once. That is the right of the site it began on, and of the
-/// sites that it went on to by itself. A site that the person clicked on to has none: only what one of these sites sends
-/// goes back.
+/// sites that it went on to by itself, until the person is on any other site. That one has none, also when it sends the
+/// person to a site of the sign-in that sends them back: only what one of these sites sends goes to the computer.
 #[derive(Debug)]
 struct SignIn {
     /// The origin of the computer's page that sent the person there.
     back_to: String,
     /// The origins of the sign-in's own sites.
     sites: Vec<String>,
+    /// The person went on to another site: no more sites come to these.
+    left: bool,
 }
 
 impl Trail {
@@ -172,6 +174,7 @@ impl Trail {
             .map(|(back_to, site)| SignIn {
                 back_to,
                 sites: vec![site],
+                left: false,
             });
         Self {
             sign_in,
@@ -194,17 +197,21 @@ impl Trail {
             None => return crossing(side, g.to, false, None),
         };
         let sender = web_origin(sender);
-        let own = |s: &&mut SignIn| g.alone && sender.is_some_and(|o| s.sites.contains(&o));
-        let mut sign_in = self.sign_in.as_mut().filter(own);
-        let back_to = sign_in.as_ref().map(|s| s.back_to.as_str());
+        let own = |s: &SignIn| g.alone && sender.is_some_and(|o| s.sites.contains(&o));
+        let own = self.sign_in.as_ref().is_some_and(own);
+        let back_to = self.sign_in.as_ref().filter(|_| own);
+        let back_to = back_to.map(|s| s.back_to.as_str());
         let what = crossing(side, g.to, start == Start::Click, back_to);
         if what == Crossing::Stay
-            && start == Start::Itself
-            && let Some(s) = &mut sign_in
+            && let Some(s) = &mut self.sign_in
             && let Some(to) = web_origin(g.to)
             && !s.sites.contains(&to)
         {
-            s.sites.push(to);
+            if own && start == Start::Itself && !s.left {
+                s.sites.push(to);
+            } else {
+                s.left = true;
+            }
         }
         if what == Crossing::Cross {
             self.sign_in = None;
@@ -372,6 +379,21 @@ pub(crate) mod tests {
         // The other site sends the person back to the first.
         assert_eq!(goes(&mut t, 9, b, a, Itself), Stay);
         assert_eq!(goes(&mut t, 9, "", OWN, Itself), Cross);
+
+        // That other site gets no way of its own by a bounce off the first one: by its server, or by a page of it that
+        // posts a form back.
+        let mut t = sign_in();
+        assert_eq!(goes(&mut t, 1, a, b, Click), Stay);
+        assert_eq!(goes(&mut t, 2, b, a, Itself), Stay);
+        assert_eq!(goes(&mut t, 2, "", b, Itself), Stay);
+        assert_eq!(goes(&mut t, 3, b, OWN, Itself), Refuse, "by the server");
+        let mut t = sign_in();
+        assert_eq!(goes(&mut t, 1, a, b, Click), Stay);
+        assert_eq!(goes(&mut t, 2, b, a, Itself), Stay);
+        assert_eq!(goes(&mut t, 3, a, b, Itself), Stay);
+        assert_eq!(goes(&mut t, 4, b, OWN, Itself), Refuse, "by a page");
+        assert_eq!(goes(&mut t, 5, b, a, Itself), Stay);
+        assert_eq!(goes(&mut t, 6, a, OWN, Itself), Cross);
 
         // A sign-in that goes on by itself: redirects, then a script.
         let mut t = sign_in();

@@ -329,6 +329,22 @@ fn a_site_that_the_person_clicked_on_to_has_no_way_back_to_the_computer() {
     d.p.end();
 }
 
+/// A site that the person clicked on to gets no way back by going to the sign-in site, whose server sends it back to
+/// itself, as one does for any site that asks it who the person is.
+#[test]
+fn a_bounce_off_the_sign_in_site_gives_no_way_back_to_the_computer() {
+    let mut d = Desk::new();
+    let (a, b) = (d.public("login"), d.public("other"));
+    d.script(&format!("{a}/blank"));
+    d.p.is_at("t", &format!("{a}/blank"));
+    d.click(&format!("{b}/blank"));
+    let again = format!("{b}/blank?again");
+    d.script(&sent_on(&a, "to", &again));
+    d.p.is_at("t", &again);
+    d.refused("bounce");
+    d.p.end();
+}
+
 /// The way back is to the one page that the person came from, also for a public server that the computer's page sends the
 /// person to and that sends them on at once.
 #[test]
