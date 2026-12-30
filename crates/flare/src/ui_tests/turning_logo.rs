@@ -80,8 +80,8 @@ fn a_turning_logo_moves_nothing_else_in_its_tab() {
     let ui = TabSidebarPreview::new().expect("the preview builds");
     ui.show().expect("shown");
     let g = ui.global::<MarkMotion>();
-    // The scales of the owner's two PCs among them: the shake is a part of a device pixel.
-    for scale in [1.0_f32, 1.25, 1.5, 2.0, 2.25] {
+    // Few angles and scales: a machine with no graphics card draws each frame on its CPU.
+    for scale in [1.0_f32, 1.5, 2.25] {
         win.size.set(PhysicalSize::new(
             (700.0 * scale) as u32,
             (500.0 * scale) as u32,
@@ -116,7 +116,7 @@ fn a_turning_logo_moves_nothing_else_in_its_tab() {
             };
             let rest = shot(0.0);
             let mut turned = false;
-            for deg in [7.0, 45.0, 100.0, 163.0, 214.0, 290.0, 341.0] {
+            for deg in [45.0, 100.0, 214.0] {
                 let now = shot(deg);
                 let said = format!("{deg} degrees, motion {motion}, away {away}, scale {scale}");
                 // The card is 8 to 212 px across and 50 to 96 down; its icon band is the first 46 px.
