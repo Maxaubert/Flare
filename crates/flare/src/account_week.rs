@@ -7,7 +7,7 @@ use flare_settings::page::accounts::WeekLeft;
 use crate::account_limits::Who;
 use crate::quick_items::{FRESH_FOR_S, NONE, reset_text};
 use crate::usage_api::Failure;
-use crate::usage_feed::Window;
+use crate::usage_feed::{AgentKind, Window};
 
 /// At this much left, or less, the number is in the warning colour.
 pub const LOW_AT: u8 = 30;
@@ -34,6 +34,15 @@ pub fn left(used: f32) -> u8 {
         100
     } else {
         left.round().clamp(1.0, 99.0) as u8
+    }
+}
+
+/// How long a number of `ai` counts as fresh, in seconds. agy is asked every 5 minutes, so its number lasts until the
+/// next answer is in.
+fn fresh_for(ai: AgentKind) -> i64 {
+    match ai {
+        AgentKind::Agy => crate::agy_usage::EVERY_S + 60,
+        _ => FRESH_FOR_S,
     }
 }
 
@@ -90,8 +99,13 @@ pub fn week(w: &Who, k: Known, now_unix: i64, tz: &dyn Fn(i64) -> [i32; 7]) -> W
     if let Some((l, used)) = holds.and_then(|l| Some((l, l.used?))) {
         let left = left(used);
         let read = l.read_at.or(w.at);
-        let fresh = w.failed.is_none()
-            && read.is_some_and(|at| (0..=FRESH_FOR_S).contains(&now_unix.saturating_sub(at)));
+        let new =
+            read.is_some_and(|at| (0..=fresh_for(w.ai)).contains(&now_unix.saturating_sub(at)));
+        // A new number stands: the login may just have been renewed under the try. An old one hides that it is refused.
+        if !new && w.failed.is_some_and(|u| u.failure == Failure::Refused) {
+            return sign_in();
+        }
+        let fresh = new && w.failed.is_none();
         return WeekLeft {
             left: Some(left),
             tone: tone(left),
@@ -132,7 +146,7 @@ pub fn week(w: &Who, k: Known, now_unix: i64, tz: &dyn Fn(i64) -> [i32; 7]) -> W
 mod tests {
     use super::*;
     use crate::account_limits::Unread;
-    use crate::usage_feed::{AgentKind, NamedLimit};
+    use crate::usage_feed::NamedLimit;
 
     const NOW: i64 = 1_796_000_000;
 
@@ -253,6 +267,35 @@ mod tests {
             ..Known::default()
         };
         assert_eq!(at(&who(Some(26.0), 86_400, 10), off).left, Some(74));
+    }
+
+    /// A refused login says so once its last number is old; until then the number stands (the login may just have been
+    /// renewed under the try).
+    #[test]
+    fn a_refused_login_asks_to_sign_in_once_its_number_is_old() {
+        let refused = |ago| {
+            let mut w = who(Some(26.0), 86_400, ago);
+            w.failed = Some(Unread {
+                failure: Failure::Refused,
+                gone: false,
+            });
+            at(&w, Known::default())
+        };
+        assert_eq!((refused(120).left, refused(120).dim), (Some(74), true));
+        let old = refused(301);
+        assert_eq!((old.left, old.short.as_str()), (None, "Sign in again"));
+    }
+
+    /// agy is asked every 5 minutes: its number does not go dim for the seconds each answer takes.
+    #[test]
+    fn agys_number_stays_bright_between_two_answers() {
+        let agy = |ago| {
+            let mut w = who(Some(26.0), 86_400, ago);
+            w.ai = AgentKind::Agy;
+            at(&w, Known::default()).dim
+        };
+        assert!(!agy(crate::agy_usage::EVERY_S + 30));
+        assert!(agy(crate::agy_usage::EVERY_S + 61));
     }
 
     #[test]

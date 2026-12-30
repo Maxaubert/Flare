@@ -98,14 +98,14 @@ export component AccountStatus inherits Rectangle {
 component AccountWeek inherits Rectangle {
     in property <SetWeek> week;
     in property <string> of;
-    property <color> ink: root.week.dim ? Theme.dim : root.week.tone == 2 ? Theme.danger : root.week.tone == 1 ? Theme.warn : Theme.text;
-    property <color> fill: root.week.dim ? Theme.dim : root.week.tone == 2 ? Theme.danger : root.week.tone == 1 ? Theme.warn : Theme.text-soft;
+    property <color> ink: root.week.dim ? Theme.dim : root.week.tone == 2 ? Theme.danger : root.week.tone == 1 ? SettingsInk.warn : Theme.text;
+    property <color> fill: root.week.dim ? Theme.dim : root.week.tone == 2 ? Theme.danger : root.week.tone == 1 ? SettingsInk.warn : Theme.text-soft;
     // "100% left" fits; the bars of all rows end at the same place.
     property <length> words-w: 58px;
     property <bool> two: root.week.sub != "";
     property <length> line-y: root.two ? Px.snap(root.height / 2 - 17px) : Px.snap((root.height - 18px) / 2);
     accessible-role: text;
-    accessible-label: "Weekly limit of " + root.of + ": " + root.week.spoken + (root.week.left >= 0 && root.week.sub != "" ? ". " + root.week.sub : "");
+    accessible-label: "Weekly limit of " + root.of + ": " + root.week.spoken;
     if root.week.meter: Rectangle {
         x: 0px;
         y: Px.snap(root.line-y + 6.5px);
@@ -351,6 +351,12 @@ export component SetAccountRow inherits Rectangle {
         width: AccountCols.plan(root.width) - AccountCols.ai(root.width) - 8px;
         y: 0px;
         height: root.main-h;
+        // The logo alone says its AI's name to a screen reader.
+        if root.narrow: Rectangle {
+            width: 14px;
+            accessible-role: image;
+            accessible-label: root.data.note;
+        }
         Path {
             x: 0px;
             y: (parent.height - 12px) / 2;

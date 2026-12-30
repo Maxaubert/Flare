@@ -95,7 +95,7 @@ pub(crate) struct QuickState {
     /// When agy's status line last reported (Unix seconds).
     pub(crate) agy_line_at: Option<i64>,
     /// Credits is ticked: `agy usage` also asks `/credits`.
-    agy_credits: Arc<AtomicBool>,
+    pub(super) agy_credits: Arc<AtomicBool>,
     /// The AIs found on this computer (the start's look; a reading adds its AI). Empty until then: the card shows Claude
     /// alone while none is found.
     pub(crate) found: Vec<AgentKind>,
@@ -754,9 +754,9 @@ impl AppCtl {
             .ai(AgentKind::Agy, now)
             .at
             .is_none_or(|at| now - at > crate::agy_usage::STALE_S);
-        self.quick
-            .agy_credits
-            .store(ticked.contains(&"ai.credits"), Ordering::Relaxed);
+        // Settings' Accounts page asks no credits: they start agy in full.
+        let credits = shown && ai == AgentKind::Agy && ticked.contains(&"ai.credits");
+        self.quick.agy_credits.store(credits, Ordering::Relaxed);
         self.quick.agy.set_running_then(agy && !line_fresh, stale);
     }
 
@@ -1136,14 +1136,16 @@ impl AppCtl {
         }
     }
 
-    /// The running sources whose reading is over 30 s old ask the account in use again, when its pace allows.
-    pub(super) fn quick_poke_old(&mut self) {
+    /// The running sources of `ais` whose reading is over 30 s old ask the account in use again, when its pace allows.
+    pub(super) fn quick_poke_old(&mut self, ais: &[AgentKind]) {
         let now = crate::usage_feed::unix_now();
-        if self.usage.limits_at().is_none_or(|at| now - at > FRESH_S) {
+        if ais.contains(&AgentKind::Claude)
+            && self.usage.limits_at().is_none_or(|at| now - at > FRESH_S)
+        {
             self.quick.api.poke();
         }
         let codex_at = self.usage.ai(AgentKind::Codex, now).at;
-        if codex_at.is_none_or(|at| now - at > FRESH_S) {
+        if ais.contains(&AgentKind::Codex) && codex_at.is_none_or(|at| now - at > FRESH_S) {
             self.quick.codex.poke();
         }
     }
@@ -1156,7 +1158,7 @@ impl AppCtl {
         self.quick_finish_glide();
         self.quick.open = !self.quick.open;
         if self.quick.open {
-            self.quick_poke_old();
+            self.quick_poke_old(&[AgentKind::Claude, AgentKind::Codex]);
         }
         self.quick_limits_opened();
         // The helper's offer is looked at again on each open (rule 1485): one registry read and one pipe read, on a

@@ -773,6 +773,22 @@ pub struct Held {
     wait: Wait,
 }
 
+#[cfg(test)]
+impl Held {
+    /// A try that worked `ago` seconds ago.
+    pub fn asked(ago: i64) -> Held {
+        let mut p = Pacer::default();
+        p.claim(0, None);
+        p.tried(0, Ok(()));
+        p.held(ago)
+    }
+
+    /// The seconds until the next try.
+    pub fn next_in(&self) -> i64 {
+        self.next_in
+    }
+}
+
 /// What a try gives: Claude's [`Report`], or a Codex or agy reading. A reading may still ask the pacer to wait like a
 /// failure (Codex's jsonl fallback after an expired login waits for a new login).
 pub trait Reading: Clone + Send + 'static {

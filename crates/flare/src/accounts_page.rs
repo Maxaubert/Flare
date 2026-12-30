@@ -854,7 +854,9 @@ impl AccountsHub {
             .kept
             .get(&key)
             .filter(|k| !other_login(a.email.as_ref(), k.email.as_ref()));
-        let own = in_use.then_some(active).filter(|u| u.at.is_some());
+        // After a removal the source still has the removed account's numbers, until the window hears of it.
+        let asks = in_use && (!multi(ai) || self.limits.in_use.get(ai) == Some(&a.id));
+        let own = asks.then_some(active).filter(|u| u.at.is_some());
         let used = MAIN.into_iter().filter_map(|w| {
             let last = kept.and_then(|k| k.used.main(w, k.at));
             match own {
@@ -867,7 +869,7 @@ impl AccountsHub {
             }
         });
         let at = own.map_or(kept.map(|k| k.at), |u| u.at);
-        let failed = if in_use {
+        let failed = if asks {
             active_failed
         } else {
             self.limits.failed.get(&key).map(|(why, _)| *why)
@@ -4198,6 +4200,30 @@ mod tests {
         assert!(h.limits_moved(CLAUDE, none(), None).is_some());
         h.limits_seen(CLAUDE, used(), T);
         assert_eq!(kept_at(&h, DEFAULT_ID), Some(T));
+        crate::accounts::set_active_dir(CLAUDE, None);
+    }
+
+    /// Between a removal and the source's own switch the source still has the removed account's numbers: they are never
+    /// drawn as the new account's, nor why its last try failed.
+    #[test]
+    fn after_a_removal_the_old_numbers_are_not_the_new_accounts() {
+        let (mut h, _io, seen, _) = timed_hub(false);
+        let none = || Pacer::default().held(0);
+        h.switch(CLAUDE, WORK);
+        settle(&mut h, &seen);
+        assert!(h.limits_moved(CLAUDE, none(), None).is_some());
+        let old = usage(T, Some(26.0));
+        let busy = Some(Unread {
+            failure: Failure::Busy,
+            gone: false,
+        });
+        assert_eq!(weeks(&mut h, CLAUDE, &old, false)[1].0, "74% left");
+        assert_eq!(h.remove(CLAUDE, WORK), Effect::Removed(CLAUDE, true));
+        assert_eq!(h.store().active_id(CLAUDE), DEFAULT_ID);
+        assert_eq!(weeks(&mut h, CLAUDE, &old, false)[0].1, "Asking");
+        assert_eq!(h.limits_of_all(CLAUDE, &old, busy)[0].failed, None);
+        assert!(h.limits_moved(CLAUDE, none(), None).is_some());
+        assert_eq!(weeks(&mut h, CLAUDE, &old, false)[0].0, "74% left");
         crate::accounts::set_active_dir(CLAUDE, None);
     }
 

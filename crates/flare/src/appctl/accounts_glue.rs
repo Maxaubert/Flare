@@ -688,7 +688,11 @@ impl AppCtl {
                     } else {
                         r.week.short.as_str().into()
                     },
-                    spoken: r.week.spoken().into(),
+                    spoken: if login_changed(r) {
+                        notice_word(r.notice.as_ref()).into()
+                    } else {
+                        r.week.spoken().into()
+                    },
                 }
             })
             .collect();

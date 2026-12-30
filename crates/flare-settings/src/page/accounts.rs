@@ -151,6 +151,16 @@ impl WeekLeft {
             None => self.text.clone(),
         }
     }
+
+    /// What a screen reader says of the page's cell: the second line too.
+    pub fn spoken_row(&self) -> String {
+        let waiting = self.left.is_none() && self.meter;
+        if waiting || self.sub.is_empty() {
+            self.spoken()
+        } else {
+            format!("{}. {}", self.spoken(), self.sub)
+        }
+    }
 }
 
 /// The name of an account whose email is not known.
@@ -603,6 +613,21 @@ mod tests {
         assert_eq!(w.spoken(), "74% of the weekly limit left, old reading");
         (w.left, w.meter, w.text) = (None, false, "Sign in to see it".into());
         assert_eq!(w.spoken(), "Sign in to see it");
+    }
+
+    /// The page's second line is heard too, also under words: what to do, or when it resets.
+    #[test]
+    fn the_second_line_of_the_weekly_limit_is_spoken_too() {
+        let mut w = WeekLeft::default();
+        assert_eq!(w.spoken_row(), "Weekly limit not known yet");
+        (w.left, w.dim, w.sub) = (Some(74), false, "Resets Sat 14:00".into());
+        assert_eq!(
+            w.spoken_row(),
+            "74% of the weekly limit left. Resets Sat 14:00"
+        );
+        (w.left, w.meter, w.text) = (None, false, "Usage is off".into());
+        w.sub = "Turn it on in Agents".into();
+        assert_eq!(w.spoken_row(), "Usage is off. Turn it on in Agents");
     }
 
     #[test]

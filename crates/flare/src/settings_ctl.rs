@@ -759,7 +759,7 @@ pub fn to_slint_account(a: &flare_settings::page::accounts::AccountRow, y: f64, 
             meter: a.week.meter,
             text: a.week.text.as_str().into(),
             sub: a.week.sub.as_str().into(),
-            spoken: a.week.spoken().into(),
+            spoken: a.week.spoken_row().into(),
         },
         ..block_row(&a.row_id(), SlintBlock::Account, y, h)
     }

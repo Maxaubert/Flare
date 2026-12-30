@@ -149,12 +149,12 @@ Two places show how much is left of each account's **weekly** limit. Neither sho
 - **Settings > Accounts**, column **Weekly limit**: a bar, "74% left" and under it "Resets Sat 14:00".
 
 The percent left is 100 minus the percent used. It says 0% only when nothing is left and 100% only when nothing is used.
-It is orange at 30% or less and red at 0%. An old number is dim, as in the popover. Until the first answer the ring or
+It is orange at 30% or less and red at 0%. An old number is dim, as in the popover (agy's after 6 minutes, because it is asked every 5). Until the first answer the ring or
 the bar is empty, with a dash. When there is no number, a few words say why:
 
 | Words | What they mean |
 |---|---|
-| Sign in again (menu), Sign in to see it (Settings) | the account is signed out, its login no longer works, or the AI refused it |
+| Sign in again (menu), Sign in to see it (Settings) | the account is signed out, its login no longer works, or the AI refused it and the last number is over 5 minutes old |
 | Renews when used | the saved login ran out; the AI's own program renews it when you use the account |
 | No weekly limit | the AI answered, but gave no weekly limit |
 | Usage is off (Settings) | you turned off "Usage in the sidebar", or this AI, in Settings > Agents, so Flare asks nothing for this page |

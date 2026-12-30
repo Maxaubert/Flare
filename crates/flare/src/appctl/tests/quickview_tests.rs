@@ -1131,6 +1131,91 @@ fn week_lines(f: &Fx) -> Vec<(String, i32, bool)> {
         .collect()
 }
 
+/// The user turned Claude's usage off, and the automatic switch still asks its account at its own pace (rule 1733):
+/// opening Settings' Accounts page brings no call forward. With the usage on, it does.
+#[test]
+fn the_accounts_page_never_hurries_a_source_whose_usage_is_off() {
+    let f = live_side();
+    let _io = with_limits(&f);
+    let shows = |on| f.ctl.borrow_mut().on_msg(UiMsg::AccountsPage(on));
+    let next = || f.ctl.borrow().quick.api.held().next_in();
+    set_quickview_on(&f.prefs, false);
+    f.pump();
+    {
+        let mut c = f.ctl.borrow_mut();
+        c.quick.api.set_running(false);
+        c.auto_poll = true;
+        c.quick_redraw();
+        assert!(c.quick.api.running());
+        c.quick.api.fresh_account_held(None);
+        assert!(c.quick.api.take_held(crate::usage_api::Held::asked(10)));
+    }
+    assert!(next() > 100, "{}", next());
+    shows(true);
+    assert!(next() > 100, "{}", next());
+    shows(false);
+    set_quickview_on(&f.prefs, true);
+    f.pump();
+    shows(true);
+    assert_eq!(next(), 0);
+}
+
+/// `agy -p "/credits"` starts agy in full: only the card's own agy tab asks it, never Settings' Accounts page.
+#[test]
+fn the_accounts_page_never_asks_agys_credits() {
+    let f = live_side();
+    let _io = with_limits(&f);
+    let mut list = default_sections();
+    let ai = (list.iter_mut())
+        .find(|s| s.items.iter().any(|i| i == "ai.credits"))
+        .unwrap();
+    ai.on.push("ai.credits".into());
+    set_quickview_sections(&f.prefs, &list);
+    f.pump();
+    let credits = || {
+        let c = f.ctl.borrow();
+        c.quick
+            .agy_credits
+            .load(std::sync::atomic::Ordering::Relaxed)
+    };
+    let mut c = f.ctl.borrow_mut();
+    c.quick.found = vec![
+        crate::usage_feed::AgentKind::Claude,
+        crate::usage_feed::AgentKind::Agy,
+    ];
+    c.quick_redraw();
+    drop(c);
+    f.ctl.borrow_mut().on_msg(UiMsg::AccountsPage(true));
+    assert!(f.ctl.borrow().quick.agy.running(), "the page asks agy");
+    assert!(!credits(), "the card shows Claude");
+    f.ctl.borrow_mut().quick_ai_picked("agy");
+    assert!(credits(), "the card shows agy");
+}
+
+/// Another login took an account's place: the menu says so instead of a number, and a screen reader hears the same.
+#[test]
+fn a_changed_login_is_drawn_and_spoken_in_the_account_menu() {
+    let f = live_side();
+    let _io = with_limits(&f);
+    click_account(&f);
+    f.pump_until("the other accounts", |f| week_lines(f)[1].1 == 44);
+    f.ctl
+        .borrow_mut()
+        .on_msg(UiMsg::Accounts(crate::accounts_page::AccountsMsg::Read {
+            ai: "claude",
+            id: "3fa9c2d1".into(),
+            read: crate::accounts::AccountRead {
+                email: flare_settings::accounts::Email::new("other@example.com"),
+                plan: None,
+                login: true,
+            },
+        }));
+    f.pump();
+    let l = f.h.comp.get_quick_account_lines().row_data(1).unwrap();
+    assert_eq!((l.week.as_str(), l.meter), ("Login changed", false));
+    assert_eq!(l.spoken, "Login changed");
+}
+
 /// The account menu shows what is left of each account's weekly limit and nothing of the 5-hour one. It asks the
 /// accounts not in use only while it is open, with the popover's own pace, and its lines are changed in place.
 #[test]

@@ -52,7 +52,7 @@ impl AppCtl {
                 h.limits_opened(ai.as_str());
             }
         }
-        self.quick_poke_old();
+        self.quick_poke_old(ais);
     }
 
     /// Asks the next account not in use, one at a time: those of `open`, the AI whose popover or account menu is open,

@@ -1989,10 +1989,11 @@ fn the_account_menus_limits_end_at_the_right_edge_clear_of_the_check() {
 fn the_ring_shows_the_part_that_is_left() {
     for s in SCALES {
         let h = window_with_account(s, true);
-        let lit_at = |left: i32| {
+        let lit_at = |left: i32, dim: bool| {
             let (_, mut lines) = accounts();
             lines[1].left = left;
-            lines[1].tone = if left == 0 { 2 } else { 0 };
+            lines[1].tone = i32::from(left == 0) * 2;
+            lines[1].dim = dim;
             h.comp
                 .set_quick_account_lines(ModelRc::new(VecModel::from(lines)));
             h.advance(0);
@@ -2013,19 +2014,39 @@ fn the_ring_shows_the_part_that_is_left() {
                 }
             })
         };
-        for (left, want) in [
-            (100, "xxxx"),
-            (75, "xxx."),
-            (50, "xx.."),
-            (25, "x..."),
-            (1, "...."),
-            (0, "rrrr"),
-            (-1, "...."),
+        for (left, dim, want) in [
+            (100, false, "xxxx"),
+            (75, false, "xxx."),
+            (50, false, "xx.."),
+            (25, false, "x..."),
+            (1, false, "...."),
+            (0, false, "rrrr"),
+            (-1, true, "...."),
+            // An old number: nothing left is an empty track, never the whole grey ring of an old 100%.
+            (100, true, "xxxx"),
+            (50, true, "xx.."),
+            (0, true, "...."),
         ] {
-            let got: String = lit_at(left).into_iter().collect();
-            assert_eq!(got, want, "scale {s}: {left}% left");
+            let got: String = lit_at(left, dim).into_iter().collect();
+            assert_eq!(got, want, "scale {s}: {left}% left, dim {dim}");
         }
     }
+}
+
+/// At 30% or less the ring is orange (the owner's pick), not the pale yellow of the default look's warning ink, which is
+/// hardly told from the plain ink.
+#[test]
+fn a_low_ring_is_orange() {
+    let h = window_with_account(2.25, true);
+    let (_, mut lines) = accounts();
+    (lines[1].left, lines[1].tone) = (30, 1);
+    h.comp
+        .set_quick_account_lines(ModelRc::new(VecModel::from(lines)));
+    h.advance(0);
+    let (x, top, w) = account_line_at(&h, 1, 3);
+    let (cx, cy) = (x + w - 8.0 - 36.0 - 8.0 - 10.0, top + 16.0);
+    let p = h.render().px(h.phys(cx + 8.0), h.phys(cy));
+    assert!(p[0] > 180 && p[0] > p[2].saturating_add(100), "{p:?}");
 }
 
 /// A line's words for a screen reader, and no meter where there is no number.
@@ -2087,6 +2108,7 @@ fn screenshots_of_what_is_left_in_the_account_menu() {
         line("new@example.com", -1, true, "\u{2013}"),
         line("full@example.com", 100, false, ""),
         line("earlier@example.com", 55, true, ""),
+        line("spent.earlier@example.com", 0, true, ""),
         line("almost@example.com", 1, false, ""),
         line(LONG_EMAIL, -1, true, "Renews when used"),
         line("none@example.com", -1, true, "No weekly limit"),
