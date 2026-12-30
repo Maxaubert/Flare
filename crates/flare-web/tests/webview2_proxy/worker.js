@@ -1,5 +1,5 @@
 // A worker's and a service worker's own requests: `kind` is put before this file by the server.
-const S = location.search.slice(1), P = location.port;
+const [S, P] = location.search.slice(1).split(',');
 const tell = (l, t) => { if (kind === 'worker') postMessage([l, t]); };
 for (const [k, h] of Object.entries({ name: 'localhost', v4: '127.0.0.1', v6: '[::1]' })) {
   for (const [scheme, port] of [['http', P], ['https', S]]) {

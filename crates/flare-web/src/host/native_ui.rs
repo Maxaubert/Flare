@@ -185,7 +185,9 @@ impl WebHost {
         cdp_quiet(webview, None, "Page.enable", "{}");
         let allowed = Rc::clone(&self.native_on);
         let owner = slot.owner.clone();
-        let take = move || !(ask && allowed.borrow().contains(&owner));
+        let events = self.view_sink(slot);
+        // Also not while the page waits behind another one.
+        let take = move || !(ask && events.alive() && allowed.borrow().contains(&owner));
         intercept_files(webview, None, take());
         let frames: FrameSessions = Rc::default();
         self.frame_sessions
@@ -381,7 +383,7 @@ impl WebHost {
         let allowed = Rc::clone(&self.native_on);
         let h = ScreenCaptureStartingEventHandler::create(Box::new(move |w, args| {
             let Some(args) = args else { return Ok(()) };
-            if ask && allowed.borrow().contains(&owner) {
+            if ask && sink.alive() && allowed.borrow().contains(&owner) {
                 return Ok(());
             }
             // SAFETY: `args` and `w` are the live arguments of this callback.
@@ -430,7 +432,13 @@ impl WebHost {
     }
 
     /// Sets the file picker's interception of a view's page and of each frame that has a process of its own.
-    fn intercept_all(&self, webview: &ICoreWebView2, slot: &Slot, popup: Option<u64>, take: bool) {
+    pub(super) fn intercept_all(
+        &self,
+        webview: &ICoreWebView2,
+        slot: &Slot,
+        popup: Option<u64>,
+        take: bool,
+    ) {
         intercept_files(webview, None, take);
         if let Some(f) = self.frame_sessions.borrow().get(&(slot.clone(), popup)) {
             for s in f.borrow().iter() {

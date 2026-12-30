@@ -26,8 +26,21 @@ pub struct Seen {
     pub hits: Mutex<BTreeMap<String, usize>>,
     /// `<label> <header> <scheme>` of each request that carried a sign-in header.
     pub signed: Mutex<Vec<String>>,
+    /// `/drop?<url>` sends the browser on to the address once this is set; until then it hangs up.
+    pub answers: AtomicBool,
     /// The `/auth/` labels that were asked for at all.
     pub challenged: Mutex<BTreeMap<String, usize>>,
+    /// What the last request for each `/came/<label>` said of where it comes from.
+    pub came: Mutex<BTreeMap<String, Came>>,
+}
+
+/// What a request says of where it comes from: the names of its cookies, and three headers ("-" is none).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Came {
+    pub cookies: String,
+    pub site: String,
+    pub referer: String,
+    pub origin: String,
 }
 
 impl Seen {
@@ -169,6 +182,22 @@ fn answer(mut s: impl Read + Write, seen: &Seen, who: &str) -> io::Result<()> {
         }
         return page(&mut s, "200 OK", "text/plain", "", who);
     }
+    if let Some(label) = route.strip_prefix("/came/") {
+        let of = |name| header(name).unwrap_or("-").to_string();
+        let mut cookies: Vec<_> = of("cookie")
+            .split("; ")
+            .map(|c| c.split('=').next().unwrap_or_default().to_string())
+            .collect();
+        cookies.sort();
+        let came = Came {
+            cookies: cookies.join(" "),
+            site: of("sec-fetch-site"),
+            referer: of("referer"),
+            origin: of("origin"),
+        };
+        seen.came.lock().unwrap().insert(label.into(), came);
+        return page(&mut s, "200 OK", "text/html", "", "came");
+    }
     if let Some(label) = route.strip_prefix("/auth/") {
         // `/auth/<scheme>/<status>/<anything>`: asks for a sign-in until a request carries a header for it.
         let mut signed = false;
@@ -210,13 +239,32 @@ fn answer(mut s: impl Read + Write, seen: &Seen, who: &str) -> io::Result<()> {
             ),
         };
     }
+    if route == "/drop" && !seen.answers.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    // `/slow?<url>`: a redirect that takes its time.
+    if route == "/slow" {
+        std::thread::sleep(Duration::from_secs(4));
+    }
+    // `/flip?<url>`: a page the first time, a redirect to the address from then on.
+    let first = route == "/flip" && {
+        let mut hits = seen.hits.lock().unwrap();
+        let n = hits.entry(query.into()).or_default();
+        *n += 1;
+        *n == 1
+    };
     match route {
-        "/to" => {
+        "/flip" if first => page(&mut s, "200 OK", "text/html", "", "flip"),
+        "/to" | "/flip" | "/drop" | "/slow" | "/refresh" => {
             let to = query
                 .replace("%3A", ":")
                 .replace("%2F", "/")
                 .replace("%5B", "[")
                 .replace("%5D", "]");
+            if route == "/refresh" {
+                let more = format!("Refresh: 0;url={to}\r\n");
+                return page(&mut s, "200 OK", "text/html", &more, "refresh");
+            }
             page(
                 &mut s,
                 "302 Found",
@@ -225,7 +273,39 @@ fn answer(mut s: impl Read + Write, seen: &Seen, who: &str) -> io::Result<()> {
                 "",
             )
         }
+        // `/opener?<url>`: a pop-up whose script sends its opener on, when the click that opened it is long over.
+        "/opener" => {
+            let js = format!(
+                "<script>setTimeout(() => {{ opener.location = '{query}'; }}, 7000)</script>"
+            );
+            page(&mut s, "200 OK", "text/html", "", &js)
+        }
+        // A page of a slow server.
+        "/late" => {
+            std::thread::sleep(Duration::from_secs(3));
+            page(&mut s, "200 OK", "text/html", "", "late")
+        }
+        // A page that is not loaded for a long time.
+        "/loading" => page(&mut s, "200 OK", "text/html", "", "<img src=/long>"),
+        "/long" => {
+            std::thread::sleep(Duration::from_secs(20));
+            page(&mut s, "404 Not Found", "text/plain", "", "")
+        }
+        // `/top?<url>`: a frame whose script sends the whole page on.
+        "/top" => {
+            let js = format!("<script>top.location = '{query}'</script>");
+            page(&mut s, "200 OK", "text/html", "", &js)
+        }
         "/page" => page(&mut s, "200 OK", "text/html", "", include_str!("page.html")),
+        "/attached" => {
+            let more = "Content-Disposition: attachment; filename=a.txt\r\n";
+            page(&mut s, "200 OK", "text/plain", more, "file")
+        }
+        "/asked" => {
+            let of = |name| header(name).unwrap_or("nothing");
+            let said = format!("{} {}", of("cookie"), of("sec-fetch-site"));
+            page(&mut s, "200 OK", "text/html", "", &said)
+        }
         "/blank" => page(
             &mut s,
             "200 OK",

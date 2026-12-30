@@ -4624,3 +4624,12 @@ User doc: `docs/quick-view.md`.
   tab, in order and each once. The answer comes back with its picture (rules 2086 to 2091).
 - **A viewer that is silent or gone holds nobody.** The agent hears whether nothing was done or whether it may have
   happened. The protocol is in `docs/surfaces/protocol.md`.
+
+## The browser for a linked computer on Windows: two browsers and their walls, 2026-12-29
+
+- **Off for now.** No remote tab uses it yet. It is the second part of the browser panel in remote tabs.
+- **Two browsers for each linked computer:** one for that computer's own pages and one for public sites. A public site
+  cannot reach the computer by itself, only by your click (rules 2096 to 2100).
+- **Its pages can do less than your own:** no downloads, no saved passwords, no windows over others, no devices, no
+  sound while hidden and no copy by a script (rules 2104 to 2109). Ctrl+C works.
+- **Known gap:** after a click, a page of the linked computer can still replace what is on the clipboard here.

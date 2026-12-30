@@ -21,12 +21,20 @@
 //! the host does not know is a close with no answer. A port where nothing listens is a yes after 2 s and then a close,
 //! and `localhost` never gets past `::1` there, so this proxy asks for each loopback address itself ([`Local`]).
 //!
-//! Any program on this PC can use the port while ssh is up, and it leads to the host.
+//! A computer has two browsers and so two of these ([`Side`]): one shows the computer's own pages, one shows public
+//! sites, and the public one's proxy has no host rows at all. A proxy cannot tell which page asks, and a public page
+//! must not call the computer's `localhost`. The browser's own request events see no web socket (measured on WebView2
+//! 159, 2026-12-28), so they are no wall.
+//!
+//! Only the processes of its own browser may use a port ([`Callers`]): it leads to the host. The door that `ssh -D`
+//! opens has no such check and no sign-in: while ssh is up, any program on this PC that finds its port can use it.
 
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
+
+use flare_base::tcp_owner::{Process, connection_owner};
 
 use crate::netproxy::{Limits, listen, on_this_pc, relay};
 
@@ -37,16 +45,79 @@ use crate::netproxy::{Limits, listen, on_this_pc, relay};
 /// * the browser looks no name up itself (the resolver knows only the proxy's own address);
 /// * Windows signs in to nobody. As the browser comes, a server on `localhost` that asks for NTLM or Negotiate gets an
 ///   answer with no question to the person, and here that server is another computer. The list must name one: an empty
-///   one counts as no list.
+///   one counts as no list;
+/// * no page opens a window over the others: not one of a page's own, not a video's (the player's menu has it too), not
+///   Windows' share window, not the colour picker of the whole screen, not a list of the devices on this PC, not a
+///   picker of its files and folders (`<input type=file>` is Flare's to allow). The person's agent on that computer can
+///   click, and such a window could look like one of Windows'. The browser has them turned off in every document, a new
+///   window's first blank one too.
 ///
 /// They stay the same for the life of the proxy, as a browser made again in its folder needs.
 pub fn browser_arguments(port: u16) -> String {
     format!(
         "{} --proxy-server=socks5://127.0.0.1:{port} --proxy-bypass-list=<-loopback> \
-         --host-resolver-rules=\"MAP * ~NOTFOUND, {}\" --auth-server-allowlist=flare.invalid",
+         --host-resolver-rules=\"MAP * ~NOTFOUND, {}\" {NO_WINDOWS_ON_TOP} --auth-server-allowlist=flare.invalid",
         crate::app::WEBRTC_POLICY_FLAG,
         crate::modview::PROXY_EXCLUSION,
     )
+}
+
+/// No window of a page over the others ([`browser_arguments`]). `--disable-features` would name them too, but the
+/// WebView2 loader has a list of its own there. No switch of that kind turns a video's off, a setting does.
+const NO_WINDOWS_ON_TOP: &str = "--disable-blink-features=DocumentPictureInPictureAPI,WebShare,\
+     EyeDropperAPI,WebUSB,WebHID,Serial,WebBluetooth,FileSystemAccessLocal \
+     --blink-settings=pictureInPictureEnabled=false";
+
+/// Which of a computer's two browsers a proxy serves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Side {
+    /// The browser of the computer's own pages. No page of a public site is ever opened in it.
+    Host,
+    /// The browser of public sites: every host row is refused, whoever asks.
+    Public,
+}
+
+impl Side {
+    /// The browser that shows the page at `url`; None for an address with no server (`about:blank`, `blob:`), which
+    /// stays where it is. It asks the proxy's own rule, so a page is never called the host's when its connection would
+    /// go to a public server. What the rule refuses is public: nothing of the host is there.
+    pub fn of(url: &str) -> Option<Self> {
+        struct Nothing;
+        impl Lookup for Nothing {
+            fn resolve(&self, _: &str, _: u16) -> io::Result<Vec<SocketAddr>> {
+                Err(io::ErrorKind::NotFound.into())
+            }
+            fn too_near(&self, _: IpAddr) -> bool {
+                false
+            }
+        }
+        let lower = url.trim_start().to_ascii_lowercase();
+        if !lower.starts_with("http:") && !lower.starts_with("https:") {
+            return None;
+        }
+        let target = url::Url::parse(url).ok().and_then(|u| {
+            let port = u.port_or_known_default()?;
+            Some(match u.host()? {
+                url::Host::Domain(d) => (Target::Name(d.into()), port),
+                url::Host::Ipv4(ip) => (Target::Ip(ip.into()), port),
+                url::Host::Ipv6(ip) => (Target::Ip(ip.into()), port),
+            })
+        });
+        let own = target.is_some_and(|(t, port)| {
+            matches!(way(&t, port, &Nothing), Way::Local(_) | Way::Host(_))
+        });
+        Some(if own { Self::Host } else { Self::Public })
+    }
+
+    /// The way of [`way`] for this side's proxy.
+    fn way(self, target: &Target, port: u16, system: &dyn Lookup) -> Way {
+        match way(target, port, system) {
+            Way::Local(_) | Way::Host(_) if self == Self::Public => {
+                Way::Refused("a public page asked for the linked computer")
+            }
+            way => way,
+        }
+    }
 }
 
 /// The loopback port of the ssh SOCKS door to the host, opened first when it is not up. BLOCKING: a connection's own
@@ -101,6 +172,11 @@ pub trait Lookup {
     fn resolve(&self, name: &str, port: u16) -> io::Result<Vec<SocketAddr>>;
     /// Whether a public address is this PC's own or a device's beside it.
     fn too_near(&self, ip: IpAddr) -> bool;
+    /// Connects to an address that [`way`] let through. Only the tests have another one: their public site is on
+    /// this PC.
+    fn dial(&self, at: &SocketAddr, limit: Duration) -> io::Result<TcpStream> {
+        TcpStream::connect_timeout(at, limit)
+    }
 }
 
 /// The real one.
@@ -256,14 +332,115 @@ fn plain_name(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
-/// Starts the proxy of one computer on `127.0.0.1` with a port the system picks and answers that port. It runs until
-/// the process ends, so its browser gets the same arguments each time it is made.
-pub fn start(system: Arc<dyn Lookup + Send + Sync>, door: Door, limits: Limits) -> io::Result<u16> {
-    listen(
+/// Starts the proxy of one of a computer's browsers on `127.0.0.1` with a port the system picks. It runs until the
+/// process ends, so its browser gets the same arguments each time it is made. Only `callers` may use it.
+pub fn start(
+    side: Side,
+    callers: Arc<Callers>,
+    system: Arc<dyn Lookup + Send + Sync>,
+    door: Door,
+    limits: Limits,
+) -> io::Result<Proxy> {
+    let mine = Arc::clone(&callers);
+    let port = listen(
         "flare-hostproxy",
         limits.connections,
-        Arc::new(move |client| serve(client, &*system, &door, limits)),
-    )
+        Arc::new(move |client| {
+            // Before a byte of it is read.
+            if callers.take(&client) {
+                serve(client, side, &*system, &door, limits);
+            } else {
+                log::info!("a linked computer's browser: a connection of another program refused");
+            }
+        }),
+    )?;
+    Ok(Proxy {
+        side,
+        port,
+        callers: mine,
+    })
+}
+
+/// One running proxy, as the browser that must use it needs it.
+#[derive(Clone, Debug)]
+pub struct Proxy {
+    /// Whose pages it is for. A browser of the other side refuses it.
+    pub side: Side,
+    /// Its port on this PC's loopback.
+    pub port: u16,
+    /// Who may use it: the browser says who it is.
+    pub callers: Arc<Callers>,
+}
+
+/// The processes that may use one proxy: a browser's own and those it started (its network process is the one that
+/// connects). Nobody until the browser is known, and nobody when Windows does not say who is at the other end. On a
+/// Mac nobody yet: its connection table is not read.
+#[derive(Debug, Default)]
+pub struct Callers {
+    /// For the tests of what the proxy does with a caller it takes.
+    any: bool,
+    taken: Mutex<Taken>,
+}
+
+#[derive(Debug, Default)]
+struct Taken {
+    browser: Option<Process>,
+    /// Processes found below it. A number is used again for another process, so each has its start.
+    known: Vec<Process>,
+}
+
+impl Callers {
+    /// Takes every program on this PC. For tests: no browser of a linked computer may have it.
+    pub fn any_program() -> Self {
+        Self {
+            any: true,
+            ..Self::default()
+        }
+    }
+
+    /// The browser's own process is `pid` from now on, and the last one's are taken no more. Said for each page that is
+    /// made, before it goes anywhere: a browser that is used again has new processes.
+    pub fn browser_is(&self, pid: u32) {
+        let mut t = self.taken.lock().unwrap_or_else(PoisonError::into_inner);
+        let new = Process::now(pid);
+        if t.browser != new {
+            *t = Taken {
+                browser: new,
+                known: Vec::new(),
+            };
+        }
+    }
+
+    fn take(&self, client: &TcpStream) -> bool {
+        if self.any {
+            return true;
+        }
+        let (Ok(SocketAddr::V4(theirs)), Ok(SocketAddr::V4(ours))) =
+            (client.peer_addr(), client.local_addr())
+        else {
+            return false;
+        };
+        let Some(who) = connection_owner(theirs, ours).and_then(Process::now) else {
+            return false;
+        };
+        let browser = {
+            let t = self.taken.lock().unwrap_or_else(PoisonError::into_inner);
+            if t.browser == Some(who) || t.known.contains(&who) {
+                return true;
+            }
+            t.browser
+        };
+        // Every process is asked for its start, so this is not done under the lock, and once for each process.
+        let Some(browser) = browser.filter(|b| who.is_below(*b)) else {
+            return false;
+        };
+        let mut t = self.taken.lock().unwrap_or_else(PoisonError::into_inner);
+        if t.browser != Some(browser) {
+            return false;
+        }
+        t.known.push(who);
+        true
+    }
 }
 
 /// SOCKS5's answers (RFC 1928).
@@ -274,7 +451,7 @@ const UNREACHABLE: u8 = 4;
 const NO_SUCH_COMMAND: u8 = 7;
 const NO_SUCH_ADDRESS: u8 = 8;
 
-fn serve(mut client: TcpStream, system: &dyn Lookup, door: &Door, limits: Limits) {
+fn serve(mut client: TcpStream, side: Side, system: &dyn Lookup, door: &Door, limits: Limits) {
     let _ = client.set_nodelay(true);
     let (target, port) = match read_ask(&mut client, limits) {
         Ok(ask) => ask,
@@ -285,13 +462,13 @@ fn serve(mut client: TcpStream, system: &dyn Lookup, door: &Door, limits: Limits
             return;
         }
     };
-    let (upstream, limited) = match way(&target, port, system) {
+    let (upstream, limited) = match side.way(&target, port, system) {
         Way::Refused(why) => {
             log::info!("a linked computer's browser: a connection refused ({why})");
             return say(&mut client, NOT_ALLOWED);
         }
         Way::Direct(at) => (
-            first_that_answers(&at, limits.connect_time, limits.connect_time * 3),
+            first_that_answers(system, &at, limits.connect_time, limits.connect_time * 3),
             true,
         ),
         Way::Local(first) => (
@@ -318,12 +495,17 @@ fn serve(mut client: TcpStream, system: &dyn Lookup, door: &Door, limits: Limits
 
 /// A connection to the first of `at` that answers in `each`; no other one is tried after `whole`, so a name with
 /// hundreds of silent addresses does not hold its thread for an hour.
-fn first_that_answers(at: &[SocketAddr], each: Duration, whole: Duration) -> Option<TcpStream> {
+fn first_that_answers(
+    system: &dyn Lookup,
+    at: &[SocketAddr],
+    each: Duration,
+    whole: Duration,
+) -> Option<TcpStream> {
     let end = Instant::now() + whole;
     at.iter().find_map(|a| {
         let left = end.checked_duration_since(Instant::now())?.min(each);
         (!left.is_zero())
-            .then(|| TcpStream::connect_timeout(a, left).ok())
+            .then(|| system.dial(a, left).ok())
             .flatten()
     })
 }
@@ -521,6 +703,56 @@ mod tests {
         }
     }
 
+    /// The side of an address is the proxy's own answer for it: what the public proxy refuses is never public here, and
+    /// what goes to a public server is never the host's.
+    #[test]
+    fn a_page_is_the_hosts_only_when_its_connection_goes_to_the_host() {
+        for (url, side) in [
+            ("http://localhost:5173/", Side::Host),
+            ("HTTPS://App.LocalHost/x", Side::Host),
+            ("http://localhost./", Side::Host),
+            ("http://127.1:80/", Side::Host),
+            ("http://0x7f000001/", Side::Host),
+            ("http://[::1]:3000/", Side::Host),
+            ("http://[::ffff:10.0.0.1]/", Side::Host),
+            ("http://10.9.8.7/", Side::Host),
+            ("http://box/", Side::Host),
+            ("http://box.local/", Side::Host),
+            ("https://example.com/", Side::Public),
+            ("https://localhost.example.com/", Side::Public),
+            ("https://example.com/?u=http://localhost/", Side::Public),
+            ("http://localhost@example.com/", Side::Public),
+            ("https://8.8.8.8/", Side::Public),
+            // Refused everywhere: never the host's.
+            ("http://169.254.169.254/", Side::Public),
+            ("http://metadata/", Side::Public),
+            ("http://localhost:0/", Side::Public),
+            ("http://a b/", Side::Public),
+        ] {
+            assert_eq!(Side::of(url), Some(side), "{url}");
+            let Ok(u) = url::Url::parse(url) else {
+                continue;
+            };
+            let t = Target::Name(u.host_str().unwrap().into());
+            let port = u.port_or_known_default().unwrap();
+            let host = matches!(way(&t, port, &Fake), Way::Local(_) | Way::Host(_));
+            assert_eq!(host, side == Side::Host, "{url}");
+            let shut = Side::Public.way(&t, port, &Fake);
+            assert!(
+                !matches!(shut, Way::Local(_) | Way::Host(_)),
+                "{url}: {shut:?}"
+            );
+        }
+        for url in [
+            "about:blank",
+            "blob:http://localhost/1",
+            "data:text/html,x",
+            "",
+        ] {
+            assert_eq!(Side::of(url), None, "{url}");
+        }
+    }
+
     #[test]
     fn the_browsers_arguments_hold_every_wall_and_are_the_same_each_time() {
         let a = browser_arguments(50123);
@@ -529,6 +761,8 @@ mod tests {
             "--proxy-server=socks5://127.0.0.1:50123 ",
             "--proxy-bypass-list=<-loopback> ",
             "--host-resolver-rules=\"MAP * ~NOTFOUND, EXCLUDE 127.0.0.1\" ",
+            "--disable-blink-features=DocumentPictureInPictureAPI,WebShare,EyeDropperAPI,WebUSB,WebHID,Serial,WebBluetooth,FileSystemAccessLocal ",
+            "--blink-settings=pictureInPictureEnabled=false ",
         ] {
             assert!(a.contains(part), "{part}: {a}");
         }
@@ -673,7 +907,7 @@ mod tests {
         let at = vec![SocketAddr::from(([127, 0, 0, 1], 1)); 2000];
         let from = Instant::now();
         let whole = Duration::from_millis(400);
-        assert!(first_that_answers(&at, Duration::from_millis(100), whole).is_none());
+        assert!(first_that_answers(&System, &at, Duration::from_millis(100), whole).is_none());
         assert!(from.elapsed() < Duration::from_secs(5));
     }
 

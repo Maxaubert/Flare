@@ -1,6 +1,7 @@
 //! A real WebView2 with a throwaway profile folder and a message-only parent, so nothing is ever on screen.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -9,10 +10,11 @@ use flare_surfaces::app;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     BasicAuthenticationRequestedEventHandler, BrowserProcessExitedEventHandler,
-    CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
-    CreateCoreWebView2EnvironmentCompletedHandler, ExecuteScriptCompletedHandler,
-    NavigationCompletedEventHandler, NewWindowRequestedEventHandler,
-    PermissionRequestedEventHandler,
+    CallDevToolsProtocolMethodCompletedHandler, CoreWebView2EnvironmentOptions,
+    CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
+    ExecuteScriptCompletedHandler, NavigationCompletedEventHandler, NavigationStartingEventHandler,
+    NewWindowRequestedEventHandler, PermissionRequestedEventHandler,
+    WebResourceRequestedEventHandler,
 };
 use windows::Win32::Foundation::RECT;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
@@ -33,6 +35,9 @@ pub struct Browser {
     pub asked: Rc<Cell<usize>>,
     /// How often it asked for a permission.
     pub permissions: Rc<Cell<usize>>,
+    /// The `/hit/` labels that the browser's request event told of, and the frame navigations it told of.
+    pub told: Rc<RefCell<BTreeSet<String>>>,
+    pub frames: Rc<RefCell<BTreeSet<String>>>,
     folder: PathBuf,
 }
 
@@ -60,7 +65,7 @@ pub fn turn(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
 }
 
 /// The runtime takes no arguments but ours: a variable that would replace them is removed, a policy fails the test.
-fn no_overrides() {
+pub fn no_overrides() {
     for name in app::OVERRIDE_ENV_VARS {
         // SAFETY: a test process of its own (nextest), before its browser starts.
         unsafe { std::env::remove_var(name) };
@@ -80,7 +85,7 @@ fn no_overrides() {
     }
 }
 
-fn folder() -> PathBuf {
+pub fn folder() -> PathBuf {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     std::env::temp_dir().join(format!("flare-webview2-trial-{}-{n}", std::process::id()))
@@ -171,6 +176,8 @@ impl Browser {
             popups: Rc::default(),
             asked: Rc::default(),
             permissions: Rc::default(),
+            told: Rc::default(),
+            frames: Rc::default(),
             folder,
         };
         b.listen();
@@ -203,6 +210,55 @@ impl Browser {
         }));
         // SAFETY: as above.
         unsafe { self.webview.add_PermissionRequested(&h, &mut token) }.unwrap();
+        // What the browser tells of its requests: every kind, of every source it knows.
+        let told = Rc::clone(&self.told);
+        let h = WebResourceRequestedEventHandler::create(Box::new(move |_w, args| {
+            if let Some(a) = args {
+                let mut p = windows::core::PWSTR::null();
+                // SAFETY: the live argument of this callback and a valid out value, freed by take_pwstr.
+                let uri = unsafe {
+                    a.Request()?.Uri(&mut p)?;
+                    webview2_com::take_pwstr(p)
+                };
+                if let Some((_, label)) = uri.split_once("/hit/") {
+                    told.borrow_mut().insert(label.to_string());
+                }
+            }
+            Ok(())
+        }));
+        let star = wide("*");
+        // SAFETY: a live view and handler; `star` is NUL-terminated and outlives the call.
+        unsafe {
+            let w22: ICoreWebView2_22 = self.webview.cast().unwrap();
+            w22.AddWebResourceRequestedFilterWithRequestSourceKinds(
+                PCWSTR(star.as_ptr()),
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+            )
+            .unwrap();
+            self.webview
+                .add_WebResourceRequested(&h, &mut token)
+                .unwrap();
+        }
+        let frames = Rc::clone(&self.frames);
+        let h = NavigationStartingEventHandler::create(Box::new(move |_w, args| {
+            if let Some(a) = args {
+                let mut p = windows::core::PWSTR::null();
+                // SAFETY: as above.
+                let uri = unsafe {
+                    a.Uri(&mut p)?;
+                    webview2_com::take_pwstr(p)
+                };
+                frames.borrow_mut().insert(uri);
+            }
+            Ok(())
+        }));
+        // SAFETY: as above.
+        unsafe {
+            self.webview
+                .add_FrameNavigationStarting(&h, &mut token)
+                .unwrap();
+        }
         // A pop-up gets a view of its own on the same browser, with the same message-only parent.
         let (env, popups) = (self.env.clone().unwrap(), Rc::clone(&self.popups));
         let h = NewWindowRequestedEventHandler::create(Box::new(move |_w, args| {
@@ -267,6 +323,35 @@ impl Browser {
         // SAFETY: a live view and handler; `js` is NUL-terminated and outlives the call.
         unsafe { self.webview.ExecuteScript(PCWSTR(js.as_ptr()), &h) }.unwrap();
         taken("the page's script", &slot)
+    }
+
+    /// The answer of a DevTools method.
+    pub fn cdp(&self, method: &str, params: &str) -> String {
+        let slot: Slot<String> = Rc::default();
+        let put = Rc::clone(&slot);
+        let h = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |e, text| {
+            *put.borrow_mut() = Some(e.map(|()| text).map_err(|e| e.message()));
+            Ok(())
+        }));
+        let (method, params) = (wide(method), wide(params));
+        // SAFETY: a live view and handler; both texts are NUL-terminated and outlive the call.
+        unsafe {
+            self.webview.CallDevToolsProtocolMethod(
+                PCWSTR(method.as_ptr()),
+                PCWSTR(params.as_ptr()),
+                &h,
+            )
+        }
+        .unwrap();
+        taken("the DevTools method", &slot)
+    }
+
+    /// The browser's own process.
+    pub fn pid(&self) -> u32 {
+        let mut pid = 0;
+        // SAFETY: a live view and a valid out value.
+        unsafe { self.webview.BrowserProcessId(&mut pid) }.unwrap();
+        pid
     }
 
     pub fn version(&self) -> String {

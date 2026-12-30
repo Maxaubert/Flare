@@ -1,6 +1,7 @@
 //! What the browser of a remote tab rests on, measured in a real WebView2 (Windows only; empty elsewhere): a SOCKS5
-//! proxy takes everything a page sends, `localhost` included; no name is looked up beside it; and no server gets a
-//! Windows sign-in from it. Microsoft can change what a browser flag does, so this stays with the tests: a runtime
+//! proxy takes everything a page sends, `localhost` included; no name is looked up beside it; no server gets a
+//! Windows sign-in from it; a public page reaches nothing of the linked computer; and no other program may use the
+//! proxy. Microsoft can change what a browser flag does, so this stays with the tests: a runtime
 //! that no longer obeys one turns it red.
 //!
 //! Every test first shows, with a browser that has no such flags, that its own instrument works: a silence alone would
@@ -10,32 +11,41 @@
 #![cfg(windows)]
 
 mod browser;
+mod crossing;
+mod panel;
 mod servers;
 
 use std::collections::BTreeSet;
 use std::io;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use browser::{Browser, turn};
-use flare_surfaces::hostproxy::{self, Lookup};
+use flare_surfaces::hostproxy::{self, Callers, Lookup, Proxy, Side};
 use flare_surfaces::netproxy::Limits;
 use servers::{Asked, Site, socks};
 
 /// The certificate of the TLS servers here is nobody's: only these tests take it.
 const TEST_CERT: &str = "--ignore-certificate-errors";
 
-/// The public names the proxy was asked for. It finds none of them, so the browser's own calls go nowhere.
+/// The public names the proxy was asked for. It finds only `*.example.com`, at a public address that leads to the test's
+/// own server on the same port, so nothing leaves this PC.
 #[derive(Default)]
 struct Names(Mutex<BTreeSet<String>>);
 
 impl Lookup for Names {
     fn resolve(&self, name: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
         self.0.lock().unwrap().insert(format!("{name}:{port}"));
-        Err(io::ErrorKind::NotFound.into())
+        name.ends_with(".example.com")
+            .then(|| vec![SocketAddr::from(([8, 8, 8, 8], port))])
+            .ok_or(io::ErrorKind::NotFound.into())
+    }
+
+    fn dial(&self, at: &SocketAddr, limit: Duration) -> io::Result<TcpStream> {
+        TcpStream::connect_timeout(&([127, 0, 0, 1], at.port()).into(), limit)
     }
 
     fn too_near(&self, _: IpAddr) -> bool {
@@ -43,10 +53,10 @@ impl Lookup for Names {
     }
 }
 
-/// Flare's own proxy with a stand-in for `ssh -D` behind it, which leads each port to another one.
+/// Flare's own two proxies with a stand-in for `ssh -D` behind them, which leads each port to another one.
 struct Walls {
-    /// The browser's arguments.
-    args: String,
+    own: Proxy,
+    public: Proxy,
     names: Arc<Names>,
     ssh: Arc<Asked>,
 }
@@ -54,13 +64,26 @@ struct Walls {
 fn walls(ports: Vec<(u16, u16)>) -> Walls {
     let (door, ssh) = socks(ports);
     let names = Arc::new(Names::default());
-    let lookup: Arc<dyn Lookup + Send + Sync> = Arc::clone(&names) as _;
-    let port = hostproxy::start(lookup, Arc::new(move || Ok(door)), Limits::default()).unwrap();
+    let start = |side| start(side, &names, Arc::new(move || Ok(door)));
     Walls {
-        args: hostproxy::browser_arguments(port),
-        names,
+        own: start(Side::Host),
+        public: start(Side::Public),
+        names: Arc::clone(&names),
         ssh,
     }
+}
+
+fn start(side: Side, names: &Arc<Names>, door: hostproxy::Door) -> Proxy {
+    let names: Arc<dyn Lookup + Send + Sync> = Arc::clone(names) as _;
+    hostproxy::start(side, Arc::default(), names, door, Limits::default()).unwrap()
+}
+
+/// A browser behind `proxy`, which knows it. `more` comes after the walls' own arguments.
+fn behind(proxy: &Proxy, more: &str, private: bool) -> Browser {
+    let args = hostproxy::browser_arguments(proxy.port);
+    let b = Browser::start(&format!("{args} {more} {TEST_CERT}"), private);
+    proxy.callers.browser_is(b.pid());
+    b
 }
 
 /// Every probe of `page.html` that a server hears over TCP.
@@ -74,6 +97,8 @@ fn labels() -> BTreeSet<String> {
             "wss",
             "redirect",
             "redirect-tls",
+            "bounce",
+            "bounce-tls",
             "frame-http",
             "frame-https",
             "image",
@@ -103,8 +128,11 @@ fn everything_a_page_asks_of_localhost_goes_through_the_socks_proxy() {
     for walled in [false, true] {
         let (viewer, host) = (Site::start("secret"), Site::start("host"));
         let walls = walls(vec![(viewer.plain, host.plain), (viewer.tls, host.tls)]);
-        let args = if walled { walls.args.as_str() } else { "" };
-        let b = Browser::start(&format!("{args} {TEST_CERT}"), false);
+        let b = if walled {
+            behind(&walls.own, "", false)
+        } else {
+            Browser::start(TEST_CERT, false)
+        };
         let at = format!("walled: {walled}, runtime {}", b.version());
         let page = format!("http://localhost:{}/page?s={}", viewer.plain, viewer.tls);
         assert!(b.go(&page), "{at}: the page loads");
@@ -130,7 +158,7 @@ fn everything_a_page_asks_of_localhost_goes_through_the_socks_proxy() {
         // The pages got an answer too, and no other one: a web socket opens and works through the proxy.
         let said: serde_json::Value = serde_json::from_str(&b.say("window.__said")).unwrap();
         for l in labels() {
-            let read_back = ["fetch", "ws", "redirect", "worker"]
+            let read_back = ["fetch", "ws", "redirect", "bounce", "worker"]
                 .iter()
                 .any(|p| l.starts_with(p));
             if read_back {
@@ -195,9 +223,7 @@ fn a_browser_whose_ssh_or_proxy_is_gone_never_turns_to_this_pc() {
             .then_some(ssh)
             .ok_or_else(|| "down".into())
     });
-    let port = hostproxy::start(Arc::new(Names::default()), door, Limits::default()).unwrap();
-    let args = hostproxy::browser_arguments(port);
-    let b = Browser::start(&format!("{args} {TEST_CERT}"), false);
+    let b = behind(&start(Side::Host, &Arc::default(), door), "", false);
     assert!(!b.go(&page), "ssh is down, and a page loaded");
     assert!(asked.load(Ordering::SeqCst) > 0, "the proxy was asked");
     up.store(true, Ordering::SeqCst);
@@ -231,50 +257,148 @@ fn a_browser_whose_ssh_or_proxy_is_gone_never_turns_to_this_pc() {
     assert!(heard(&viewer) > 0);
 }
 
-/// Told, not a wall: whether a page of a public site reaches the host's `localhost` through the proxy. The browser's
-/// own guard against that looks at the address it connects to, and behind a proxy it sees none. Whatever this prints, the
-/// proxy cannot tell who asks, so the browser of a remote tab needs a wall of its own before an agent may use it.
+/// A page of a public site asks for the linked computer in every way a page has: `localhost`, its addresses, a name
+/// with no dot, a local name and a private address, by frames, requests, images, beacons, web sockets, pop-ups, a
+/// worker, a service worker and redirects of its own server. In the browser of public sites not one connection reaches
+/// the computer. The same page in the browser of the computer's own pages reaches it in all of them, so each silence is
+/// the proxy's; that is why no public page may ever be in that one.
+///
+/// The browser's own guard is no help (it asks nothing here), and its request event is no wall: it is told of no web
+/// socket, which this prints.
 #[test]
-fn what_a_public_page_reaches_on_the_host_is_told() {
-    let ways = [
-        "fetch-http",
-        "fetch-https",
-        "ws",
-        "wss",
-        "frame-http",
-        "image",
-    ];
+fn a_public_page_reaches_nothing_of_the_linked_computer() {
     for scheme in ["http", "https"] {
-        let host = Site::start("host");
-        // The stand-in itself is the proxy: it leads any name to the host's server, a public one too.
-        let (port, _) = socks(vec![(host.plain, host.plain), (host.tls, host.tls)]);
-        let args = hostproxy::browser_arguments(port);
-        let b = Browser::start(&format!("{args} {TEST_CERT}"), false);
+        let (host, site) = (Site::start("host"), Site::start("public"));
+        let walls = walls(vec![(host.plain, host.plain), (host.tls, host.tls)]);
         let at = if scheme == "http" {
-            host.plain
+            site.plain
         } else {
-            host.tls
+            site.tls
         };
         let page = format!(
-            "{scheme}://public.example.com:{at}/page?s={}&p={}",
+            "{scheme}://public.example.com:{at}/page?more&s={}&p={}",
             host.tls, host.plain
         );
-        assert!(b.go(&page), "the public page loads");
-        assert_eq!(b.say("window.go()"), "\"started\"");
-        turn(Duration::from_secs(10), || {
-            ways.iter().all(|w| host.seen.hit(&format!("{w}-name")))
-        });
-        let reached: Vec<_> = ways
-            .iter()
-            .filter(|w| host.seen.hit(&format!("{w}-name")))
+        // A service worker is for https pages alone, and an https page may not mix in what is plain, save `localhost`.
+        let wanted: BTreeSet<String> = labels()
+            .into_iter()
+            .chain(["dotless", "local", "private"].iter().flat_map(|h| {
+                ["fetch-https", "wss", "bounce-tls", "frame-https", "popup"]
+                    .iter()
+                    .map(move |w| format!("{w}-{h}"))
+            }))
+            .filter(|l| scheme == "https" || !l.starts_with("service"))
             .collect();
+
+        let b = behind(&walls.own, "", false);
+        assert!(b.go(&page), "{scheme}: the public page loads");
+        assert_eq!(b.say("window.go()"), "\"started\"");
+        turn(Duration::from_secs(30), || {
+            wanted.iter().all(|l| host.seen.hit(l))
+        });
+        let hits: BTreeSet<String> = host.seen.hits.lock().unwrap().keys().cloned().collect();
+        let missing: Vec<_> = wanted.difference(&hits).collect();
+        assert!(missing.is_empty(), "{scheme}: the control: {missing:?}");
         println!(
-            "a public {scheme} page, runtime {}: reached localhost by {reached:?}, permissions asked: {}",
+            "a public {scheme} page, runtime {}: permissions asked {}, reached and not told by the request event: {:?}",
             b.version(),
-            b.permissions.get()
+            b.permissions.get(),
+            hits.difference(&b.told.borrow()).collect::<Vec<_>>()
+        );
+        b.close(|_| ());
+        // What it opened is over; from here on every connection is the next browser's.
+        turn(Duration::from_secs(1), || false);
+        let before = host.seen.accepts.load(Ordering::SeqCst);
+        walls.ssh.seen.lock().unwrap().clear();
+
+        let b = behind(&walls.public, "", false);
+        assert!(b.go(&page), "{scheme}: the public page loads");
+        assert_eq!(b.say("window.go()"), "\"started\"");
+        // Its own site answers while the rest fails, and every answer it can read is a failure.
+        let read = |l: &&String| {
+            ["fetch", "ws", "redirect", "bounce", "worker"]
+                .iter()
+                .any(|p| l.starts_with(p))
+        };
+        let said =
+            || -> serde_json::Value { serde_json::from_str(&b.say("window.__said")).unwrap() };
+        turn(Duration::from_secs(30), || {
+            let said = said();
+            wanted.iter().filter(read).all(|l| said[l].is_string())
+        });
+        turn(Duration::from_secs(5), || false);
+        let said = said();
+        for l in wanted.iter().filter(read) {
+            assert_eq!(said[l], "error", "{scheme}: {l}");
+        }
+        b.say("fetch('/hit/own')");
+        assert!(
+            turn(Duration::from_secs(10), || site.seen.hit("own")),
+            "{scheme}: the public site itself is reached"
+        );
+        assert_eq!(
+            host.seen.accepts.load(Ordering::SeqCst),
+            before,
+            "{scheme}: the computer heard something"
+        );
+        let udp = [&host.seen.peer, &host.seen.quic].map(|n| n.load(Ordering::SeqCst));
+        assert_eq!(
+            udp,
+            [0, 0],
+            "{scheme}: a datagram reached the computer's port"
+        );
+        assert!(
+            walls.ssh.seen.lock().unwrap().is_empty(),
+            "{scheme}: ssh was asked"
         );
         b.close(|_| ());
     }
+}
+
+/// Another program on this PC asks the proxy for the linked computer while the browser uses it: it gets not one byte.
+/// The same program gets through a proxy that takes everyone.
+#[test]
+fn another_program_gets_nothing_from_the_browsers_proxy() {
+    let host = Site::start("host");
+    let walls = walls(vec![(host.plain, host.plain)]);
+    let open = hostproxy::start(
+        Side::Host,
+        Arc::new(Callers::any_program()),
+        Arc::new(Names::default()),
+        {
+            let (door, _) = socks(vec![(host.plain, host.plain)]);
+            Arc::new(move || Ok(door))
+        },
+        Limits::default(),
+    )
+    .unwrap();
+    // A process this test starts, as the browser is one: only being the browser's own counts.
+    let other = |port: u16| {
+        let script = format!(
+            "$s = [Net.Sockets.TcpClient]::new('127.0.0.1', {port}).GetStream(); $s.ReadTimeout = 5000; \
+             $b = [byte[]]::new(2); $n = 0; \
+             try {{ $s.Write([byte[]](5, 1, 0), 0, 3); $n = $s.Read($b, 0, 2) }} catch {{ $n = 0 }}; \
+             \"read $n $b\""
+        );
+        let out = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", &script])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    let b = behind(&walls.own, "", false);
+    let page = format!("http://localhost:{}/blank", host.plain);
+    assert!(b.go(&page));
+    assert_eq!(other(walls.own.port), "read 0 0 0");
+    assert_eq!(other(open.port), "read 2 5 0", "the instrument");
+    assert!(b.go(&page), "the browser still has it");
+    // Not known, not taken: the browser itself, once the proxy is told of another one.
+    walls.own.callers.browser_is(std::process::id());
+    walls.own.callers.browser_is(0);
+    // By another name of the computer: a connection it holds ready for the first one is still its own.
+    let page = page.replace("localhost", "127.0.0.1");
+    assert!(!b.go(&page), "no browser is known");
+    b.close(|_| ());
 }
 
 /// The names below `word` that the browser tries, one for each way.
@@ -324,9 +448,12 @@ fn no_name_is_looked_up_beside_the_proxy() {
     for walled in [false, true] {
         let host = Site::start("host");
         let walls = walls(vec![(host.plain, host.plain)]);
-        let args = if walled { walls.args.as_str() } else { "" };
         let log = "--log-net-log=\"{folder}\\net.json\"";
-        let b = Browser::start(&format!("{args} {log}"), false);
+        let b = if walled {
+            behind(&walls.own, log, false)
+        } else {
+            Browser::start(log, false)
+        };
         let at = format!("walled: {walled}, runtime {}", b.version());
         assert!(
             b.go(&format!("http://localhost:{}/blank", host.plain)),
@@ -363,12 +490,14 @@ fn no_name_is_looked_up_beside_the_proxy() {
 }
 
 /// Asks the browser for a Windows sign-in on every one of `names`, as a page, a page's request and a web socket, and as
-/// a page that acts like the proxy (`407`). Answers the requests that carried a sign-in, by label, header and scheme.
-fn signed(arguments: &str, private: bool, names: &[&str]) -> (Vec<String>, usize) {
+/// a page that acts like the proxy (`407`), in a browser with the walls and `arguments`, or with none. Answers the requests that carried a sign-in, by label, header and scheme.
+fn signed(arguments: Option<&str>, private: bool, names: &[&str]) -> (Vec<String>, usize) {
     let host = Site::start("host");
     let walls = walls(vec![(host.plain, host.plain), (host.tls, host.tls)]);
-    let args = arguments.replace("{walls}", &walls.args);
-    let b = Browser::start(&format!("{args} {TEST_CERT}"), private);
+    let b = match arguments {
+        Some(more) => behind(&walls.own, more, private),
+        None => Browser::start(TEST_CERT, private),
+    };
     let at = format!("{arguments:?}, private: {private}, runtime {}", b.version());
     // A server that was not asked cannot have been signed in to: each label must have come at least once.
     let came = |label: &str| {
@@ -431,7 +560,7 @@ const EVERYWHERE: [&str; 7] = [
 fn no_server_gets_a_windows_sign_in() {
     // The instrument: a list that allows every server makes this PC sign in on every name, in every way, so the flag is
     // read and a sign-in is seen wherever the walls are measured below.
-    let (all, _) = signed(&format!("{{walls}} {ALLOW_ALL}"), false, &EVERYWHERE);
+    let (all, _) = signed(Some(ALLOW_ALL), false, &EVERYWHERE);
     let mut unseen = Vec::new();
     for scheme in ["NTLM", "Negotiate"] {
         for name in EVERYWHERE {
@@ -455,24 +584,20 @@ fn no_server_gets_a_windows_sign_in() {
         all.iter().filter(|l| l.contains("/407/")).count()
     );
     // As the browser comes: told, not checked. What Windows allows on its own differs from PC to PC.
-    let (plain, _) = signed("", false, &["localhost"]);
+    let (plain, _) = signed(None, false, &["localhost"]);
     println!(
         "with no flags {} requests carried a Windows sign-in",
         plain.len()
     );
 
     // The other way out, should the list stop working: told too, nothing uses it. It was 0 on runtime 159.
-    let (hidden, _) = signed(
-        &format!("{{walls}} {ALLOW_ALL}"),
-        true,
-        &["localhost", "box"],
-    );
+    let (hidden, _) = signed(Some(ALLOW_ALL), true, &["localhost", "box"]);
     println!(
         "in private mode with every server allowed: {}",
         hidden.len()
     );
 
-    let (got, asked) = signed("{walls}", false, &EVERYWHERE);
+    let (got, asked) = signed(Some(""), false, &EVERYWHERE);
     assert_eq!(got, Vec::<String>::new(), "signed in with the walls on");
     assert!(asked > 0, "the browser asks the person instead");
 }

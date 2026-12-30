@@ -12781,7 +12781,7 @@ goes (`UiMsg::AccountsPage`), also when a search opened it. Native: `appctl/acco
 `the_accounts_page_never_hurries_a_source_whose_usage_is_off` and `the_accounts_page_never_asks_agys_credits`
 (`quickview_tests.rs`). Source: the owner, 2026-12-29.
 2080. **A linked computer's browser reaches this PC through nothing.** Every connection of it goes to Flare's SOCKS5
-proxy for that computer (`flare_surfaces::hostproxy`). `localhost` in any spelling, private addresses and local names go
+proxy for that computer and that side of it (`flare_surfaces::hostproxy`, rule 2096). `localhost` in any spelling, private addresses and local names go
 through ssh, as the host sees them. A public name goes direct to an address that was looked up once and checked here. A
 public name that leads to a private address, this PC or a device beside it (the same /64, or the same /24) is refused
 and never sent to the host. 169.254.0.0/16 and the other places where a cloud computer gives out its keys are refused.
@@ -12847,3 +12847,125 @@ list: `image` goes and `image_error` says why. Held by `an_answer_with_a_wrong_p
 2091. **No big part is read or joined under the lock of the browser calls.** The window's thread takes that lock when
 a tab closes. `Body::read` parses and checks a part before the lock, and a whole picture is joined after it is free.
 Native: `crates/flare/src/remote_web.rs` (`WebCalls::answer`). Held by reading, no test.
+
+2096. **A linked computer has two browsers, one for its own pages and one for public sites, each with its own folder
+and its own proxy.** The public one's proxy has no way to the computer and never starts ssh. A browser refuses the
+proxy of the other side. Held by `a_browser_with_the_proxy_of_the_other_side_shows_no_page` and
+`a_public_page_reaches_nothing_of_the_linked_computer`. Source: the plan of the browser in remote tabs, 2026-12-29.
+
+2097. **No page of a public site ever opens in the browser of the computer's own pages:** not as a page, a frame of
+any kind, a redirect or a pop-up, also not in a new window that Flare does not have yet. It opens in the public
+browser instead, or not at all. A page whose walls cannot be put up is not shown. Held by
+`a_public_page_never_runs_in_the_browser_of_the_computers_own_pages` and
+`a_new_window_shows_no_public_frame_before_flare_has_it`. Source: the plan of the browser in remote tabs, 2026-12-29.
+
+2098. **The browser's request event is no wall for web sockets, workers' web sockets or pop-ups:** it is not told of
+them. A wall against a public page belongs in the proxy. Source: the plan of the browser in remote tabs, 2026-12-29.
+
+2099. **A public page gets to the linked computer only by a top-level navigation after a click on the page** (also
+where that click's server redirects to), or, with no click, back to the one origin of the computer that sent the person
+there. That way back belongs to the sign-in: to the public site that the computer's page led to and to the sites it
+goes on to by itself (a redirect, a script, a posted form), until the person is on any other site. That one, clicked on
+to or found by a step in the history, has none, and from then on no new site gets it: the sign-in's site sends anyone
+back who asks it to. The other site may send the person to the sign-in's site, which goes on to the computer. The way
+back is used once, ends when Flare itself goes elsewhere, and is not there while a pop-up is over the page: a pop-up
+can send its opener on, and the browser does not say who did. Anything else is refused and said in the panel: a script,
+a form, a refresh, a reload, a step in the history. Held by
+`a_public_server_never_sends_flares_own_visit_on_to_the_computer`,
+`the_way_back_to_the_computer_ends_when_flare_goes_elsewhere`,
+`a_site_that_the_person_clicked_on_to_has_no_way_back_to_the_computer`,
+`a_bounce_off_the_sign_in_site_gives_no_way_back_to_the_computer`, `the_way_back_to_the_computer_is_used_once`,
+`a_pop_up_of_the_sign_in_site_does_not_send_the_person_to_the_computer`,
+`a_frame_on_the_sign_in_page_does_not_send_the_person_to_the_computer` and
+`a_sign_in_that_goes_over_a_second_site_by_itself_comes_back`. Source: the plan of the browser in remote tabs,
+2026-12-29; the sign-in's own sites, 2026-12-30.
+
+2100. **In a linked computer's browser Flare goes to a page with `Page.navigate`, not with `Navigate`, and where a page
+led the person over to the other browser an empty page goes there.** The browser calls every `Navigate` the person's
+own, and a redirect has the word of what it follows, so a public page that Flare opened could send the person on to the
+computer with no click. `Page.navigate` and its redirects are no click (measured on WebView2 159, 2026-12-29). But to
+the server it is the person's own way: `SameSite=Strict` cookies go along and `Sec-Fetch-Site` is `none`, also with a
+referrer and `transitionType` `link`. So for a page's way over, `about:blank` (an opaque origin) runs `location.replace`
+with no user gesture, and only when it is there: the server gets `cross-site` and no strict cookie, as within one
+browser (measured on WebView2 159, 2026-12-30). It leaves no step in the history, the window is told nothing of it, and
+Flare's own way elsewhere takes the address away, also one that still waits for `pump`. Never fall back to
+`Page.navigate` there. Until a page shows, Back and Stop bring the page before back, Forward does nothing and Reload
+asks again, still as from another site. After a Stop it asks for nothing: never reload `View::url` there, which can be
+the page's address. When the person goes elsewhere in the same view the empty page does stay in the history: a step to
+it goes on to the page behind it (`step_past`). A navigation that another one took the place of ends too, and that is no
+reason to go back (`Over::way`). No mark or guess about Flare's own navigation is kept. The one exception is a link to a
+new window that opens in the panel (`PopupPlan::InPlace`): it uses `Navigate`, and only after a real click. Held by
+`flares_own_visit_is_never_taken_for_a_click`, `a_public_server_never_sends_flares_own_visit_on_to_the_computer`,
+`only_a_page_goes_to_a_server_as_from_another_site`, `a_server_sees_that_a_page_of_the_other_side_sent_the_person`,
+`the_first_public_server_leads_to_no_other_page_of_the_computer`, `flares_own_way_wins_over_a_page_that_leads_over`,
+`flares_own_way_during_a_way_over_leaves_the_history_as_it_was`,
+`a_step_during_a_way_over_never_ends_on_the_empty_page`, `a_reload_during_a_way_over_is_not_the_persons_own_way`,
+`an_address_of_the_person_wins_over_a_way_over_that_waits_its_turn` and
+`a_page_that_flare_opens_gets_the_sign_in_that_only_its_own_site_may_use`. Source: the plan of the browser in remote
+tabs, 2026-12-29 and 2026-12-30.
+
+2101. **A script that Flare runs in a linked computer's page is never a click:** it runs without a user gesture.
+`ExecuteScript` counts as one and is not used there. Source: the plan of the browser in remote tabs, 2026-12-29.
+
+2102. **The computer's page waits hidden, silent and unheard behind a public page it led to,** and is found again with
+its history and sessionStorage. Back from the first public page leads to it, also after a way back to the computer that
+showed no page there (a redirect to a public site, a file). While it waits it gets no file picker and no screen share,
+and when it shows again it has only what the window allows at that moment. Held by
+`a_page_that_waits_does_nothing_over_the_one_in_front`,
+`the_page_that_waited_is_found_after_a_way_back_that_showed_no_page` and
+`a_page_that_waited_has_the_file_picker_only_as_the_window_says_now`. Source: the plan of the browser in remote tabs,
+2026-12-29.
+
+2103. **Each host proxy takes connections only from the processes of its own browser,** and from nobody while that
+browser is unknown or Windows does not name the owner. The process is told to the proxy for every new view and pop-up
+before it goes anywhere. Held by `another_program_gets_nothing_from_the_browsers_proxy`. Source: the plan of the
+browser in remote tabs, 2026-12-29.
+
+2104. **A linked computer's page has fewer rights than the person's own:** no saved passwords or autofill, no
+downloads (also not a file that Flare's own way leads to), no links to apps, no full screen over the window, no
+writing to the clipboard by script, and no sound while it is hidden. Held by
+`a_page_of_the_computer_has_fewer_rights_than_one_of_the_person` and
+`flares_own_way_to_a_file_saves_nothing_in_a_linked_computers_browser`. Source: the plan of the browser in remote
+tabs, 2026-12-29.
+
+2105. **No page of a linked computer opens a window over the others.** The browser itself has them turned off, so it
+holds in every document, a new window's first blank one too: page windows, the share window, the colour picker of the
+whole screen, the USB, HID, serial and Bluetooth lists and the file system pickers (`--disable-blink-features` in
+`hostproxy::browser_arguments`), and video windows (`--blink-settings=pictureInPictureEnabled=false`), also for a
+video in a closed shadow root. The page script is only the second wall. `<input type=file>` stays Flare's to allow.
+Passkeys are not turned off. Held by `a_page_of_the_computer_opens_no_page_over_other_windows` and
+`a_page_of_the_computer_puts_no_video_over_other_windows`. Source: the plan of the browser in remote tabs, 2026-12-29.
+
+2106. **The browser denies a linked computer's pages the clipboard's functions, and a view of its own holds the
+denial.** `Browser.setPermission` is sent for clipboard-write with and without `allowWithoutSanitization`: with one
+alone, a function of a new window still copied. The browser forgets it when the view that asked closes, so no page's
+view may be the one that asks (`Keeper` in `host.rs`), and a kept browser that is used again gets a new one. No denial
+means no page. Held by `the_clipboards_functions_are_denied_to_every_page_of_the_computer` and
+`a_page_of_the_computer_is_found_again_after_a_visit_to_a_public_site`. Source: the plan of the browser in remote
+tabs, 2026-12-29.
+
+2107. **A copy with a script behind it is stopped in a linked computer's page, the person's Ctrl+C is not.** The
+browser asks no permission for `execCommand('copy')`. Two listeners on the `copy` event tell the two apart: a
+microtask runs between them only when no script waits below. `document.write` opens a finished document by itself and
+drops the listeners, so an empty write goes first and the listeners are back before the page's own text runs. Never
+call `open` there on a guess: it would wipe a page. Known gap, accepted by the owner on 2026-12-29 (any website can do
+the same after a click): with `execCommand` and `write` or `open` taken from a frame in a new window that Flare does
+not have yet, a page still copies after a click. Held by
+`a_script_of_the_computers_page_copies_nothing_with_a_command` and
+`a_page_of_the_computer_writes_its_document_as_everywhere`. Source: the plan of the browser in remote tabs,
+2026-12-29.
+
+2108. **The page script for linked computers trusts nothing the page can replace:** it takes the functions it calls
+before the page runs, guards a new window as it is returned, and leaves what it sets writable so the print guard can
+wrap it. It is no full wall: a frame in a new window that Flare does not have yet has the browser's own functions,
+`print` too. What must hold in every document belongs in the browser's arguments or in a denial. Source: the plan of
+the browser in remote tabs, 2026-12-29.
+
+2109. **Two linked computers, the two sides of one computer and the person's own browser never share a folder or a
+sign-in.** The same id with another host key is another computer. Held by
+`two_computers_and_two_sides_never_share_a_folder`. Source: the plan of the browser in remote tabs, 2026-12-29.
+
+2110. **A pop-up of a linked computer's page is in its opener's browser.** One that goes to a public site takes the
+panel there, and a public pop-up never gets to the computer. Held by
+`a_public_page_never_runs_in_the_browser_of_the_computers_own_pages`. Source: the plan of the browser in remote tabs,
+2026-12-29.

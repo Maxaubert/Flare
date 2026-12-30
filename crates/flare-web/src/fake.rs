@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use flare_surfaces::app::AppSpec;
+use flare_surfaces::hostproxy::Side;
 use flare_surfaces::page_look::PageAsk;
 use flare_surfaces::web::PhysRect;
 
@@ -15,6 +16,7 @@ use crate::backend::{
     ControllerProbe, ImeInput, KeyFilter, KeyInput, Nav, Pointer, PopupProbe, Sink, Slot,
     ViewFrame, ViewLife, ViewSink, WebBackend, WebEvent,
 };
+use crate::remote::{Computer, RemoteBrowser, side_for};
 use crate::seal::{Seal, plugin_seal};
 
 /// One call the window made.
@@ -30,6 +32,14 @@ pub enum Call {
     OpenApp {
         tab: String,
         app: AppSpec,
+        bounds: PhysRect,
+        visible: bool,
+    },
+    /// A view in a linked computer's browsers was asked for.
+    OpenRemote {
+        tab: String,
+        computer: Computer,
+        url: String,
         bounds: PhysRect,
         visible: bool,
     },
@@ -96,6 +106,8 @@ pub type CdpResponder = Box<dyn FnMut(&str, &str) -> Result<String, String>>;
 pub struct FakeView {
     pub url: String,
     pub app: Option<AppSpec>,
+    /// A linked computer's view: the computer, and which of its two browsers shows the page.
+    pub remote: Option<(Computer, Side)>,
     pub bounds: PhysRect,
     pub visible: bool,
     /// The walls of a mod's or plugin's view, as the host would apply them (None for anything else).
@@ -214,21 +226,41 @@ fn close_call(slot: &Slot) -> Call {
     }
 }
 
-impl WebBackend for FakeWeb {
-    fn open(&mut self, tab: &str, url: &str, bounds: PhysRect, visible: bool) {
+impl FakeWeb {
+    /// A web page's view: the person's own browser's, or a linked computer's.
+    fn put_page(
+        &mut self,
+        tab: &str,
+        remote: Option<Computer>,
+        url: &str,
+        bounds: PhysRect,
+        visible: bool,
+    ) {
         let slot = Slot::panel(tab);
         let mut s = self.state.borrow_mut();
         // A view of the other kind is closed first, as the real host does.
-        if s.views.get(&slot).is_some_and(|v| v.app.is_some()) {
+        if s.views
+            .get(&slot)
+            .is_some_and(|v| v.app.is_some() || v.remote.map(|r| r.0) != remote)
+        {
             s.calls.push(Call::Close(tab.into()));
             s.views.remove(&slot);
             s.died(&slot);
         }
-        s.calls.push(Call::Open {
-            tab: tab.into(),
-            url: url.into(),
-            bounds,
-            visible,
+        s.calls.push(match remote {
+            None => Call::Open {
+                tab: tab.into(),
+                url: url.into(),
+                bounds,
+                visible,
+            },
+            Some(computer) => Call::OpenRemote {
+                tab: tab.into(),
+                computer,
+                url: url.into(),
+                bounds,
+                visible,
+            },
         });
         if let Some((why, missing_runtime)) = s.fail.clone() {
             drop(s);
@@ -249,6 +281,7 @@ impl WebBackend for FakeWeb {
             FakeView {
                 url: url.into(),
                 app: None,
+                remote: remote.map(|c| (c, side_for(url))),
                 bounds,
                 visible,
                 seal: None,
@@ -257,6 +290,28 @@ impl WebBackend for FakeWeb {
         );
         drop(s);
         (self.sink)(WebEvent::Ready { tab: tab.into() });
+    }
+}
+
+impl WebBackend for FakeWeb {
+    fn open(&mut self, tab: &str, url: &str, bounds: PhysRect, visible: bool) {
+        self.put_page(tab, None, url, bounds, visible);
+    }
+
+    fn open_remote(
+        &mut self,
+        tab: &str,
+        remote: &RemoteBrowser,
+        url: &str,
+        bounds: PhysRect,
+        visible: bool,
+    ) {
+        self.put_page(tab, Some(remote.computer), url, bounds, visible);
+    }
+
+    fn computer_of(&self, tab: &str) -> Option<Computer> {
+        let v = self.view(&Slot::panel(tab))?;
+        v.remote.map(|(computer, _)| computer)
     }
 
     fn open_view(&mut self, slot: &Slot, app: AppSpec, bounds: PhysRect, visible: bool) {
@@ -306,6 +361,7 @@ impl WebBackend for FakeWeb {
             FakeView {
                 url: app.url.clone(),
                 app: Some(app),
+                remote: None,
                 bounds,
                 visible,
                 seal,
@@ -321,6 +377,8 @@ impl WebBackend for FakeWeb {
         s.calls.push(Call::Navigate(tab.into(), url.into()));
         if let Some(v) = s.views.get_mut(&Slot::panel(tab)) {
             v.url = url.into();
+            // The computer's other browser, as the host changes to it.
+            v.remote = v.remote.map(|(computer, _)| (computer, side_for(url)));
         }
     }
 
@@ -588,7 +646,7 @@ impl WebBackend for FakeWeb {
                     bounds: v.bounds,
                     visible: v.visible,
                     url: String::new(),
-                    autofill: true,
+                    autofill: v.remote.is_none(),
                 };
                 popups
             ],
@@ -601,8 +659,34 @@ impl WebBackend for FakeWeb {
                 None => flare_surfaces::app::PROFILE_NAME.to_string(),
             }),
             private: v.app.as_ref().is_some_and(|a| a.module.is_none()),
-            autofill: v.app.is_none(),
+            autofill: v.app.is_none() && v.remote.is_none(),
+            muted: v.remote.is_some() && !v.visible,
             ..ControllerProbe::default()
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::remote::tests::browser;
+
+    #[test]
+    fn a_linked_computers_page_is_never_in_the_persons_browser() {
+        let mut web = FakeWeb::new(std::sync::Arc::new(|_| {}));
+        let (at, own) = (PhysRect::default(), "http://localhost:3000/");
+        let (a, b) = (Computer::new("a", "key"), Computer::new("b", "key"));
+        web.open("t", own, at, true);
+        assert_eq!(web.computer_of("t"), None);
+        web.open_remote("t", &browser(a), own, at, true);
+        assert_eq!(web.computer_of("t"), Some(a));
+        let side = |web: &FakeWeb| web.view(&Slot::panel("t")).unwrap().remote.unwrap();
+        assert_eq!(side(&web), (a, Side::Host));
+        web.navigate("t", "https://example.com/");
+        assert_eq!(side(&web), (a, Side::Public));
+        web.open_remote("t", &browser(b), own, at, true);
+        assert_eq!(web.computer_of("t"), Some(b));
+        web.open("t", own, at, true);
+        assert_eq!(web.computer_of("t"), None);
     }
 }

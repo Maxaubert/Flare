@@ -59,6 +59,17 @@ impl WebHost {
 }
 
 impl WebBackend for WebHost {
+    fn open_remote(
+        &mut self,
+        tab: &str,
+        _remote: &crate::remote::RemoteBrowser,
+        _url: &str,
+        _bounds: PhysRect,
+        _visible: bool,
+    ) {
+        self.refuse(&Slot::panel(tab));
+    }
+
     fn open(&mut self, tab: &str, _url: &str, _bounds: PhysRect, _visible: bool) {
         self.refuse(&Slot::panel(tab));
     }
