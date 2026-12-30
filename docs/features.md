@@ -3931,7 +3931,7 @@ remove account, add new ones there too".
   list (after the limits, with Credits and Agents), with the avatar and the email on the left and the plan in dim text
   at the right edge, where the other rows' values end. A long email is cut with "…" before the plan. The Plan item is
   gone: the Account row shows the plan, and a stored list that names Plan drops it. The whole row is the button (no caret). It opens a menu upward, kept
-  inside the window: one line per account of the AI the card shows (avatar and email left, the ring and the percent left of the weekly
+  inside the window: one line per account of the AI the card shows (avatar and email left, the ring and the percent used of the weekly
   limit at the right edge, a check left of the ring on the account in use), then "Add account" with a plain "+" at the same height. Picking a line switches the account in use.
   An account you add is in use as soon as its sign-in finished, with its email and plan shown; a sign-in you give up
   switches nothing and leaves nothing: the new account is in no list before its sign-in finished, and "Add account"
@@ -4604,14 +4604,14 @@ Rules 1989 to 2025. Spec: `docs/superpowers/specs`, the design round of 2026-12-
 - The mouse picks the right row of a program also while the view is scrolled back.
 - Session bridge: a question of a Claude session on a linked computer can be answered too (one option, several, a typed
   answer, Submit). Both computers need this version. A permission prompt there is still answered in its tab.
-## What is left of each account's weekly limit, 2026-12-29
+## How much of each account's weekly limit is used, 2026-12-29
 
 User doc: `docs/quick-view.md`.
 
-- **The account menu.** Each account has a small ring and the percent left of its weekly limit. The plan is on the
+- **The account menu.** Each account has a small ring and the percent used of its weekly limit, as on the card's Weekly row. The plan is on the
   card's row and in Settings.
-- **Settings > Accounts.** A new column, Weekly limit: a bar, "74% left" and "Resets Sat 14:00".
-- **Colours.** Grey is fine, orange is 30% or less left, red is 0%. An old number is dim. The 5-hour limit is in neither
+- **Settings > Accounts.** A new column, Weekly limit: a bar, "26% used" and "Resets Sat 14:00".
+- **Colours.** Grey is fine, orange is from 70% used, red is 100%. An old number is dim. The 5-hour limit is in neither
   place.
 - **No number.** A few words say why, such as "Sign in again", "No weekly limit" or "Usage is off".
 - **When Flare asks.** Only while the menu, the popover or the page shows, one account at a time and never twice in a

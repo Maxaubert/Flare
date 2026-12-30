@@ -21,7 +21,7 @@ global QuickInk {
     pure public function fill(tone: int) -> color {
         return tone == 2 ? Theme.danger : (tone == 1 ? Theme.warn : Theme.text-soft);
     }
-    // What is left on an account: orange at 30% or less (the owner's pick, 2026-12-29). The default look's own warning
+    // What is used on an account: orange from 70% (the owner's pick, 2026-12-29). The default look's own warning
     // ink is a pale yellow, hardly told from its text.
     pure public function week(tone: int, plain: color) -> color {
         return tone == 2 ? Theme.danger : (tone == 1 ? SettingsInk.warn : plain);
@@ -573,16 +573,15 @@ component QuickGrip inherits Rectangle {
     }
 }
 
-// The ring of what is left (mockup docs/mockups/2026-12-29-account-week-left.html, menu 5): 20 px, a 3 px stroke that
-// starts at the top. All left is a whole ring, nothing left a whole ring in the danger ink, and no number the empty track.
-// An old "nothing left" is the empty track too: a whole grey ring would look like an old "all left".
+// The ring of what is used (mockup docs/mockups/2026-12-29-account-week-left.html, menu 5): 20 px, a 3 px stroke that
+// starts at the top. All used is a whole ring in the danger ink; nothing used and no number are the empty track.
 component WeekRing inherits Rectangle {
-    in property <int> left: -1;
+    in property <int> used: -1;
     in property <int> tone;
     in property <bool> dim;
     property <color> ink: root.dim ? Theme.dim : QuickInk.week(root.tone, Theme.text-soft);
     // 1 and 99 percent still show their end.
-    property <angle> turn: clamp(root.left, 2, 98) * 3.6deg;
+    property <angle> turn: clamp(root.used, 2, 98) * 3.6deg;
     width: 20px;
     height: 20px;
     // Each path is grown by one stroke and moved back by half, so the 20 unit box maps one to one (as the dial's).
@@ -595,10 +594,10 @@ component WeekRing inherits Rectangle {
         viewbox-height: 20;
         commands: "M 10 2 A 8 8 0 0 1 10 18 A 8 8 0 0 1 10 2 Z";
         fill: transparent;
-        stroke: root.left == 100 || (root.left == 0 && !root.dim) ? root.ink : Theme.text.with-alpha(0.14);
+        stroke: root.used == 100 ? root.ink : Theme.text.with-alpha(0.14);
         stroke-width: 3px;
     }
-    if root.left > 0 && root.left < 100: Path {
+    if root.used > 0 && root.used < 100: Path {
         x: -1.5px;
         y: -1.5px;
         width: 23px;
@@ -614,7 +613,7 @@ component WeekRing inherits Rectangle {
 }
 
 // One line of the account menu: the avatar and the email on the left, a check on the account in use, then the ring and
-// the percent left of its weekly limit at the line's right edge, or a few words when there is no number; 32 px with a
+// the percent used of its weekly limit at the line's right edge, or a few words when there is no number; 32 px with a
 // hover (rules 1534, 1585).
 component QuickAccountLine inherits Rectangle {
     in property <QuickAccount> line;
@@ -675,7 +674,7 @@ component QuickAccountLine inherits Rectangle {
             WeekRing {
                 x: 0px;
                 y: (parent.height - 20px) / 2;
-                left: root.line.left;
+                used: root.line.used;
                 tone: root.line.tone;
                 dim: root.line.dim;
             }
