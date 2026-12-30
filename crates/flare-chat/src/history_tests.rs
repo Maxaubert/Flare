@@ -187,7 +187,11 @@ fn questions_come_with_their_answers_and_a_plan_and_an_error_as_live() {
     let mut s = Session::default();
     s.mine("a", "Ask me")
         .step("q1", "AskUserQuestion", q.clone());
-    s.result("q1", false, json!({"questions": q["questions"], "answers": {"How many?": "One, Two", "Which?": "Red"}}));
+    s.result(
+        "q1",
+        false,
+        json!({"questions": q["questions"], "answers": {"How many?": "One, Two", "Which?": "Red"}}),
+    );
     s.text("Good.");
     // One that the person said no to, and one that a stop took away.
     s.mine("b", "Again")
@@ -203,8 +207,10 @@ fn questions_come_with_their_answers_and_a_plan_and_an_error_as_live() {
     s.result("p", false, json!({"plan": "First this."}))
         .text("I begin.");
     s.mine("e", "More");
-    s.add(json!({"type": "assistant", "error": "rate_limit", "isApiErrorMessage": true, "message": {
-        "model": "<synthetic>", "content": [{"type": "text", "text": "You reached your limit"}]}}));
+    s.add(
+        json!({"type": "assistant", "error": "rate_limit", "isApiErrorMessage": true, "message": {
+        "model": "<synthetic>", "content": [{"type": "text", "text": "You reached your limit"}]}}),
+    );
     let items = s.items();
     let asked = |a: &str, b: &str| {
         Item::Asked(vec![
@@ -223,10 +229,7 @@ fn questions_come_with_their_answers_and_a_plan_and_an_error_as_live() {
         matches!(&parts[0], Part::Steps(s) if s[0].title == "Show you the plan" && s[0].ok == Some(true))
     );
     let why = "You reached your limit";
-    assert_eq!(
-        items[11],
-        answer(why, End::Failed(why.into()), Some(1000))
-    );
+    assert_eq!(items[11], answer(why, End::Failed(why.into()), Some(1000)));
     assert_eq!(items.len(), 12);
 }
 
@@ -304,7 +307,10 @@ fn a_line_that_is_not_known_is_passed_over_and_the_file_stays_as_it_is() {
         .add(json!({"type": "assistant", "message": 3}));
     s.add(json!({"type": "assistant", "isSidechain": true, "message": {"content": [{"type": "text", "text": "Not here"}]}}));
     s.mine("a", "Hi").text("Hello");
-    s.raw(&format!(r#"{{"type":"big","text":"{}"}}"#, "x".repeat(LINE_MAX + 5)));
+    s.raw(&format!(
+        r#"{{"type":"big","text":"{}"}}"#,
+        "x".repeat(LINE_MAX + 5)
+    ));
     s.mine("b", "And").text("Yes");
     // The last line is not whole.
     s.all.push_str(r#"{"type":"assistant","uuid":"z","mess"#);
@@ -366,7 +372,11 @@ fn one_turn_that_is_longer_than_a_part_is_cut_and_goes_on() {
     s.mine("a", "Write");
     let big = "x".repeat(4_000_000);
     for n in 0..10 {
-        s.step(&n.to_string(), "Write", json!({"file_path": "a", "content": big}));
+        s.step(
+            &n.to_string(),
+            "Write",
+            json!({"file_path": "a", "content": big}),
+        );
         s.result(&n.to_string(), false, Value::Null);
     }
     s.text("Done.");
@@ -377,7 +387,9 @@ fn one_turn_that_is_longer_than_a_part_is_cut_and_goes_on() {
     let steps = |i: &Item| match i {
         Item::Answer { parts, end, took } => {
             assert_eq!((end, took), (&Some(End::Done), &None));
-            crate::chat::steps(parts).filter(|s| s.ok == Some(true)).count()
+            crate::chat::steps(parts)
+                .filter(|s| s.ok == Some(true))
+                .count()
         }
         _ => panic!("an answer"),
     };

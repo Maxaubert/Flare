@@ -10,7 +10,7 @@
 //! Codex has no reader yet. [`Past`] says nothing of Claude, so one for Codex can give the same.
 
 use std::collections::HashMap;
-use std::fs::File;
+use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
@@ -74,7 +74,7 @@ pub fn find(claude: &[PathBuf], folder: &str, session: &str) -> Option<PathBuf> 
 /// The newest part of the session in `file`.
 pub fn newest(file: &Path) -> io::Result<Past> {
     // sync-ok: the documented blocking read, on the caller's worker
-    let len = std::fs::metadata(file)?.len();
+    let len = fs::metadata(file)?.len();
     let mut past = part(file, len, false)?;
     past.first = first(file).unwrap_or_default();
     Ok(past)
@@ -122,7 +122,7 @@ fn part(file: &Path, end: u64, inside: bool) -> io::Result<Past> {
 
 /// The person's first words in the file. `None`: not in its beginning.
 fn first(file: &Path) -> io::Result<Option<String>> {
-    let head = File::open(file)?.take(HEAD); // sync-ok: as above
+    let head = fs::File::open(file)?.take(HEAD); // sync-ok: as above
     for line in BufReader::new(head).split(b'\n') {
         if let Some(What::Said(m)) = read(&line?).map(|r| r.what)
             // A session that a `/clear` made begins with that.
@@ -138,7 +138,7 @@ fn first(file: &Path) -> io::Result<Option<String>> {
 // ---- the lines, from the last one ------------------------------------------------------------------------------------
 
 struct Back {
-    file: File,
+    file: fs::File,
     /// Where `rest` begins.
     at: u64,
     /// The end of a line whose beginning is not read yet.
@@ -151,7 +151,7 @@ struct Back {
 
 impl Back {
     fn open(file: &Path, end: u64) -> io::Result<Self> {
-        let mut file = File::open(file)?; // sync-ok: as above
+        let mut file = fs::File::open(file)?; // sync-ok: as above
         let len = file.metadata()?.len(); // sync-ok: as above
         let mut byte = *b"\n";
         // The end of a part that was read before stands behind a line, unless somebody wrote the file anew.

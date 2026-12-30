@@ -833,7 +833,9 @@ impl Sent {
             return None;
         }
         let (to, from) = (self.from, self.from.saturating_sub(ITEMS).max(first));
-        let old = chat.items[from - first..to - first].iter().map(|i| (i.clone(), false));
+        let old = chat.items[from - first..to - first]
+            .iter()
+            .map(|i| (i.clone(), false));
         self.items.splice(0..0, old);
         self.from = from;
         Some(self.message(chat, false, self.set(from..to)))

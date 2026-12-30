@@ -380,7 +380,12 @@ fn what_was_said_before_comes_in_above_and_no_item_changes_its_number() {
     let m = &s.news(&c, &head)[0];
     assert_eq!(
         (&m["from"], &m["older"], &m["set"], &m["title"]),
-        (&json!(from), &json!(true), &json!([]), &json!("The very first"))
+        (
+            &json!(from),
+            &json!(true),
+            &json!([]),
+            &json!("The very first")
+        )
     );
     let m = s.older(&c).expect("the newest of them");
     let first = from - ITEMS as u64;
@@ -390,7 +395,10 @@ fn what_was_said_before_comes_in_above_and_no_item_changes_its_number() {
     );
     let m = s.older(&c).expect("the others");
     // There is more on the disk.
-    assert_eq!((&m["from"], &m["older"]), (&json!(first - 10), &json!(true)));
+    assert_eq!(
+        (&m["from"], &m["older"]),
+        (&json!(first - 10), &json!(true))
+    );
     assert_eq!(s.older(&c), None);
     c.before(Vec::new(), false);
     assert_eq!(s.news(&c, &head)[0]["older"], json!(false));

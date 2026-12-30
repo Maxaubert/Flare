@@ -195,7 +195,10 @@ pub fn read_past(of: &Where) -> Option<Past> {
         Where::Older(before) => history::older(before),
     };
     if let Err(e) = &past {
-        log::warn!("what was said before in a chat was not read: {:?}", e.kind());
+        log::warn!(
+            "what was said before in a chat was not read: {:?}",
+            e.kind()
+        );
     }
     past.ok()
 }
@@ -796,7 +799,10 @@ impl Desk {
 
     /// The items before those that the page has. None: they are not here, and are read now when there are any.
     pub fn older(&mut self, tab: &str) -> Option<serde_json::Value> {
-        let t = self.talks.get_mut(tab).filter(|_| self.page.chat() == tab)?;
+        let t = self
+            .talks
+            .get_mut(tab)
+            .filter(|_| self.page.chat() == tab)?;
         let here = self.page.older(&t.chat);
         if here.is_none()
             && let Old::More(before) = &t.old

@@ -1524,7 +1524,10 @@ impl Room {
             }
             for s in m["set"].as_array().unwrap() {
                 let words = s[1]["text"].as_str().or(s[1]["parts"][0]["text"].as_str());
-                has.insert(s[0].as_u64().unwrap(), words.unwrap_or_default().to_string());
+                has.insert(
+                    s[0].as_u64().unwrap(),
+                    words.unwrap_or_default().to_string(),
+                );
             }
         }
         has
@@ -1555,7 +1558,10 @@ fn a_chat_that_comes_back_shows_what_was_said_and_starts_nothing() {
         r.page(&json!({"t": "older", "chat": id}));
         r.until("an older part", |r| r.items(&id) == n);
         let head = r.said(&id, "chat").pop().unwrap();
-        assert_eq!((&head["older"], &head["title"]), (&json!(more), &json!("Say 0")));
+        assert_eq!(
+            (&head["older"], &head["title"]),
+            (&json!(more), &json!("Say 0"))
+        );
     }
     let has = r.drawn(&id);
     assert_eq!((has.len(), has.keys().last()), (500, Some(&last)));
@@ -1586,7 +1592,17 @@ fn nothing_writes_to_a_session_before_it_is_read_and_each_message_stands_there_o
     r.later(30);
     let has = r.drawn(&id);
     let all: Vec<&str> = has.values().map(String::as_str).collect();
-    assert_eq!(all, ["Say 0", "It is 0", "Say 1", "It is 1", "hello", "Hello there"]);
+    assert_eq!(
+        all,
+        [
+            "Say 0",
+            "It is 0",
+            "Say 1",
+            "It is 1",
+            "hello",
+            "Hello there"
+        ]
+    );
 
     // It died in a turn: what is here stays, and is not read again.
     r.say(&id, "die");
