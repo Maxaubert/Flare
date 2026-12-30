@@ -320,6 +320,25 @@ fn a_message_that_was_taken_back_before_an_answer_is_not_there() {
 }
 
 #[test]
+fn a_message_that_was_taken_back_right_before_a_part_is_not_there_either() {
+    let mut s = Session::default();
+    let mut said = |id: &str, after: &str, text: &str| {
+        let message = json!({"role": "user", "content": text});
+        s.add(json!({"type": "user", "uuid": id, "parentUuid": after, "message": message}));
+    };
+    said("a", "root", "Helo");
+    said("b", "root", "Hello");
+    for n in 1..ITEMS / 2 {
+        s.mine(&format!("m{n}"), "Say");
+    }
+    let f = s.file();
+    let new = newest(f.path()).expect("a past");
+    assert_eq!(new.items[0], me("b", "Hello"));
+    let old = older(&new.before.expect("more")).expect("an older part");
+    assert_eq!((old.items, old.before), (Vec::new(), None));
+}
+
+#[test]
 fn a_line_that_is_not_known_is_passed_over_and_the_file_stays_as_it_is() {
     let mut s = Session::default();
     s.raw("not json").raw("").raw(r#"{"type":"user","uuid":1"#);

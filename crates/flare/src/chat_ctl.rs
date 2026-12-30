@@ -9,7 +9,8 @@
 //!   only [`Event::Gone`] does, also for a tab that is closed by then.
 //! - **Nothing blocks.** A start, a look at the disk and the wait for an end run on threads of their own.
 //! - **No mode gets looser by itself.** A process that goes on with a session begins in the mode of the person's settings. It
-//!   is told the mode that was on, and hears no message before it said yes ([`Talk::want`]).
+//!   is told the mode that was on, and hears no message before it said yes ([`Talk::want`]). A mode that the person picks
+//!   while it runs holds the messages back as well ([`Talk::picked`]).
 //! - **What was said before is read before anything writes to it.** A chat that goes on with a session shows it at once, and
 //!   its agent starts only when that is read: so nothing of the file came live too.
 //! - **Nothing leaves its chat.** An answer goes to the process of the chat that the page named, and only when that one's
@@ -431,6 +432,8 @@ pub struct Talk {
     /// The mode that the process that starts is to have, and since when it was told. Until it says yes it gets no message.
     want: Option<Mode>,
     want_at: Option<u64>,
+    /// The mode that the person picked while the process runs, and when. What is said after it waits for the answer.
+    picked: Option<(Mode, u64)>,
     /// The mode before the plan mode that is on: a yes to the plan leads back to it.
     before_plan: Option<Mode>,
     /// The session and its mode as they were stored last.
@@ -504,6 +507,7 @@ impl Talk {
             list_from: None,
             want: None,
             want_at: None,
+            picked: None,
             before_plan: None,
             kept: None,
             began_with: None,
@@ -530,7 +534,8 @@ impl Talk {
             other => other,
         };
         match before {
-            Some(m @ (Mode::AcceptEdits | Mode::Auto)) => m.clone(),
+            // To ask is no less than the first two, but less than one that refuses.
+            Some(m @ (Mode::AcceptEdits | Mode::Auto | Mode::DontAsk)) => m.clone(),
             _ => Mode::Ask,
         }
     }
@@ -545,6 +550,11 @@ impl Talk {
 
     fn ask_id(&self) -> String {
         format!("flare-folder-{}", self.n)
+    }
+
+    /// The process takes messages now: nobody waits for its word about a mode.
+    fn hears(&self) -> bool {
+        self.step == Step::On && self.want.is_none() && self.picked.is_none()
     }
 
     /// A turn runs, a question is open, or a message waits.
@@ -666,6 +676,16 @@ impl Desk {
             return;
         }
         let newest = std::mem::take(&mut t.head.loading);
+        let more = past.as_ref().filter(|p| p.items.is_empty());
+        if let Some(before) = more.and_then(|p| p.before.clone()) {
+            // Nothing in this part is to be drawn: the page would wait for it for ever.
+            t.head.loading = newest;
+            if newest {
+                t.chat.begins = past.and_then(|p| p.first);
+            }
+            self.read(tab, Where::Older(before));
+            return;
+        }
         // The session has something in it, so a file with nothing that is known is one that cannot be read.
         let none = |p: &Past| newest && p.items.is_empty() && p.before.is_none();
         t.old = Old::All;
@@ -881,11 +901,11 @@ impl Desk {
         t.chat.sent_with(&id, text, Vec::new());
         t.last = now;
         t.then_end = false;
-        if t.step == Step::On && t.want.is_none() && t.give(&self.runs, &id, text) {
-            self.touch(tab);
-            return;
-        }
-        if t.step == Step::On && t.want.is_none() {
+        if t.hears() {
+            if t.give(&self.runs, &id, text) {
+                self.touch(tab);
+                return;
+            }
             // It ends just now: the message is for the next one.
             t.step = Step::End;
         }
@@ -903,7 +923,7 @@ impl Desk {
         };
         t.chat.tick(now);
         (t.then_compact, t.then_end) = (false, false);
-        // While it has not said yes to its mode, the messages are still here.
+        // While it has not said yes to a mode, the messages are still here.
         if t.step == Step::On && t.waits.is_empty() {
             self.runs.with(t.n, Run::stop);
             return;
@@ -911,11 +931,19 @@ impl Desk {
         if t.waits.is_empty() {
             return;
         }
+        // A turn that runs says its end itself.
+        let runs = t.step == Step::On && self.runs.with(t.n, Run::stop) == Some(true);
         for (id, _) in t.waits.drain(..) {
-            t.chat.apply(Event::NotTaken(id));
+            if runs {
+                t.chat.kept_back(&id);
+            } else {
+                t.chat.apply(Event::NotTaken(id));
+            }
         }
-        t.chat.apply(Event::TurnEnd(End::Stopped));
-        t.ended = Some(ChatMark::Stopped);
+        if !runs {
+            t.chat.apply(Event::TurnEnd(End::Stopped));
+            t.ended = Some(ChatMark::Stopped);
+        }
         match t.step {
             Step::Start => {
                 self.runs.kill(t.n);
@@ -1007,6 +1035,8 @@ impl Desk {
             t.last = now;
             if t.want.is_some() {
                 (t.want, t.want_at) = (Some(m), Some(now));
+            } else {
+                t.picked = Some((m, now));
             }
         } else {
             if t.step == Step::Start {
@@ -1070,13 +1100,9 @@ impl Desk {
             PortDo::Compact => self.say(tab, "/compact", now),
             PortDo::End { now: false } if t.busy() => t.then_end = true,
             PortDo::End { .. } => {
-                if t.step == Step::On {
-                    // What runs is stopped first. That does nothing when nothing runs.
-                    self.runs.with(t.n, Run::stop);
-                    self.finish(tab, now);
-                } else {
-                    self.stop(tab, now);
-                }
+                // What runs is stopped first, and what waits comes back: it would start the next one.
+                self.stop(tab, now);
+                self.finish(tab, now);
                 self.touch(tab);
             }
         }
@@ -1334,8 +1360,41 @@ impl Desk {
             self.hand_over(tab);
             return;
         }
+        let yes = t.picked.take_if(|(p, _)| *p == m).is_some();
         t.mode_is(m);
         self.keep_mode(tab);
+        if yes {
+            self.hand_over(tab);
+        }
+    }
+
+    /// The process that runs does not take the mode `m`, which the person picked. What was said after the pick goes on only
+    /// when the mode that stays asks for no less.
+    fn pick_refused(&mut self, tab: &str, m: &Mode) {
+        let Some(t) = self.talks.get_mut(tab) else {
+            return;
+        };
+        if t.picked.take_if(|(p, _)| p == m).is_none() {
+            return;
+        }
+        let less = matches!(m, Mode::AcceptEdits | Mode::Auto | Mode::Bypass);
+        let stays = matches!(t.chat.mode, Some(Mode::Ask | Mode::Plan | Mode::DontAsk));
+        if less && stays {
+            self.hand_over(tab);
+        } else {
+            self.hold_back(tab);
+        }
+    }
+
+    /// The messages that wait for a word about the mode come back, and the turn that runs goes on.
+    fn hold_back(&mut self, tab: &str) {
+        if let Some(t) = self.talks.get_mut(tab) {
+            for (id, _) in t.waits.drain(..) {
+                t.chat.kept_back(&id);
+            }
+        }
+        self.give_back(tab);
+        self.touch(tab);
     }
 
     /// The process that starts does not take the mode `m`. True: it was the one that the messages wait for.
@@ -1369,10 +1428,12 @@ impl Desk {
         (t.want, t.want_at) = (None, None);
         (t.then_compact, t.then_end) = (false, false);
         t.step = Step::End;
+        // With no message there is nobody to tell.
+        let told = !t.waits.is_empty();
         t.waits.clear();
-        t.ended = Some(ChatMark::Failed { kind: None });
+        t.ended = told.then_some(ChatMark::Failed { kind: None });
         t.chat.apply(Event::Closed {
-            error: Some(MODE_NO.to_string()),
+            error: told.then(|| MODE_NO.to_string()),
         });
         self.give_back(tab);
         self.touch(tab);
@@ -1464,7 +1525,9 @@ impl Desk {
                 if !self.mode_refused(tab, &mode, now)
                     && let Some(t) = self.talks.get_mut(tab)
                 {
+                    let of = mode.clone();
                     t.chat.apply(Event::Refused(Refusal::Mode { mode, why }));
+                    self.pick_refused(tab, &of);
                 }
             }
             Event::Why(why) => t.why = Some(why),
@@ -1566,6 +1629,10 @@ impl Desk {
         t.head.starting = false;
         t.behind = false;
         (t.want, t.want_at) = (None, None);
+        // It ended before its word about the mode: the next one is told that one.
+        if let Some((m, _)) = t.picked.take() {
+            t.mode_is(m);
+        }
         // They were for the turn that is over now, not for one of the next process.
         (t.then_compact, t.then_end) = (false, false);
         let error = match error.as_deref().and_then(lost) {
@@ -1581,6 +1648,7 @@ impl Desk {
         if t.head.offers == Offers::Asked && t.listing.is_none() {
             t.head.offers = Offers::Failed;
         }
+        self.keep_mode(tab);
         self.give_back(tab);
     }
 
@@ -1631,6 +1699,8 @@ impl Desk {
             if t.due(now) == Some(0) {
                 if t.step == Step::On && t.want.is_some() {
                     self.mode_fails(tab);
+                } else if t.step == Step::On && t.picked.is_some() {
+                    self.pick_unheard(tab);
                 } else if t.step == Step::On {
                     self.finish(tab, now);
                 } else {
@@ -1642,6 +1712,18 @@ impl Desk {
             }
         }
         self.due(now)
+    }
+
+    /// It said nothing about the mode that the person picked. The one before stays, and nothing waits any longer.
+    fn pick_unheard(&mut self, tab: &str) {
+        let Some(t) = self.talks.get_mut(tab) else {
+            return;
+        };
+        t.picked = None;
+        if !t.waits.is_empty() {
+            t.chat.note(MODE_NO);
+        }
+        self.hold_back(tab);
     }
 
     /// The ms until [`Desk::quiet`] has something to do.
@@ -1756,7 +1838,8 @@ impl Talk {
     }
 
     fn due(&self, now: u64) -> Option<u64> {
-        if let (Step::On, Some(at)) = (self.step, self.want_at) {
+        let asked = self.want_at.or(self.picked.as_ref().map(|(_, at)| *at));
+        if let (Step::On, Some(at)) = (self.step, asked) {
             return Some((at + MODE_MS).saturating_sub(now));
         }
         match (self.step, self.ending) {

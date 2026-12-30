@@ -57,6 +57,8 @@ pub struct Before {
     at: u64,
     /// It is in the middle of a turn.
     inside: bool,
+    /// The line that the message after it follows.
+    after: Option<String>,
 }
 
 /// The file of `session`, for a chat in `folder`: in the first of these folders of Claude's that has it.
@@ -75,17 +77,19 @@ pub fn find(claude: &[PathBuf], folder: &str, session: &str) -> Option<PathBuf> 
 pub fn newest(file: &Path) -> io::Result<Past> {
     // sync-ok: the documented blocking read, on the caller's worker
     let len = fs::metadata(file)?.len();
-    let mut past = part(file, len, false)?;
+    let mut past = part(file, len, false, None)?;
     past.first = first(file).unwrap_or_default();
     Ok(past)
 }
 
 /// The part before one that was read.
 pub fn older(before: &Before) -> io::Result<Past> {
-    part(&before.file, before.at, before.inside)
+    let after = before.after.clone();
+    part(&before.file, before.at, before.inside, after)
 }
 
-fn part(file: &Path, end: u64, inside: bool) -> io::Result<Past> {
+/// `inside` and `then`: what [`Before`] knows of the part after this one.
+fn part(file: &Path, end: u64, inside: bool, then: Option<String>) -> io::Result<Past> {
     let mut lines = Back::open(file, end)?;
     let (mut rows, mut items, mut size) = (Vec::new(), 0, 0);
     let mut before = None;
@@ -101,6 +105,7 @@ fn part(file: &Path, end: u64, inside: bool) -> io::Result<Past> {
         if !matches!(row.what, What::Results { .. }) {
             size += line.len();
         }
+        let after = row.after.clone().filter(|_| begins);
         rows.push(row);
         let full = items >= ITEMS || size >= PART;
         if at > 0 && (begins && full || size >= PART_MAX) {
@@ -108,13 +113,14 @@ fn part(file: &Path, end: u64, inside: bool) -> io::Result<Past> {
                 file: file.to_path_buf(),
                 at,
                 inside: !begins,
+                after,
             });
             break;
         }
     }
     rows.reverse();
     Ok(Past {
-        items: play(rows, inside),
+        items: play(rows, inside, then.as_deref()),
         before,
         first: None,
     })
@@ -430,21 +436,27 @@ struct Play {
 }
 
 /// The person took the message back before Claude said anything, and wrote another in its place.
-fn taken_back(row: &Row, next: &Row) -> bool {
+/// `next`: the line that the other one follows.
+fn taken_back(row: &Row, next: Option<&str>) -> bool {
     matches!(&row.what, What::Said(m) if !m.command)
-        && matches!(next.what, What::Said(_))
-        && row.after.is_some()
-        && row.after == next.after
+        && next.is_some()
+        && row.after.as_deref() == next
 }
 
-/// `inside`: the turn at the end goes on in the part after this one.
-fn play(rows: Vec<Row>, inside: bool) -> Vec<Item> {
+/// `inside`: the turn at the end goes on in the part after this one. `then`: that one begins with a message that follows
+/// this line.
+fn play(rows: Vec<Row>, inside: bool, then: Option<&str>) -> Vec<Item> {
     let mut p = Play::default();
     let mut rows = rows.into_iter().peekable();
     // Nobody knows when a turn began whose beginning is in the part before this one.
     let mut timed = false;
     while let Some(row) = rows.next() {
-        if rows.peek().is_some_and(|next| taken_back(&row, next)) {
+        let next = match rows.peek() {
+            Some(r) if matches!(r.what, What::Said(_)) => r.after.as_deref(),
+            Some(_) => None,
+            None => then,
+        };
+        if taken_back(&row, next) {
             continue;
         }
         // A turn ends with its last line, not with the message that came hours later. What wakes Claude while it works goes

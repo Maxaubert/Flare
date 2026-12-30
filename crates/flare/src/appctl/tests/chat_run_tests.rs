@@ -1407,6 +1407,123 @@ fn a_mode_that_nobody_said_yes_to_sends_no_message() {
 }
 
 #[test]
+fn a_message_after_a_picked_mode_waits_for_the_yes() {
+    let r = room();
+    r.refuses("plan auto");
+    r.say(&r.id, "hello");
+    r.answered(&r.id, "Hello there");
+    let unsent = |r: &Room| {
+        r.later(30);
+        r.said(&r.id, "unsent").len()
+    };
+    // The person sends it at once, before anybody knows that this mode is not to be had.
+    r.pick("mode", "plan");
+    r.say(&r.id, "hello");
+    r.until("the message is back", |r| {
+        r.chat(&r.id, Chat::state) == State::Idle && unsent(r) == 1
+    });
+    assert_eq!(r.heard(), ["say hello", "mode plan"]);
+    assert_eq!((r.mode(&r.id), r.step(&r.id)), (Some(Mode::Ask), Step::On));
+    // To be asked is no less than what "Auto" would have been.
+    r.pick("mode", "auto");
+    r.say(&r.id, "hello");
+    r.until("both", |r| r.heard().len() == 4);
+    assert_eq!(r.heard()[2..], ["mode auto", "say hello"]);
+    r.answered(&r.id, "Hello there");
+    // One that is taken.
+    r.pick("mode", "acceptEdits");
+    r.say(&r.id, "hello");
+    r.until("both", |r| r.heard().len() == 6);
+    assert_eq!(r.heard()[4..], ["mode acceptEdits", "say hello"]);
+    r.answered(&r.id, "Hello there");
+    assert_eq!((r.mode(&r.id), unsent(&r)), (Some(Mode::AcceptEdits), 1));
+}
+
+#[test]
+fn a_picked_mode_with_no_answer_holds_nothing_for_ever_and_is_the_next_ones() {
+    let r = room();
+    r.refuses("silent");
+    // In a turn that runs: a stop ends that turn too, and the message comes back.
+    r.say(&r.id, "wait");
+    r.until("the turn", |r| r.heard() == ["say wait"]);
+    r.pick("mode", "plan");
+    r.say(&r.id, "hello");
+    r.until("the pick", |r| r.heard().len() == 2);
+    r.page(&json!({"t": "stop", "chat": r.id}));
+    r.until("the end of the turn", |r| {
+        r.chat(&r.id, Chat::state) == State::Idle
+    });
+    r.later(30);
+    assert_eq!(r.said(&r.id, "unsent").len(), 1);
+    assert_eq!(r.answer(&r.id).1, Some(End::Stopped));
+    // No word at all: it is said after a minute, and the agent goes on.
+    r.say(&r.id, "hello");
+    r.later(MODE_MS + 1);
+    r.later(30);
+    assert_eq!(r.said(&r.id, "unsent").len(), 2);
+    assert!(r.chat(&r.id, |c| {
+        c.items
+            .iter()
+            .any(|i| matches!(i, Item::Note(n) if n == MODE_NO))
+    }));
+    assert_eq!(r.step(&r.id), Step::On);
+    assert_eq!(r.heard(), ["say wait", "mode plan"]);
+    // It ends before it said yes: the next one is told the mode that was picked.
+    r.pick("mode", "plan");
+    r.until("the pick", |r| r.heard().len() == 3);
+    let port = r.w.f.ctl.borrow().chat_port.clone().unwrap();
+    assert_eq!(port.send(&r.id, ChatSend::End { now: true }), Ok(()));
+    r.until("its end", |r| {
+        r.step(&r.id) == Step::Off && r.running() == 0
+    });
+    assert_eq!(r.mode(&r.id), Some(Mode::Plan));
+    r.refuses("");
+    r.say(&r.id, "hello");
+    r.answered(&r.id, "Hello there");
+    assert_eq!(r.heard()[3..], ["mode plan", "say hello"]);
+}
+
+#[test]
+fn an_end_while_it_waits_for_its_mode_starts_no_other_one() {
+    let r = room();
+    r.refuses("silent");
+    r.pick("mode", "plan");
+    r.say(&r.id, "hello");
+    r.until("the question", |r| r.heard().len() == 1);
+    let port = r.w.f.ctl.borrow().chat_port.clone().unwrap();
+    assert_eq!(port.send(&r.id, ChatSend::End { now: true }), Ok(()));
+    r.until("its end", |r| {
+        r.step(&r.id) == Step::Off && r.running() == 0
+    });
+    r.later(30);
+    assert_eq!(r.said(&r.id, "unsent").len(), 1);
+    assert_eq!((r.starts().len(), r.heard().len()), (1, 1));
+    // Stopped: nothing waits any more, so its silence is no failure of a message.
+    r.say(&r.id, "hello");
+    r.until("the question", |r| r.heard().len() == 2);
+    r.page(&json!({"t": "stop", "chat": r.id}));
+    r.later(MODE_MS + 1);
+    r.until("its end", |r| {
+        r.step(&r.id) == Step::Off && r.running() == 0
+    });
+    assert_eq!(r.answer(&r.id).1, Some(End::Stopped));
+}
+
+#[test]
+fn a_yes_to_a_plan_asks_for_nothing_when_the_mode_before_it_refused_all() {
+    let r = room();
+    r.said_before(1);
+    keep_chat_mode(&r.w.f.prefs, OLD, "dontAsk");
+    let id = r.comes_back();
+    r.say(&id, "plan");
+    let q = r.asked(&id);
+    r.later(600);
+    r.reply(&id, &q, "allow");
+    r.answered(&id, "It said yes");
+    assert_eq!(r.mode(&id), Some(Mode::DontAsk));
+}
+
+#[test]
 fn a_yes_to_a_plan_is_never_looser_than_the_mode_before_it() {
     for (before, after) in [
         (None, Mode::Ask),
@@ -1575,6 +1692,33 @@ fn a_chat_that_comes_back_shows_what_was_said_and_starts_nothing() {
     r.answered(&id, "Hello there");
     assert_eq!(r.items(&id), 502);
     assert!(r.starts()[0].contains(&format!("--resume {OLD}")));
+}
+
+#[test]
+fn a_part_with_nothing_to_draw_does_not_end_the_older_ones() {
+    let r = room();
+    r.said_before(100);
+    let newer = std::fs::read_to_string(r.file()).unwrap(); // sync-ok: test code
+    let line = |id: &str, after: &str, text: &str| {
+        let message = json!({"role": "user", "content": text});
+        json!({"type": "user", "uuid": id, "parentUuid": after, "message": message}).to_string()
+    };
+    // A very long message that the person took back, right above the newest part.
+    let long = "x".repeat(4_200_000);
+    let (_, newer) = newer.split_once('\n').unwrap();
+    let all = [
+        &line("first", "root", "First"),
+        &line("long", "first", &long),
+        &line("m0", "first", "Say 0"),
+        newer,
+    ]
+    .join("\n");
+    std::fs::write(r.file(), all).unwrap(); // sync-ok: test code
+    let id = r.comes_back();
+    r.until("the newest part", |r| r.items(&id) == 200);
+    r.page(&json!({"t": "older", "chat": id}));
+    r.until("the first one", |r| r.items(&id) == 202);
+    assert_eq!(r.drawn(&id).values().next().unwrap(), "First");
 }
 
 #[test]

@@ -342,7 +342,10 @@ impl Claude {
                 json!({"behavior": "allow", "updatedInput": input})
             }
             // Never wider than that: a yes to a plan is not a yes to everything.
-            (Reply::AllowAs(m @ (Mode::Ask | Mode::AcceptEdits | Mode::Auto)), Wants::Plan) => {
+            (
+                Reply::AllowAs(m @ (Mode::Ask | Mode::AcceptEdits | Mode::Auto | Mode::DontAsk)),
+                Wants::Plan,
+            ) => {
                 let mode = json!([{"type": "setMode", "mode": m.name(), "destination": "session"}]);
                 json!({"behavior": "allow", "updatedInput": input, "updatedPermissions": mode})
             }

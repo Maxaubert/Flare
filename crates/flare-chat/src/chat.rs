@@ -272,6 +272,15 @@ impl Chat {
         }
     }
 
+    /// The app kept the message `id` itself and gives it to nobody: it is one that was not taken. A turn that runs goes on.
+    pub fn kept_back(&mut self, id: &str) {
+        self.apply(Event::NotTaken(id.to_string()));
+        self.stopped.retain(|s| s != id);
+        if self.state() == State::Idle {
+            self.began = None;
+        }
+    }
+
     pub fn note(&mut self, text: &str) {
         self.items.push(Item::Note(text.to_string()));
     }
@@ -737,6 +746,21 @@ mod tests {
         assert!(!format!("{c:?}").contains("hunter2"));
         let copy = crate::handoff::copy(&c.items).expect("a copy");
         assert!(copy.contains("Ann") && !copy.contains("hunter2"), "{copy}");
+    }
+
+    #[test]
+    fn another_model_has_another_window_and_the_same_one_keeps_it() {
+        let mut c = Chat::default();
+        let used = Event::Usage(Usage {
+            context: Some(50),
+            window: Some(100),
+            ..Usage::default()
+        });
+        play(&mut c, &[Event::Model("a".into()), used]);
+        play(&mut c, &[Event::Model("a".into())]);
+        assert_eq!(c.usage.window, Some(100));
+        play(&mut c, &[Event::Model("b".into())]);
+        assert_eq!((c.usage.context, c.usage.window), (Some(50), None));
     }
 
     #[test]

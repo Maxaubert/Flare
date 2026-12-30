@@ -700,6 +700,8 @@ fn a_plan_is_asked_about_and_the_yes_may_name_the_mode() {
         r["updatedPermissions"],
         json!([{"type": "setMode", "mode": "acceptEdits", "destination": "session"}])
     );
+    let r = back(begin().reply("q1", &Reply::AllowAs(Mode::DontAsk)));
+    assert_eq!(r["updatedPermissions"][0]["mode"], "dontAsk");
     let r = back(begin().reply("q1", &Reply::DenyWith("Use tabs".into())));
     assert_eq!(r["behavior"], "deny");
     assert!(

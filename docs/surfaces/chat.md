@@ -116,7 +116,8 @@ file is Claude's: nothing writes to it. [convo.md](convo.md) has more about its 
 - Each turn is played into a `Chat` with the events of a live one, so its steps, diffs, answers and times are the same.
 - **A line that is not known says nothing.** A file with nothing that is known gives no items: the app says so in one line.
 - A turn with no end in the file (its process died) is `Failed` with `history::CUT_OFF`, never "You stopped".
-- A message that the person took back before an answer (the next message follows the same line) is not drawn.
+- A message that the person took back before an answer (the next message follows the same line) is not drawn, also when that next
+  one is in the part after it. A part with nothing to draw brings the one before it.
 - A message said while a turn ran stands only in an `attachment` of the type `queued_command` (`commandMode` `prompt`).
 - A message from a chat has `promptSource` `sdk` and no `origin`. One of a background task or of another agent has its own `origin.kind`:
   it begins a turn and is not drawn.
@@ -205,9 +206,12 @@ Claude there, is the folder there, is it trusted), Folder (the question), Start,
   (`Talk::want`). A stop in that time gives the messages back.
 - When it refuses `acceptEdits`, `auto` or `bypassPermissions`, it is told `default`, and the chat has a note. When it refuses another
   one, or says nothing for a minute, it is ended and the messages come back: asking would be looser than a plan mode.
+- A mode that the person picks while the agent runs shows once it said yes. A message after the pick waits for that word, a
+  minute at most (`Talk::picked`). After a no it goes on only when the mode that stays asks for no less than the pick would.
+  Else it comes back, and the agent goes on. A process that ends before its word leaves the pick to the next one.
 - The mode is stored for its session (`flare.chat.modes`), so it is there after a new start of Flare. `bypassPermissions` is never
   stored.
-- A yes to a plan names the mode from before the plan. After `bypassPermissions`, or when nobody knows it, that is `default`.
+- A yes to a plan names the mode from before the plan, also `dontAsk`. After `bypassPermissions`, or when nobody knows it, that is `default`.
 - `bypassPermissions` is in the menu only once Claude said that it is on. Flare never gives the flag that allows it.
 
 **The models** come with the answer to `initialize`, from the agent that runs or from the short process of the "/" list. Until then
