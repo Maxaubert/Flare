@@ -1083,7 +1083,14 @@ impl AppCtl {
                 if let Some(h) = &self.accounts {
                     let used = AccountUse::Claude(r.report.clone());
                     let mut h = h.borrow_mut();
-                    h.usage_seen(used.reading(), Some(r.room));
+                    // A call that was under way when a turn stopped says nothing of the stop: it is asked again. The
+                    // two clocks' whole seconds may differ by one.
+                    let asked = self.quick.api.held().asked_ago();
+                    let early = (h.refused_ago().zip(asked)).is_some_and(|(r, a)| a > r + 1);
+                    if early {
+                        self.quick.api.poke();
+                    }
+                    h.usage_seen(used.reading(), (!early).then_some(r.room));
                     h.limits_seen("claude", used, a.at_unix);
                 }
                 self.auto_msg_reading(&r.report, r.room, a.at_unix);

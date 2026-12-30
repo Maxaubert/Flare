@@ -773,6 +773,13 @@ pub struct Held {
     wait: Wait,
 }
 
+impl Held {
+    /// How many seconds ago the last try began.
+    pub fn asked_ago(&self) -> Option<i64> {
+        self.asked_ago
+    }
+}
+
 /// What a try gives: Claude's [`Report`], or a Codex or agy reading. A reading may still ask the pacer to wait like a
 /// failure (Codex's jsonl fallback after an expired login waits for a new login).
 pub trait Reading: Clone + Send + 'static {

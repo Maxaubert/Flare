@@ -212,8 +212,10 @@ impl AppCtl {
             r.switched();
         }
         let relay = (self.accounts.as_ref()).is_some_and(|h| h.borrow().relay_on());
-        // The tabs that stopped at the limit go on only after a switch by itself that changed the login.
-        let go = if auto && moved && from != to {
+        // Not moved by a switch by itself: another Flare on this computer made `to` live first.
+        let by_itself = auto && from != to;
+        // The tabs that stopped at the limit go on only after a switch by itself.
+        let go = if by_itself {
             // With the relay a tab takes the new login only after its settle time.
             let after = if relay {
                 crate::accounts_page::READINGS_WAIT_S
@@ -229,7 +231,7 @@ impl AppCtl {
             self.account_switched("claude");
             0
         };
-        if moved {
+        if moved || by_itself {
             self.limit_refused.clear();
             self.limit_turns = (self.session_ids())
                 .map(|id| (id.to_string(), self.hub.prompt_hooks(id)))

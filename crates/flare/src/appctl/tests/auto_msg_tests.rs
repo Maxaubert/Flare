@@ -339,6 +339,48 @@ fn a_short_limit_of_the_server_switches_nothing() {
     assert_eq!(written(&f, "C:\\a"), "");
 }
 
+/// Rule 1733: a usage call that was already under way when the turn stopped says nothing of the stop.
+#[test]
+fn a_reading_asked_for_before_the_stop_does_not_judge_it() {
+    let asked = |f: &Fx, ago: i64| {
+        let mut p = crate::usage_api::Pacer::default();
+        p.claim(0, None);
+        assert!(f.ctl.borrow().quick.api.take_held(p.held(ago)));
+    };
+    let (f, _, _, _) = stopped_with_accounts(false);
+    asked(&f, 5);
+    usage(&f, T0 + 1, 40.0, RESET);
+    assert!(refused(&f), "the call began before the stop");
+    let next = f.ctl.borrow().quick.api.next_in();
+    assert!(
+        next.is_some_and(|s| s < crate::auto_switch::JUDGE_S),
+        "{next:?}"
+    );
+    asked(&f, 0);
+    usage(&f, T0 + 60, 40.0, RESET);
+    assert!(!refused(&f));
+}
+
+/// Two Flares on one computer: the other one made the new account live first. The tabs stopped here go on too.
+#[test]
+fn a_switch_that_another_flare_made_first_continues_the_tabs_here() {
+    let f = fx();
+    f.start_restore_and_wait();
+    let at = wall(&f);
+    let clock = Arc::new(AtomicI64::new(1_000_000));
+    let io = with_accounts_live(&f, false, Some(clock));
+    set_auto_switch_on(&f.prefs, true);
+    f.open_tabs(&["C:\\a"]);
+    let a = idle_claude(&f, "C:\\a");
+    poll_says(&f, &a, true);
+    limited(&f, "C:\\a");
+    *io.live.lock().unwrap() = "3fa9c2d1".to_string();
+    switches(&f);
+    assert_eq!(toast(&f), format!("{SWITCHED} 1 tab goes on by itself."));
+    go_to(&f, &at, T0 + AFTER_SWITCH_S);
+    assert_eq!(lines(&f), [a]);
+}
+
 /// A switch by hand, and an Undo of the one by itself, continue no tab.
 #[test]
 fn a_switch_by_hand_or_an_undo_continues_nothing() {

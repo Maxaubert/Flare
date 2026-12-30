@@ -263,9 +263,9 @@ struct AutoState {
     /// A refused call of a tab on Fable was dropped for a reading with room, and the tab is still stopped: that reading
     /// can lag, and Fable's limit alone switches nothing, so the next reading that shows it spent brings the call back.
     fable_later: bool,
-    /// The accounts left on a refused call, when, and whether only their Fable limit was meant: they count as spent
-    /// until a reading shows room again, so no two accounts are switched back and forth.
-    left: HashMap<String, (i64, bool)>,
+    /// The accounts left at their limit: they count as spent until a reading shows room again, so no two accounts are
+    /// switched back and forth.
+    left: HashMap<String, LeftSpent>,
     /// The other accounts' readings, when they were last asked for, and whether a read runs.
     readings: HashMap<String, Reading>,
     read_at: Option<i64>,
@@ -276,6 +276,16 @@ struct AutoState {
     /// For the log: why it switches, or why not (fixed words), each once per change. `said` is the last one.
     notes: Vec<&'static str>,
     said: Option<&'static str>,
+}
+
+/// An account that the automatic switch left at its limit.
+#[derive(Clone, Copy, Debug)]
+struct LeftSpent {
+    at: i64,
+    /// When that limit resets, where a reading said so; without it the account counts as spent for [`REFUSED_S`].
+    reset: Option<i64>,
+    /// Only its Fable limit is spent.
+    fable: bool,
 }
 
 impl AutoState {
@@ -770,6 +780,12 @@ impl AccountsHub {
         true
     }
 
+    /// How many seconds ago the first of the refused calls was seen.
+    pub fn refused_ago(&self) -> Option<i64> {
+        let x = self.auto.refused?;
+        Some((self.clock)() - x.at)
+    }
+
     /// No tab is stopped on the refused calls any more (used again, or closed): they switch nothing.
     pub fn limit_gone(&mut self) {
         self.auto.refused = None;
@@ -1019,11 +1035,31 @@ impl AccountsHub {
         }
     }
 
+    /// When the limits that hold Claude account `id` at 100% have all reset, as its last reading has it.
+    fn spent_until(&self, id: &str, fable: bool, now: i64) -> Option<i64> {
+        let kept = self
+            .limits
+            .kept
+            .get(&(CLAUDE.to_string(), id.to_string()))?;
+        let AccountUse::Claude(r) = &kept.used else {
+            return None;
+        };
+        let fable = (r.models.iter().flatten())
+            .find(|m| fable && m.id() == crate::usage_feed::FABLE)
+            .and_then(|m| m.limit);
+        [r.five_hour, r.weekly, fable]
+            .into_iter()
+            .flatten()
+            .filter(|l| l.used.round() >= f32::from(LIMIT_PCT) && l.resets_at > now)
+            .map(|l| l.resets_at)
+            .max()
+    }
+
     fn limits_keep(&mut self, key: Key, used: AccountUse, at: i64, email: Option<Email>) {
         if key.0 == CLAUDE {
             let r = used.reading();
             let left = self.auto.left.get(&key.1);
-            if left.is_some_and(|(_, fable)| !r.empty() && !r.spent_for(*fable)) {
+            if left.is_some_and(|l| !r.empty() && !r.spent_for(l.fable)) {
                 self.auto.left.remove(&key.1);
             }
             self.auto.readings.insert(key.1.clone(), r);
@@ -1140,9 +1176,9 @@ impl AccountsHub {
         if let Some(x) = &mut self.auto.refused {
             x.at = x.at.min(now);
         }
-        self.auto.left.retain(|_, (at, _)| {
-            *at = (*at).min(now);
-            now - *at < REFUSED_S
+        self.auto.left.retain(|_, l| {
+            l.at = l.at.min(now);
+            now < l.reset.unwrap_or(l.at + REFUSED_S)
         });
         let live = self.store.active_id(CLAUDE).to_string();
         let order: Vec<String> = self
@@ -1181,9 +1217,9 @@ impl AccountsHub {
             return Effect::Nothing;
         }
         let mut readings = self.auto.readings.clone();
-        for (id, (_, fable)) in &self.auto.left {
+        for (id, left) in &self.auto.left {
             let r = readings.entry(id.clone()).or_default();
-            if *fable {
+            if left.fable {
                 r.fable = Some(LIMIT_PCT);
             } else {
                 r.five_hour = Some(LIMIT_PCT);
@@ -2208,13 +2244,17 @@ impl AccountsHub {
                         if changed || moved {
                             self.now_in_use(CLAUDE);
                         }
-                        if moved {
-                            self.auto.live_reading = None;
+                        // Not moved by a switch by itself: another Flare here made that account live first. What was
+                        // read and refused is the old account's then too.
+                        if moved || (auto && changed) {
+                            let spent = (self.auto.live_reading.take()).is_some_and(|r| r.spent());
+                            let refused = self.auto.refused.take();
                             self.auto.fable_later = false;
-                            if let Some(x) = self.auto.refused.take()
-                                && auto
-                            {
-                                let left = ((self.clock)(), x.only_fable());
+                            if auto {
+                                let fable = !spent && refused.is_some_and(|x| x.only_fable());
+                                let at = (self.clock)();
+                                let reset = self.spent_until(&from, fable, at);
+                                let left = LeftSpent { at, reset, fable };
                                 self.auto.left.insert(from.clone(), left);
                             }
                             self.auto.said = None;
@@ -3831,7 +3871,10 @@ mod tests {
     fn steps(h: &mut AccountsHub, seen: &Seen) {
         for _ in 0..3 {
             h.auto_step(true);
-            settle(h, seen);
+            // With no worker started there is no answer to wait for.
+            if Arc::strong_count(&h.post) > 1 || !seen.lock().unwrap().is_empty() {
+                settle(h, seen);
+            }
         }
     }
 
@@ -3885,6 +3928,60 @@ mod tests {
         h.limit_seen(false, true, false);
         steps(&mut h, &seen);
         assert_eq!(h.store().active_id(CLAUDE), WORK, "nowhere to go");
+        crate::accounts::set_active_dir(CLAUDE, None);
+    }
+
+    /// The account left at 100% cannot be read any more: it is no way back before its reset, or a few hours without one.
+    #[test]
+    fn an_account_left_at_its_limit_is_no_way_back_before_its_reset() {
+        use crate::usage_feed::{Limit, Report};
+        let full = Reading {
+            five_hour: Some(100),
+            weekly: Some(20),
+            ..Reading::default()
+        };
+        for reset in [None, Some(T + 900)] {
+            let (mut h, io, seen, now) = timed_hub(true);
+            set_use(&io, SIDE, 100);
+            fail(&io, DEFAULT_ID, Failure::Expired);
+            if let Some(resets_at) = reset {
+                let used = Report {
+                    five_hour: Some(Limit {
+                        used: 100.0,
+                        resets_at,
+                    }),
+                    ..Report::default()
+                };
+                h.limits_seen(CLAUDE, AccountUse::Claude(used), T);
+            }
+            h.usage_seen(full, Some(false));
+            steps(&mut h, &seen);
+            assert_eq!(h.store().active_id(CLAUDE), WORK);
+            now.fetch_add(crate::auto_switch::COOL_DOWN_S + 1, Ordering::SeqCst);
+            h.usage_seen(full, Some(false));
+            steps(&mut h, &seen);
+            assert_eq!(h.store().active_id(CLAUDE), WORK, "nowhere to go");
+            let over = reset.unwrap_or(T + crate::auto_switch::REFUSED_S);
+            now.store(over + 1, Ordering::SeqCst);
+            steps(&mut h, &seen);
+            assert_eq!(h.store().active_id(CLAUDE), DEFAULT_ID, "worth a try");
+            crate::accounts::set_active_dir(CLAUDE, None);
+        }
+    }
+
+    /// Another Flare on this computer made the account live first: what the old one was refused does not follow.
+    #[test]
+    fn a_switch_that_another_flare_made_first_leaves_the_old_limit_behind() {
+        let (mut h, io, seen, now) = timed_hub(true);
+        *io.live.lock().unwrap() = WORK.to_string();
+        h.limit_seen(false, true, false);
+        steps(&mut h, &seen);
+        assert_eq!(h.store().active_id(CLAUDE), WORK);
+        assert!(!h.limit_rejected());
+        now.fetch_add(crate::auto_switch::COOL_DOWN_S + 1, Ordering::SeqCst);
+        h.usage_failed();
+        steps(&mut h, &seen);
+        assert_eq!(h.store().active_id(CLAUDE), WORK, "it was never refused");
         crate::accounts::set_active_dir(CLAUDE, None);
     }
 
