@@ -540,34 +540,104 @@ impl Crossed {
 /// The way over of a page that a page of the other browser leads to ([`lead_over`]).
 #[derive(Default)]
 struct Over {
-    /// The address, until the empty page sends the view there. Flare's own way elsewhere takes it away.
-    to: RefCell<Option<String>>,
-    /// The empty page that sends it there is in the view, or about to be. The window is told nothing of it.
+    next: RefCell<Next>,
+    /// The address that the empty page went to, for a reload before a page of it shows.
+    sent: RefCell<Option<String>>,
+    /// The empty page that sends the view there is in it, or about to be. The window is told nothing of it.
     empty: Cell<bool>,
     /// The number of the navigation to that empty page.
     nav: Cell<Option<u64>>,
+    /// The number of the last navigation that left the empty page. The end of one that another took the place of is no
+    /// reason to go back.
+    way: Cell<Option<u64>>,
     /// A page before the empty one is still there to go back to when the address shows none.
     back: Cell<bool>,
 }
 
+/// What the empty page does once it is there.
+#[derive(Default)]
+enum Next {
+    /// Nothing: it did it, or Flare goes elsewhere.
+    #[default]
+    Rest,
+    /// It goes to this address.
+    Go(String),
+    /// The person stopped the way over: the page before comes back.
+    Back,
+}
+
 impl Over {
+    /// A page leads to `url`; `back`: another page is in the view.
+    fn begin(&self, url: &str, back: bool) {
+        self.next.replace(Next::Go(url.to_string()));
+        self.empty.set(true);
+        self.back.set(back);
+    }
+
     /// Flare or the person goes elsewhere.
-    fn give_up(&self) {
-        self.to.take();
-        self.back.set(false);
+    fn give_up(&self, next: Next) {
+        self.next.replace(next);
+        self.sent.take();
+        self.way.set(None);
+    }
+
+    /// The empty page did not send the view on yet.
+    fn waits(&self) -> bool {
+        matches!(*self.next.borrow(), Next::Go(_))
     }
 
     /// Whether `webview` goes back from the empty page to the one before it.
     fn step_off(&self, webview: &ICoreWebView2) -> bool {
+        self.shows(webview)
+            && self.back.replace(false)
+            // SAFETY: a live COM object.
+            && unsafe { webview.GoBack() }.is_ok()
+    }
+
+    /// The person stopped the way over: `webview` goes back now, or once the empty page is told to be there.
+    fn turn_back(&self, webview: &ICoreWebView2) {
+        if !self.step_off(webview) && self.back.get() {
+            self.next.replace(Next::Back);
+        }
+    }
+
+    /// The empty page is in `webview`.
+    fn shows(&self, webview: &ICoreWebView2) -> bool {
         // SAFETY: a live COM object.
         self.hides(&get_string(|p| unsafe { webview.Source(p) }))
-            && self.back.replace(false)
-            && unsafe { webview.GoBack() }.is_ok()
     }
 
     /// The view shows the empty page, or no page yet.
     fn hides(&self, url: &str) -> bool {
         self.empty.get() && url == EMPTY
+    }
+
+    /// The person's step while the way over is under way. False: the view takes it as any other.
+    fn takes(self: &Rc<Self>, webview: &ICoreWebView2, nav: Nav, sink: ViewSink) -> bool {
+        let shows = self.shows(webview);
+        if !shows && !self.waits() {
+            return false;
+        }
+        match nav {
+            Nav::Back | Nav::Stop if self.back.get() => {
+                self.give_up(Next::Back);
+                if !self.step_off(webview) {
+                    // SAFETY: a live COM object.
+                    let _ = unsafe { webview.Stop() };
+                }
+            }
+            Nav::Stop => return false,
+            Nav::Reload if shows && !self.waits() => {
+                let Some(url) = self.sent.take() else {
+                    return false;
+                };
+                self.give_up(Next::Go(url));
+                send_over(webview, self, sink);
+            }
+            // The way goes on: there is no page before the empty one here, and none after it.
+            _ => {}
+        }
+        true
     }
 }
 
@@ -1767,6 +1837,8 @@ impl WebHost {
             .map_or_else(Rc::default, |r| Rc::clone(&r.over));
         // The navigation that was stopped to go on in the linked computer's other browser: its end is no failed load.
         let left: Rc<Cell<Option<u64>>> = Rc::default();
+        // The step in the history to an empty page, which goes on to the page behind it.
+        let past: Rc<Cell<Option<u64>>> = Rc::default();
 
         // ---- navigation ----
         {
@@ -1778,7 +1850,7 @@ impl WebHost {
             let started = Rc::clone(&started);
             let links = app_links.clone();
             let remote_view = remote.is_some();
-            let (remote, left) = (remote.clone(), Rc::clone(&left));
+            let (remote, left, past) = (remote.clone(), Rc::clone(&left), Rc::clone(&past));
             let h = NavigationStartingEventHandler::create(Box::new(move |w, args| {
                 let Some(args) = args else { return Ok(()) };
                 // SAFETY: `args` is the live event argument of this callback.
@@ -1809,6 +1881,19 @@ impl WebHost {
                 {
                     r.over.nav.set(Some(nav));
                     return Ok(());
+                }
+                if let Some(r) = &remote {
+                    if r.over.hides(&from) {
+                        r.over.way.set(Some(nav));
+                    } else if uri == EMPTY
+                        && is_kind(&args, COREWEBVIEW2_NAVIGATION_KIND_BACK_OR_FORWARD)
+                    {
+                        // An empty page that Flare went on from is no page of the person's.
+                        // SAFETY: as above.
+                        let _ = unsafe { args.SetCancel(true) };
+                        past.set(Some(nav));
+                        return Ok(());
+                    }
                 }
                 if allowed && let Some(r) = &remote {
                     // SAFETY: as above.
@@ -1898,9 +1983,22 @@ impl WebHost {
                 }
                 if over.nav.get() == Some(nav) {
                     over.nav.set(None);
+                    // The answer to Flare's asking for it can come before the view says that it is there.
+                    if matches!(*over.next.borrow(), Next::Back) {
+                        over.step_off(&w);
+                    }
+                    return Ok(());
+                }
+                if past.get() == Some(nav) {
+                    past.set(None);
+                    step_past(&w);
                     return Ok(());
                 }
                 if over.hides(&url) {
+                    // The end of a page that the empty one took the place of, or of a way that another one ended.
+                    if over.way.get() != Some(nav) {
+                        return Ok(());
+                    }
                     // The address showed no page (a file, an answer with nothing in it): the page before is there again.
                     over.step_off(&w);
                     if let Some((_, to, _)) = started.borrow().as_ref() {
@@ -1957,7 +2055,7 @@ impl WebHost {
                 }
                 // The page that the empty one led to, or that was there before it. Until the empty one is there, the
                 // page that it replaces is.
-                if over.to.borrow().is_none() {
+                if !over.waits() {
                     over.empty.set(false);
                     over.back.set(false);
                 }
@@ -3308,12 +3406,19 @@ fn cancel_downloads_with(
 /// Whether a navigation goes to a new page: no reload and no step in the history. A runtime that does not say is taken
 /// for "no".
 fn new_page(args: &ICoreWebView2NavigationStartingEventArgs) -> bool {
+    is_kind(args, COREWEBVIEW2_NAVIGATION_KIND_NEW_DOCUMENT)
+}
+
+fn is_kind(
+    args: &ICoreWebView2NavigationStartingEventArgs,
+    want: COREWEBVIEW2_NAVIGATION_KIND,
+) -> bool {
     let mut kind = COREWEBVIEW2_NAVIGATION_KIND(-1);
     args.cast::<ICoreWebView2NavigationStartingEventArgs3>()
         // SAFETY: the live argument of the caller's callback and a valid out value.
         .and_then(|a| unsafe { a.NavigationKind(&mut kind) })
         .is_ok()
-        && kind == COREWEBVIEW2_NAVIGATION_KIND_NEW_DOCUMENT
+        && kind == want
 }
 
 type EnvAnswer = Box<dyn FnOnce(Result<(ICoreWebView2Environment, Option<Keeper>), String>)>;
@@ -3414,7 +3519,7 @@ fn go_by_flare(webview: &ICoreWebView2, url: &str, remote: bool) {
     let _ = unsafe { webview.Navigate(PCWSTR(u.as_ptr())) };
 }
 
-/// Goes on where a page of the computer's other browser led the person: `over.to`. To the server that must be a way from
+/// Goes on where a page of the computer's other browser led the person: `over.next`. To the server that must be a way from
 /// another site, as it is within one browser. What Flare asks for (`Navigate`, `Page.navigate` with any referrer and any
 /// kind of transition) is the person's own way there: the server's cookies for its own site alone go along, and
 /// `Sec-Fetch-Site` says `none` (measured on WebView2 159). So an empty page, which is no site's, takes the place of
@@ -3433,14 +3538,18 @@ fn lead_over(webview: &ICoreWebView2, over: &Rc<Over>, sink: ViewSink) {
     };
 }
 
-/// The view's empty page goes to `over.to` and leaves no step in the history. Any other page sends the view nowhere: from
+/// The view's empty page goes to `over.next` and leaves no step in the history. Any other page sends the view nowhere: from
 /// a page of the server's own site it would be that site's own way.
 fn send_over(webview: &ICoreWebView2, over: &Rc<Over>, sink: ViewSink) {
-    let Some(url) = over.to.take() else {
-        // The person stopped it: the page before is there again.
-        over.step_off(webview);
-        return;
+    let url = match over.next.take() {
+        Next::Go(url) => url,
+        Next::Rest => return,
+        Next::Back => {
+            over.turn_back(webview);
+            return;
+        }
     };
+    over.sent.replace(Some(url.clone()));
     // JSON is a string of a script too, whatever is in the address.
     let to = serde_json::Value::from(pdf_view(&url));
     let js = format!(
@@ -3456,6 +3565,38 @@ fn send_over(webview: &ICoreWebView2, over: &Rc<Over>, sink: ViewSink) {
         }
     };
     let _ = script_without_click(webview, &js, done);
+}
+
+/// The step in the history that led to an empty page goes on to the page behind it, if there is one.
+fn step_past(webview: &ICoreWebView2) {
+    let w = webview.clone();
+    let h = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |_err, json| {
+        if let Some(id) = past_empty(&json) {
+            let ask = serde_json::json!({ "entryId": id }).to_string();
+            native_ui::cdp_quiet(&w, None, "Page.navigateToHistoryEntry", &ask);
+        }
+        Ok(())
+    }));
+    let (method, ask) = (wide("Page.getNavigationHistory"), wide("{}"));
+    // SAFETY: a live view and handler; both texts are NUL-terminated and outlive the call.
+    let _ = unsafe {
+        webview.CallDevToolsProtocolMethod(PCWSTR(method.as_ptr()), PCWSTR(ask.as_ptr()), &h)
+    };
+}
+
+/// The entry behind the empty page, in an answer of `Page.getNavigationHistory`. The empty one is just before the page
+/// in the view, or just after it.
+fn past_empty(answer: &str) -> Option<i64> {
+    let v: serde_json::Value = serde_json::from_str(answer).ok()?;
+    let entries = v["entries"].as_array()?;
+    let at = usize::try_from(v["currentIndex"].as_u64()?).ok()?;
+    let empty = |n: usize| entries.get(n).is_some_and(|e| e["url"] == EMPTY);
+    let to = match at.checked_sub(1) {
+        Some(before) if empty(before) => before.checked_sub(1)?,
+        _ if empty(at + 1) => at + 2,
+        _ => return None,
+    };
+    entries.get(to)?["id"].as_i64()
 }
 
 /// Runs `js` as `ExecuteScript` does, with the same answer, but not as a click of the person: `ExecuteScript` counts as
@@ -4036,6 +4177,10 @@ impl WebHost {
         let Some((computer, side)) = v.remote else {
             return;
         };
+        if matches!(by, By::Flare) {
+            // A page's way over that is still under way in this view ends.
+            v.over.give_up(Next::Back);
+        }
         if !v.crossed.again(Instant::now()) {
             log::warn!("a linked computer's page went to and fro too often and was stopped");
             if let Some(l) = &v.live {
@@ -4099,8 +4244,7 @@ impl WebHost {
             v.page.set(page);
             if let By::Page { from } = by {
                 v.trail = Rc::new(RefCell::new(Trail::sent_from(from, url)));
-                v.over.to.replace(Some(url.to_string()));
-                v.over.empty.set(true);
+                v.over.begin(url, false);
             }
             v.crossed = crossed;
             v.behind = behind;
@@ -4181,9 +4325,7 @@ impl WebHost {
             return;
         };
         v.url = url.to_string();
-        v.over.to.replace(Some(url.to_string()));
-        v.over.empty.set(true);
-        v.over.back.set(true);
+        v.over.begin(url, true);
         if let Some(l) = &v.live {
             lead_over(&l.webview, &v.over, sink);
         }
@@ -4191,6 +4333,9 @@ impl WebHost {
 
     /// Sends the slot's view to `url`.
     fn go_to(&mut self, slot: &Slot, url: &str) {
+        // A page's way over that waits its turn came before this one.
+        let before = |i: &Inbound| matches!(i, Inbound::Cross { slot: s, .. } if s == slot);
+        self.inbox.borrow_mut().retain(|i| !before(i));
         // Flare's own word for where to go: the browser is the address's, before anything is asked for.
         let side = self.state.views.get(slot).and_then(|v| v.remote);
         if side.is_some_and(|(_, side)| side != side_for(url)) {
@@ -4200,7 +4345,7 @@ impl WebHost {
         if let Some(v) = self.state.views.get_mut(slot) {
             v.url = url.to_string();
             v.trail.borrow_mut().no_way_back();
-            v.over.give_up();
+            v.over.give_up(Next::Rest);
             if v.live.is_none() {
                 v.over.empty.set(false);
             }
@@ -4277,11 +4422,16 @@ impl WebBackend for WebHost {
             return;
         }
         if let Some(l) = self.panel(tab) {
-            match self.state.views.get(&slot) {
-                // The way over ends, and the page before the empty one comes back.
-                Some(v) if nav == Nav::Stop => drop(v.over.to.take()),
-                Some(v) => v.over.give_up(),
-                None => {}
+            let at = self.state.views.get(&slot);
+            if let Some((over, url)) = at.map(|v| (Rc::clone(&v.over), v.url.clone())) {
+                if over.takes(&l.webview, nav, self.view_sink(&slot)) {
+                    return;
+                }
+                if nav == Nav::Reload && over.shows(&l.webview) {
+                    // Flare's own way elsewhere, that shows no page yet.
+                    self.go_to(&slot, &url);
+                    return;
+                }
             }
             // SAFETY: `webview` is a live COM object.
             let _ = unsafe {
@@ -4809,6 +4959,27 @@ mod tests {
         }
         assert!(!c.again(t + Crossed::WITHIN));
         assert!(c.again(t + Crossed::WITHIN * 2), "a person who clicks on");
+    }
+
+    #[test]
+    fn a_step_to_an_empty_page_goes_on_to_the_one_behind_it() {
+        let to = |at: usize, urls: &[&str]| {
+            let entries: Vec<_> = urls
+                .iter()
+                .enumerate()
+                .map(|(n, url)| serde_json::json!({ "id": n + 10, "url": url }))
+                .collect();
+            let answer = serde_json::json!({ "currentIndex": at, "entries": entries });
+            past_empty(&answer.to_string())
+        };
+        let (a, b) = ("http://localhost:1/", "http://localhost:1/b");
+        assert_eq!(to(2, &[a, EMPTY, b]), Some(10), "back");
+        assert_eq!(to(0, &[a, EMPTY, b]), Some(12), "forward");
+        assert_eq!(to(0, &[a, EMPTY]), None);
+        assert_eq!(to(1, &[EMPTY, b]), None);
+        assert_eq!(to(1, &[a, b]), None);
+        assert_eq!(past_empty("{}"), None);
+        assert_eq!(past_empty(""), None);
     }
 
     #[test]

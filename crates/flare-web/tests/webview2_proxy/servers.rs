@@ -280,6 +280,17 @@ fn answer(mut s: impl Read + Write, seen: &Seen, who: &str) -> io::Result<()> {
             );
             page(&mut s, "200 OK", "text/html", "", &js)
         }
+        // A page that is not loaded for a long time.
+        "/loading" => page(&mut s, "200 OK", "text/html", "", "<img src=/long>"),
+        "/long" => {
+            std::thread::sleep(Duration::from_secs(20));
+            page(&mut s, "404 Not Found", "text/plain", "", "")
+        }
+        // `/top?<url>`: a frame whose script sends the whole page on.
+        "/top" => {
+            let js = format!("<script>top.location = '{query}'</script>");
+            page(&mut s, "200 OK", "text/html", "", &js)
+        }
         "/page" => page(&mut s, "200 OK", "text/html", "", include_str!("page.html")),
         "/attached" => {
             let more = "Content-Disposition: attachment; filename=a.txt\r\n";

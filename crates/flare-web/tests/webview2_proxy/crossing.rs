@@ -451,3 +451,203 @@ fn a_pop_up_of_the_sign_in_site_does_not_send_the_person_to_the_computer() {
     d.comes_back("after-pop-up");
     d.p.end();
 }
+
+/// Where the panel's page is once it changes no more.
+fn settled(d: &mut Desk) -> String {
+    d.p.turn(Duration::from_secs(6), |_| false);
+    d.p.say("t", "location.href")
+}
+
+/// Another address of the person's wins over a way over that is still under way, on either side and also when the server
+/// it leads to is slow. The step back from it is the page before: not the empty page, and not where the other page led.
+#[test]
+fn flares_own_way_during_a_way_over_leaves_the_history_as_it_was() {
+    let mut d = Desk::new();
+    let (page, there) = (
+        format!("{}/blank", d.own),
+        format!("{}/blank", d.public("login")),
+    );
+    let mut bad = Vec::new();
+    for mine in [
+        format!("{}/blank?mine", d.public("mine")),
+        format!("{}/blank?mine", d.own),
+    ] {
+        for after in [0, 5, 10, 20, 100, 1500] {
+            let what = format!("{mine} after {after} ms");
+            let label = format!("theirs-{}-{after}", mine.starts_with("http:"));
+            d.anew(&page);
+            d.p.say("t", "sessionStorage.kept = 'yes'; 1");
+            d.script(&there);
+            d.p.is_at("t", &there);
+            let theirs = sent_on(&d.own, "slow", &d.hit(&label));
+            d.p.host
+                .run_script("t", 0, &format!("location = '{theirs}'"));
+            d.p.turn(Duration::from_millis(after), |_| false);
+            d.p.host.navigate("t", &mine);
+            let at = settled(&mut d);
+            if at != format!("\"{mine}\"") {
+                bad.push(format!("{what}: at {at}"));
+                continue;
+            }
+            d.p.host.go("t", flare_web::Nav::Back);
+            let at = settled(&mut d);
+            let kept = d.p.say("t", "sessionStorage.kept");
+            // The page may not have led over yet: the public page is then the one before.
+            let early = after < 100 && at == format!("\"{there}\"");
+            if !early && (at != format!("\"{page}\"") || kept != "\"yes\"") {
+                bad.push(format!("{what}: back is {at} {kept}"));
+            }
+            if d.host.seen.hit(&label) {
+                bad.push(format!("{what}: the other address was opened"));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+    d.p.end();
+}
+
+/// A step in the history, a reload or a stop while the way over is under way ends on a page, never on the empty one.
+#[test]
+fn a_step_during_a_way_over_never_ends_on_the_empty_page() {
+    use flare_web::Nav;
+    let mut d = Desk::new();
+    let (page, there) = (
+        format!("{}/blank", d.own),
+        format!("{}/blank", d.public("login")),
+    );
+    let mut bad = Vec::new();
+    for waits in [true, false] {
+        for nav in [Nav::Back, Nav::Forward, Nav::Reload, Nav::Stop] {
+            for after in if waits {
+                &[10, 40, 100, 1500][..]
+            } else {
+                &[1500]
+            } {
+                let what = format!("waits {waits}, {nav:?} after {after} ms");
+                let end = d.hit("stepped");
+                let slow = sent_on(&d.own, "slow", &end);
+                if waits {
+                    d.anew(&page);
+                    d.script(&there);
+                    d.p.is_at("t", &there);
+                    d.p.host.run_script("t", 0, &format!("location = '{slow}'"));
+                } else {
+                    d.anew(&there);
+                    let ask = serde_json::json!({
+                        "expression": format!("location = '{slow}'"), "userGesture": true
+                    });
+                    d.p.host.cdp("t", 0, "Runtime.evaluate", &ask.to_string());
+                }
+                d.p.turn(Duration::from_millis(*after), |_| false);
+                d.p.host.go("t", nav);
+                let at = settled(&mut d);
+                if !waits && nav == Nav::Stop && at == "\"about:blank\"" {
+                    // There is no page before it. A reload goes there after all.
+                    d.p.host.go("t", Nav::Reload);
+                    d.p.is_at("t", &end);
+                    continue;
+                }
+                if ![&page, &there, &end]
+                    .iter()
+                    .any(|u| at == format!("\"{u}\""))
+                {
+                    bad.push(format!("{what}: at {at}"));
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+    d.p.end();
+}
+
+/// A page that led over just before the person gave an address, and that the window did not deal with yet.
+#[test]
+fn an_address_of_the_person_wins_over_a_way_over_that_waits_its_turn() {
+    let mut d = Desk::new();
+    let there = format!("{}/blank", d.public("login"));
+    let mine = format!("{there}?mine");
+    d.script(&there);
+    d.p.is_at("t", &there);
+    let go = format!("location = '{}'", d.hit("waits"));
+    d.p.host.run_script("t", 0, &go);
+    // The browser's events come, and the window takes none of them.
+    turn(Duration::from_secs(2), || false);
+    d.p.host.navigate("t", &mine);
+    d.p.wait();
+    d.p.is_at("t", &mine);
+    assert!(!d.host.seen.hit("waits"));
+    d.p.end();
+}
+
+/// A computer's page that was still loading when it led to the sign-in does not stop the way back.
+#[test]
+fn a_page_that_still_loads_lets_the_sign_in_come_back() {
+    let mut d = Desk::new();
+    let there = format!("{}/blank", d.public("login"));
+    // The public browser is there already.
+    d.script(&there);
+    d.p.is_at("t", &there);
+    for n in 0..4 {
+        let loading = format!("{}/loading?{n}", d.own);
+        d.p.host.navigate("t", &loading);
+        assert!(d.p.turn(SOON, |p| p.say("t", "location.href")
+            == format!("\"{loading}\"")));
+        d.script(&there);
+        d.p.is_at("t", &there);
+        d.comes_back(&format!("loaded-{n}"));
+    }
+    d.p.end();
+}
+
+/// The plain way back, many times: it is never refused, and a place in the address and signs of a script come through.
+#[test]
+fn the_plain_way_back_always_gets_there() {
+    let mut d = Desk::new();
+    let (page, there) = (
+        format!("{}/blank", d.own),
+        format!("{}/blank", d.public("login")),
+    );
+    for n in 0..8 {
+        d.anew(&page);
+        d.p.told();
+        d.script(&there);
+        d.p.is_at("t", &there);
+        let end = d.hit(&format!("again-{n}?a='b'&c=%22%0A#token=<x>\\\\"));
+        d.p.say("t", &format!("location = {}; 1", serde_json::json!(end)));
+        let label = format!("again-{n}");
+        let host = &d.host;
+        let there = d.p.turn(SOON, |_| host.seen.hit(&label));
+        assert!(there, "{label}");
+        let hash = d.p.turn(SOON, |p| {
+            p.say("t", "location.hash").starts_with("\"#token=")
+        });
+        assert!(hash, "{label}: the place is lost");
+        assert!(
+            !d.p.told()
+                .iter()
+                .any(|e| matches!(e, WebEvent::Refused { .. }))
+        );
+    }
+    d.p.end();
+}
+
+/// A frame of another site on the sign-in page has no way back of its own: the browser lets it send the whole page nowhere
+/// before the person clicked in it.
+#[test]
+fn a_frame_on_the_sign_in_page_does_not_send_the_person_to_the_computer() {
+    let mut d = Desk::new();
+    let there = format!("{}/blank", d.public("login"));
+    d.script(&there);
+    d.p.is_at("t", &there);
+    let frame = format!("{}/top?{}", d.public("other"), d.hit("frame"));
+    let js = format!(
+        "{{ const f = document.createElement('iframe'); f.src = '{frame}'; f.onload = () => {{ window.shown = 1; }}; \
+           document.body.append(f); }} 1"
+    );
+    d.p.say("t", &js);
+    d.p.wait();
+    assert_eq!(d.p.say("t", "window.shown"), "1");
+    assert!(!d.host.seen.hit("frame"));
+    d.comes_back("sign-in");
+    d.p.end();
+}
