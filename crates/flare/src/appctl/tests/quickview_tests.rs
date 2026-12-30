@@ -1114,6 +1114,82 @@ fn an_answer_during_a_drag_changes_the_block_only_after_it() {
     assert!(f.h.comp.get_quick_accounts_h() < height);
 }
 
+/// A click on the card's Account row, as the pointer makes it.
+fn click_account(f: &Fx) {
+    f.h.advance(0);
+    let c = &f.h.comp;
+    let y = c.get_quick_card_y() + c.get_quick_account_y() + 14.0;
+    f.h.click(c.get_quick_card_x() + 40.0, y);
+    f.pump();
+    f.h.advance(0);
+}
+
+/// The account menu's lines: the words at the right, the percent left and whether the ring is drawn.
+fn week_lines(f: &Fx) -> Vec<(String, i32, bool)> {
+    (f.h.comp.get_quick_account_lines().iter())
+        .map(|l| (l.week.to_string(), l.left, l.meter))
+        .collect()
+}
+
+/// The account menu shows what is left of each account's weekly limit and nothing of the 5-hour one. It asks the
+/// accounts not in use only while it is open, with the popover's own pace, and its lines are changed in place.
+#[test]
+fn the_account_menu_asks_and_shows_what_is_left_only_while_it_is_open() {
+    let f = live_side();
+    let io = with_limits(&f);
+    let calls = || {
+        io.calls()
+            .iter()
+            .filter(|c| c.starts_with("usage "))
+            .count()
+    };
+    told(&f, Ok(five_and_week(100.0, 99.6)), 0);
+    for _ in 0..5 {
+        f.ctl.borrow_mut().quick_redraw();
+        f.pump();
+    }
+    assert_eq!(calls(), 0, "closed, nobody is asked");
+    let dash = || "\u{2013}".to_string();
+    assert_eq!(
+        week_lines(&f),
+        [
+            ("1%".into(), 1, true),
+            (dash(), -1, true),
+            (dash(), -1, true)
+        ]
+    );
+    let model = f.h.comp.get_quick_account_lines();
+    click_account(&f);
+    assert!(f.h.comp.get_quick_account_open());
+    f.pump_until("the other accounts", |f| {
+        let l = week_lines(f);
+        l[1].1 == 44 && l[2].0 == "Sign in again"
+    });
+    let l = week_lines(&f);
+    assert_eq!(l[1], ("44%".into(), 44, true));
+    assert_eq!(l[2], ("Sign in again".into(), -1, false));
+    assert!(
+        f.h.comp.get_quick_account_lines() == model,
+        "the same lines, changed in place"
+    );
+    let line = model.row_data(1).unwrap();
+    assert!(
+        line.spoken.starts_with("44% of the weekly limit left"),
+        "{}",
+        line.spoken
+    );
+    assert_eq!(calls(), 2);
+    // Closed, opened again and the popover too: every account keeps its minute.
+    f.h.comp.set_quick_account_open(false);
+    f.h.advance(0);
+    click_account(&f);
+    assert!(f.h.comp.get_quick_account_open());
+    f.h.comp.set_quick_account_open(false);
+    f.ctl.borrow_mut().quick_clicked();
+    f.pump();
+    assert_eq!(calls(), 2);
+}
+
 /// The other accounts' limits are the popover's alone: the card and its accessible name stay as they were.
 #[test]
 fn the_card_is_the_same_with_two_accounts() {

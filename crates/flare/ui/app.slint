@@ -1114,6 +1114,8 @@ export component AppWindow inherits Window {
     in-out property <length> quick-account-w;
     callback quick-account-picked(string);
     callback quick-account-add();
+    // The menu opened: it shows what is left on each account, so an old reading is asked again.
+    callback quick-account-opened();
     // A logo's tooltip, which goes above it (rule 1590).
     callback quick-ai-tip(string, length, length, length, length, TipKind);
     // The popover is open only while its card shows: a layout switch, a collapse or the switch going off closes it.
@@ -2589,6 +2591,9 @@ export component AppWindow inherits Window {
                             root.quick-account-add();
                         } else {
                             root.quick-account-open = !root.quick-account-open;
+                            if root.quick-account-open {
+                                root.quick-account-opened();
+                            }
                         }
                     }
                     quick-clicked() => { root.quick-clicked(); }

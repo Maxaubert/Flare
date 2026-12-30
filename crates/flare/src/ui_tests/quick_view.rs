@@ -1776,7 +1776,13 @@ fn screenshots_of_the_card_and_the_popover() {
 
 /// The account in use and the menu's lines, placeholder addresses only.
 fn accounts() -> (crate::QuickAccount, Vec<crate::QuickAccount>) {
-    let line = |id: &str, email: &str, plan: &str, on: bool| crate::QuickAccount {
+    let line = |id: &str, email: &str, plan: &str, on: bool, left: i32| crate::QuickAccount {
+        left,
+        tone: crate::account_week::tone(left as u8),
+        dim: false,
+        meter: true,
+        week: format!("{left}%").into(),
+        spoken: "".into(),
         id: id.into(),
         email: email.into(),
         plan: plan.into(),
@@ -1787,9 +1793,9 @@ fn accounts() -> (crate::QuickAccount, Vec<crate::QuickAccount>) {
         none: false,
     };
     let lines = vec![
-        line("default", "name@example.com", "Max 20x", true),
-        line("3fa9c2d1", "work@company.com", "Pro", false),
-        line("5be0a7c4", "side.project@example.com", "Max 5x", false),
+        line("default", "name@example.com", "Max 20x", true, 22),
+        line("3fa9c2d1", "work@company.com", "Pro", false, 74),
+        line("5be0a7c4", "side.project@example.com", "Max 5x", false, 0),
     ];
     (lines[0].clone(), lines)
 }
@@ -1916,17 +1922,22 @@ fn the_account_menu_opens_upward_inside_the_window() {
     }
 }
 
-/// The inked runs of the account menu's line `i`, right to left, each as (left, right) in px from the line's left edge.
-/// Ink closer together than 6 px is one run, so a line reads as its plan, its check when it has one, its email and its
-/// avatar. The second answer is the line's width.
-fn account_line_runs(h: &Harness<AppWindow>, i: usize) -> (Vec<(f32, f32)>, f32) {
-    let (f, c, s) = (h.render(), &h.comp, h.phys(1000.0) as f32 / 1000.0);
-    let menu_w = c.get_quick_account_w().max(260.0);
-    let menu_h = 5.0 * 2.0 + 3.0 * 32.0 + 9.0 + 32.0;
+/// The left edge, the top and the width of line `i` of the account menu with `n` lines.
+fn account_line_at(h: &Harness<AppWindow>, i: usize, n: usize) -> (f32, f32, f32) {
+    let c = &h.comp;
+    let menu_w = c.get_quick_account_w().max(330.0);
+    let menu_h = 5.0 * 2.0 + n as f32 * 32.0 + 9.0 + 32.0;
     let menu_x = c.get_quick_account_x().min(1000.0 - menu_w - 4.0).max(4.0);
     let menu_y = (c.get_quick_account_top() - menu_h - 4.0).max(4.0);
-    let (x, w) = (menu_x + 5.0, menu_w - 10.0);
-    let top = menu_y + 5.0 + 32.0 * i as f32;
+    (menu_x + 5.0, menu_y + 5.0 + 32.0 * i as f32, menu_w - 10.0)
+}
+
+/// The inked runs of the account menu's line `i`, right to left, each as (left, right) in px from the line's left edge.
+/// Ink closer together than 6 px is one run, so a line reads as its percent, its ring, its check when it has one, its
+/// email and its avatar. The second answer is the line's width.
+fn account_line_runs(h: &Harness<AppWindow>, i: usize) -> (Vec<(f32, f32)>, f32) {
+    let (f, s) = (h.render(), h.phys(1000.0) as f32 / 1000.0);
+    let (x, top, w) = account_line_at(h, i, 3);
     // The line's ground, between the avatar and the email.
     let ground = f.px(h.phys(x + 32.0), h.phys(top + 16.0));
     let ink = |p: [u8; 4]| (0..3).any(|k| p[k].abs_diff(ground[k]) > 40);
@@ -1946,25 +1957,152 @@ fn account_line_runs(h: &Harness<AppWindow>, i: usize) -> (Vec<(f32, f32)>, f32)
 
 const LONG_EMAIL: &str = "a.very.long.name.for.testing@a-long-company-domain.example.com";
 
-/// Rule 1585: in the menu the email starts at the left and every line's plan ends at the line's right edge (8 px in, as
-/// the avatar is at the left), with nothing between them but the check of the account in use, which touches neither and
-/// draws at full size (9.6 of the glyph's 16 units at 12 px, plus its 1.6 px stroke). A long email is cut before them.
+/// Rule 1585: in the menu the email starts at the left and every line's percent ends at the line's right edge (8 px in, as
+/// the avatar is at the left), its ring always at the same place before it, with nothing between them and the email but
+/// the check of the account in use, which touches neither and draws at full size (9.6 of the glyph's 16 units at 12 px,
+/// plus its 1.6 px stroke). A long email is cut before them.
 #[test]
-fn the_account_menus_plans_end_at_the_right_edge_clear_of_the_check() {
+fn the_account_menus_limits_end_at_the_right_edge_clear_of_the_check() {
     for s in SCALES {
         for email in [None, Some(LONG_EMAIL)] {
             let h = window_with_account_as(s, true, email);
             for i in 0..3 {
                 let (runs, w) = account_line_runs(&h, i);
                 let at = format!("@{s} line {i} {email:?}: {runs:?}");
-                assert_eq!(runs.len(), if i == 0 { 4 } else { 3 }, "{at}");
-                assert!(near(runs[0].1, w - 8.0, 1.5), "the plan's end {at}");
+                assert_eq!(runs.len(), if i == 0 { 5 } else { 4 }, "{at}");
+                assert!(near(runs[0].1, w - 8.0, 1.5), "the percent's end {at}");
+                assert!(near(runs[1].1, w - 52.5, 1.5), "the ring's end {at}");
                 if i == 0 {
-                    let check = runs[1].1 - runs[1].0;
+                    let check = runs[2].1 - runs[2].0;
                     assert!(near(check, 9.6 / 16.0 * 12.0 + 1.6, 1.5), "the check {at}");
                 }
                 let email = runs[runs.len() - 2];
                 assert!(near(email.0, 36.0, 2.0), "the email's start {at}");
+            }
+        }
+    }
+}
+
+/// The ring starts at the top and goes round clockwise as far as the percent left: a whole ring at 100, a whole one in
+/// the danger ink at 0, and the empty track alone without a number, at every scale.
+#[test]
+fn the_ring_shows_the_part_that_is_left() {
+    for s in SCALES {
+        let h = window_with_account(s, true);
+        let lit_at = |left: i32| {
+            let (_, mut lines) = accounts();
+            lines[1].left = left;
+            lines[1].tone = if left == 0 { 2 } else { 0 };
+            h.comp
+                .set_quick_account_lines(ModelRc::new(VecModel::from(lines)));
+            h.advance(0);
+            let f = h.render();
+            let (x, top, w) = account_line_at(&h, 1, 3);
+            let (cx, cy) = (x + w - 8.0 - 36.0 - 8.0 - 10.0, top + 16.0);
+            let ground = f.px(h.phys(cx), h.phys(cy));
+            [45.0_f32, 135.0, 225.0, 315.0].map(|a| {
+                let a = a.to_radians();
+                let p = f.px(h.phys(cx + 8.0 * a.sin()), h.phys(cy - 8.0 * a.cos()));
+                // The danger red (its green and blue low), the ink, or the track, which is only just off the ground.
+                if p[0] > 150 && p[1] < 110 {
+                    'r'
+                } else if p[0].abs_diff(ground[0]) > 80 {
+                    'x'
+                } else {
+                    '.'
+                }
+            })
+        };
+        for (left, want) in [
+            (100, "xxxx"),
+            (75, "xxx."),
+            (50, "xx.."),
+            (25, "x..."),
+            (1, "...."),
+            (0, "rrrr"),
+            (-1, "...."),
+        ] {
+            let got: String = lit_at(left).into_iter().collect();
+            assert_eq!(got, want, "scale {s}: {left}% left");
+        }
+    }
+}
+
+/// A line's words for a screen reader, and no meter where there is no number.
+#[test]
+fn the_account_menu_draws_words_without_a_number() {
+    for s in [1.0_f32, 2.25] {
+        let h = window_with_account(s, true);
+        let (_, mut lines) = accounts();
+        let word = &mut lines[1];
+        (word.meter, word.week, word.left) = (false, "Sign in again".into(), -1);
+        h.comp
+            .set_quick_account_lines(ModelRc::new(VecModel::from(lines)));
+        h.advance(0);
+        let (runs, w) = account_line_runs(&h, 1);
+        // The words, the email and the avatar: no ring.
+        assert_eq!(runs.len(), 3, "{runs:?}");
+        assert!(near(runs[0].1, w - 8.0, 1.5), "{runs:?}");
+        assert!(runs[0].1 - runs[0].0 > 40.0, "{runs:?}");
+    }
+}
+
+/// `FLARE_ACCOUNTS_SHOTS=<folder>` saves the open menu with every state, dark and light, at 100 and 225 percent.
+#[test]
+fn screenshots_of_what_is_left_in_the_account_menu() {
+    let Ok(dir) = std::env::var("FLARE_ACCOUNTS_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the folder");
+    let (_, base) = accounts();
+    let line = |email: &str, left: i32, dim: bool, words: &str| crate::QuickAccount {
+        email: email.into(),
+        letter: email[..1].to_uppercase().into(),
+        left,
+        tone: if left < 0 {
+            0
+        } else {
+            crate::account_week::tone(left as u8)
+        },
+        dim,
+        meter: words.is_empty() || words == "\u{2013}",
+        week: if words.is_empty() {
+            format!("{left}%").into()
+        } else {
+            words.into()
+        },
+        on: false,
+        ..base[1].clone()
+    };
+    let mut picked = vec![
+        line("name@example.com", 22, false, ""),
+        line("work@example.com", 74, false, ""),
+        line("side@example.com", 0, false, ""),
+        line("old@example.com", -1, true, "Sign in again"),
+    ];
+    picked[0].on = true;
+    let mut all = picked.clone();
+    all.extend([
+        line("new@example.com", -1, true, "\u{2013}"),
+        line("full@example.com", 100, false, ""),
+        line("earlier@example.com", 55, true, ""),
+        line("almost@example.com", 1, false, ""),
+        line(LONG_EMAIL, -1, true, "Renews when used"),
+        line("none@example.com", -1, true, "No weekly limit"),
+    ]);
+    for (theme, id) in [("dark", "pt-default"), ("light", "paper")] {
+        for s in [1.0_f32, 2.25] {
+            for (name, lines) in [("menu", &picked), ("menu-states", &all)] {
+                let h = window_with_account(s, true);
+                crate::chrome_apply::apply_chrome(&h.comp, &crate::chrome_apply::look_named(id));
+                h.comp
+                    .set_quick_account_lines(ModelRc::new(VecModel::from(lines.clone())));
+                h.advance(200);
+                let pct = (s * 100.0) as u32;
+                h.render()
+                    .save_png(&dir.join(format!("{name}-{theme}-{pct}.png")))
+                    .unwrap();
             }
         }
     }
@@ -2002,7 +2140,7 @@ fn screenshots_of_the_account_row_and_menu() {
         let same = window_with_account(s, true);
         let (_, mut lines) = accounts();
         lines[1].email = lines[0].email.clone();
-        lines[1].plan = "Same login".into();
+        (lines[1].meter, lines[1].week) = (false, "Same login".into());
         same.comp
             .set_quick_account_lines(ModelRc::new(VecModel::from(lines)));
         same.advance(0);

@@ -140,6 +140,28 @@ also for an account whose last known number is 100 %:
   look for it. Codex has the list on a Mac too.
 - **Antigravity** keeps one login on this computer, so it has no list.
 
+### What is left on each account
+
+Two places show how much is left of each account's **weekly** limit. Neither shows the 5-hour limit.
+
+- **The account menu** (click the Account row on the card): a small ring and the percent left. The plan is on the card's
+  row and in Settings.
+- **Settings > Accounts**, column **Weekly limit**: a bar, "74% left" and under it "Resets Sat 14:00".
+
+The percent left is 100 minus the percent used. It says 0% only when nothing is left and 100% only when nothing is used.
+It is orange at 30% or less and red at 0%. An old number is dim, as in the popover. Until the first answer the ring or
+the bar is empty, with a dash. When there is no number, a few words say why:
+
+| Words | What they mean |
+|---|---|
+| Sign in again (menu), Sign in to see it (Settings) | the account is signed out, its login no longer works, or the AI refused it |
+| Renews when used | the saved login ran out; the AI's own program renews it when you use the account |
+| No weekly limit | the AI answered, but gave no weekly limit |
+| Usage is off (Settings) | you turned off "Usage in the sidebar", or this AI, in Settings > Agents, so Flare asks nothing for this page |
+| Not read on a Mac | a Claude login that is not in use can be in the keychain, where Flare does not look for it |
+| Login changed | another login took the account's place (menu) |
+| Same login, No login to read, Busy, No connection, Unexpected answer | as in the table above |
+
 How and when the other accounts are asked is under [Claude](#claude) and [Codex](#codex).
 
 ## Settings
@@ -155,7 +177,7 @@ Settings > Agents > **Quick view**:
 
 Two sources. The newest reading wins, whichever source it came from.
 
-- **Your Claude account** (always on while the card shows Claude): every 2 minutes, and when you open the popover on a
+- **Your Claude account** (always on while the card shows Claude, or Settings > Accounts shows): every 2 minutes, and when you open the popover on a
   reading over 30 seconds old, Flare sends one request: `GET https://api.anthropic.com/api/oauth/usage` with
   `Authorization: Bearer <token>` and `anthropic-beta: oauth-2025-04-20`. The token is Claude Code's own login:
   `claudeAiOauth.accessToken` in `~/.claude/.credentials.json` (or under `CLAUDE_CONFIG_DIR`); on macOS the login
@@ -168,10 +190,10 @@ Two sources. The newest reading wins, whichever source it came from.
   with one line (below). It is live only while a Claude Code session runs in a Flare tab.
 
 **Your other Claude accounts** (Windows): Flare sends the same request for each of them, with that account's own saved
-login, to show [the limits of all your accounts](#the-limits-of-all-your-accounts). It does so only while the popover is
-open and shows Claude, one account at a time, every 2 minutes for each account. Opening the popover on a reading over 30
-seconds old asks sooner. With **Switch account at the limit** on (Settings > Accounts), it also asks them every 10
-minutes when the popover is closed. Both share one pace for each account: never twice in 60 seconds, 10 minutes after
+login, to show [the limits of all your accounts](#the-limits-of-all-your-accounts). It does so only while the
+popover or the account menu is open for Claude, or while Settings > Accounts shows, one account at a time, every 2
+minutes for each account. Opening one of them on a reading over 30 seconds old asks sooner. With **Switch account at the limit** on (Settings > Accounts), it also asks them every 10
+minutes when none of these shows. All share one pace for each account: never twice in 60 seconds, 10 minutes after
 "busy", 5 minutes after a problem with the login. That pace stays with the account when you switch.
 Reading the limits never refreshes or writes a saved login.
 
@@ -218,14 +240,14 @@ or effort on the tab's own sidebar row when Settings > Tabs > Second line says s
 - **Login:** `auth.json` in `$CODEX_HOME`, else `~/.codex` (Windows `%USERPROFILE%\.codex`), read-only. Flare uses
   `tokens.access_token` and `tokens.account_id`. It checks the token's own expiry time first and never sends an
   expired token. Flare never refreshes it: open Codex to renew it.
-- **Request:** every 2 minutes while the card shows Codex: `GET https://chatgpt.com/backend-api/wham/usage` with
+- **Request:** every 2 minutes while the card shows Codex or Settings > Accounts shows: `GET https://chatgpt.com/backend-api/wham/usage` with
   `Authorization: Bearer <token>`, `ChatGPT-Account-Id: <account id>` and `User-Agent: flare`. No redirect, 10 s
   timeout. Read: the plan, the 5-hour and weekly windows, the credits balance and any extra model limits.
 - **Without a request:** when the token has expired (or the login is kept in your system's keyring), Flare reads the
   newest limits Codex itself wrote in its session files (`<home>/sessions/**/*.jsonl`, the last 2 MiB of each). These
   can be old; a window whose reset time has passed reads "–". The popover says "Open Codex to refresh its login."
 - **Your other Codex accounts:** the same request, each with the `auth.json` in that account's own folder, only while
-  the popover is open and shows Codex. The pace is the same as for Claude's other accounts: one at a time, every 2
+  the popover or the account menu is open for Codex, or while Settings > Accounts shows. The pace is the same as for Claude's other accounts: one at a time, every 2
   minutes, never twice in 60 seconds. Flare never refreshes or writes these logins. All Codex accounts share the session
   files, so Flare never takes the numbers in the list of accounts from there: they could be another account's.
 - **The tab shows** when `auth.json` holds a ChatGPT login, or a session file holds limits. An API-key login has no
@@ -236,7 +258,7 @@ or effort on the tab's own sidebar row when Settings > Tabs > Second line says s
 
 Two sources. The newest reading wins.
 
-- **`agy usage --json`:** while the card shows agy and no agy session has reported for 5 minutes, Flare runs your own
+- **`agy usage --json`:** while the card shows agy, or Settings > Accounts shows, and no agy session has reported for 5 minutes, Flare runs your own
   `agy usage --json` at most every 5 minutes (never twice in a minute), with no window, and stops it after 20 seconds.
   While Credits is ticked it also runs `agy -p "/credits" --output-format json` and reads `remaining_credits`, at
   most once in 30 minutes (it starts agy in full). While an agy session feeds the tab, `agy usage` is quiet, so the

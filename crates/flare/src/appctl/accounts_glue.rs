@@ -8,7 +8,6 @@ use std::sync::Arc;
 use flare_agent::kinds::{AgentKind, CLAUDE_LOGIN, CLAUDE_NEW, CODEX_LOGIN};
 use flare_agent::signal::is_session_id;
 use flare_tabs::tabs::TabKind;
-use slint::{ModelRc, VecModel};
 
 use super::{AppCtl, UiMsg};
 use crate::account_limits::AccountUse;
@@ -39,7 +38,8 @@ fn picture(path: Option<&str>) -> (bool, slint::Image) {
     }
 }
 
-/// The word a line of the account menu shows in its plan's place when its login is odd (rule 1606).
+/// The word the card's row shows in its plan's place, and a line of the account menu in its limit's, when its login is
+/// odd (rule 1606).
 fn notice_word(n: Option<&flare_settings::accounts::Notice>) -> &'static str {
     use flare_settings::accounts::Notice;
     match n {
@@ -47,6 +47,12 @@ fn notice_word(n: Option<&flare_settings::accounts::Notice>) -> &'static str {
         Some(Notice::Same) => "Same login",
         None => "",
     }
+}
+
+/// Another login took the account's place, and the person has not said that it may stay.
+fn login_changed(r: &flare_settings::page::accounts::AccountRow) -> bool {
+    use flare_settings::accounts::Notice;
+    matches!(r.notice, Some(Notice::Changed { .. }))
 }
 
 /// How long after a look that found a program of the shell's own running the next one comes (rule 1608).
@@ -672,6 +678,17 @@ impl AppCtl {
                     avatar,
                     on: r.in_use,
                     none: false,
+                    left: r.week.left.map_or(-1, i32::from),
+                    tone: r.week.tone,
+                    dim: r.week.dim,
+                    // Another login took the account's place (rule 1606): the word goes before the number.
+                    meter: r.week.meter && !login_changed(r),
+                    week: if login_changed(r) {
+                        notice_word(r.notice.as_ref()).into()
+                    } else {
+                        r.week.short.as_str().into()
+                    },
+                    spoken: r.week.spoken().into(),
                 }
             })
             .collect();
@@ -695,7 +712,7 @@ impl AppCtl {
                 app.set_quick_account_open(false);
             }
         }
-        app.set_quick_account_lines(ModelRc::new(VecModel::from(lines)));
+        super::quickview_glue::sync_model(&self.quick.menu_model, lines, |a, b| a == b);
         app.set_quick_account_can_add(multi(ai.as_str()));
     }
 
