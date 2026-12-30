@@ -12414,6 +12414,10 @@ click or a right-click just after "Open here" went to a window that was already 
 card, list and the area behind follow `open`, not what is still drawn. Held by
 `a_window_that_fades_out_lets_every_press_through` (`ui_tests/folder_window.rs`) and the Mac end to end test, which
 right-clicks the new tab at once.
+2085. **A recent folder's tooltip on the start screen is right of its row.** It stood below the row, over the next
+folder (the owner, 2026-12-28). `StartScreen.tip` goes through `start-tip`, which asks for `TipSide::Right`, as a sidebar
+row's does. In a window with no room there it goes left, and below only when neither side has room. Held by
+`a_recent_folders_tip_is_right_of_its_row` (`appctl/tests/tip_tests.rs`).
 
 ## Checked fixes from the Mac audits, 2026-12-28
 

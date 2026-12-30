@@ -1116,6 +1116,8 @@ export component AppWindow inherits Window {
     callback quick-account-add();
     // A logo's tooltip, which goes above it (rule 1590).
     callback quick-ai-tip(string, length, length, length, length, TipKind);
+    // A recent folder's tooltip on the start screen, which goes right of its row (rule 2085).
+    callback start-tip(string, length, length, length, length, TipKind);
     // The popover is open only while its card shows: a layout switch, a collapse or the switch going off closes it.
     property <bool> quick-pop-open: root.quick-open && root.side-mode && sb.quick-visible;
     out property <bool> quick-visible: root.side-mode && sb.quick-visible;
@@ -1468,6 +1470,8 @@ export component AppWindow inherits Window {
     out property <length> start-w: start-screen.width;
     out property <length> start-h: start-screen.height;
     out property <int> start-word-step: start-screen.word-step;
+    // The top of its New terminal row: the tests find the rows from it.
+    out property <length> start-new-y: start-screen.new-y;
     out property <length> menu-panel-x: menu.panel-x;
     out property <length> menu-panel-y: menu.panel-y;
     out property <length> menu-w: menu.panel-w;
@@ -2429,7 +2433,7 @@ export component AppWindow inherits Window {
                         place-picked(p) => { root.place-picked(p); }
                         settings => { root.start-settings(); }
                         github => { root.start-github(); }
-                        tip(a, b, c, d, e, tk) => { root.tip-request(a, b, c, d, e, tk); }
+                        tip(a, b, c, d, e, tk) => { root.start-tip(a, b, c, d, e, tk); }
                     }
 
                     // Command help (M7 Task 43) and the find bar share the top right of the page by
