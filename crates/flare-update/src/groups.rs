@@ -69,6 +69,9 @@ static FIX_LABEL: LazyLock<Regex> =
 static READS_AS_INTERNAL: LazyLock<Regex> =
     LazyLock::new(|| re(r"(?i)^(?:bump\s+\S+\s+from\s|update\s+dependenc)"));
 
+// The labels of `CHANGELOG.md` (issue #502): "New: x", "Faster: y". "Fixed: z" is a label above.
+static CHANGELOG_LABEL: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^(new|faster):\s+"));
+
 fn kind_of(word: &str) -> Option<ReleaseKind> {
     match word.to_ascii_lowercase().as_str() {
         "feat" | "feature" => Some(ReleaseKind::Features),
@@ -102,6 +105,11 @@ pub fn classify_entry(entry: &str) -> (ReleaseKind, String) {
     if let Some((k, len)) = prefix {
         kind = k;
         text = text[len..].to_string();
+    } else if let Some(c) = CHANGELOG_LABEL.captures(&text) {
+        if c[1].eq_ignore_ascii_case("faster") {
+            kind = ReleaseKind::Improvements;
+        }
+        text = text[c[0].len()..].to_string();
     } else if READS_AS_INTERNAL.is_match(&text) {
         kind = ReleaseKind::Internal;
     } else if READS_AS_FIX.is_match(&text) {
@@ -176,6 +184,26 @@ mod tests {
                 ReleaseKind::Internal
             );
         }
+    }
+
+    #[test]
+    fn reads_the_labels_of_the_changelog_and_takes_them_off() {
+        for (line, kind, text) in [
+            (
+                "New: search it all.",
+                ReleaseKind::Features,
+                "Search it all.",
+            ),
+            (
+                "Faster: less work.",
+                ReleaseKind::Improvements,
+                "Less work.",
+            ),
+            ("Fixed: the number.", ReleaseKind::Fixes, "The number."),
+        ] {
+            assert_eq!(classify_entry(line), (kind, text.to_string()));
+        }
+        assert_eq!(classify_entry("New tab order").1, "New tab order");
     }
 
     #[test]

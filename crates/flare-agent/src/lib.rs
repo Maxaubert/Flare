@@ -21,6 +21,7 @@ pub mod kinds;
 pub mod live_prompt;
 pub mod mark_motion;
 pub mod osc7501;
+pub mod plan;
 pub mod plugin;
 pub mod poll;
 pub mod question;

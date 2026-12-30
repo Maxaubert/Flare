@@ -516,6 +516,8 @@ fn the_glow_and_the_agents_pointer_are_on_the_pages_rectangle() {
         .borrow_mut()
         .on_msg(UiMsg::Web(WebMsgBox(WebMsg::AgentTick)));
     f.pump();
+    // The pointer sets off at once: with the clock standing it is still where it came in.
+    f.ctl.borrow_mut().web.hold_clock();
     let _click = click_buy(&f, &id);
     let p = f.ctl.borrow().web.cursor_probe();
     assert_eq!(p["border"]["client"], json!([b.x, b.y, b.w, b.h]));

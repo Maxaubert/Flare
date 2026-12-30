@@ -9,13 +9,13 @@
 //!   any other token, answers false and touches nothing.
 //! - ONE AT A TIME. `cancel` aborts whatever run is current. A run's slot is cleared when the run
 //!   ends, also when it panics, so the gate is usable again.
-//! - The close question is pre-answered at the quit, not before: `agree` is handed to the installer,
-//!   which calls it at the moment it quits.
+//! - TWO STEPS (issue #502): `download` ends with the file on the disk and nothing else; `restart` hands it to the
+//!   updater. The close question is pre-answered at that hand-off, not before.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use crate::types::Offer;
+use crate::types::{Fail, Offer, Outcome};
 
 /// A cancellation flag shared by one install run and whoever may cancel it.
 #[derive(Clone, Default)]
@@ -36,11 +36,11 @@ pub trait GateDeps: Send + Sync {
     /// The offer currently on the table, if any.
     fn offer(&self) -> Option<Offer>;
     /// Run the preview (a mock offer): downloads nothing; `cancelled` says when to stop.
-    fn preview(&self, cancelled: &dyn Fn() -> bool) -> bool;
-    /// Download and install the offer `token`; `agree` is called when the installer quits the app.
-    fn install(&self, token: u64, cancel: &CancelToken, agree: &dyn Fn()) -> bool;
-    /// Pre-answer the close question.
-    fn agree(&self);
+    fn preview(&self, cancelled: &dyn Fn() -> bool) -> Outcome;
+    /// Download and check the offer `token`.
+    fn download(&self, token: u64, cancel: &CancelToken) -> Outcome;
+    /// Hand the downloaded offer `token` to the updater; `agree` is called when it has it. `None`: the app quits now.
+    fn restart(&self, token: u64, agree: &dyn Fn()) -> Option<Fail>;
 }
 
 /// The install gate: one run at a time, every decision made from the offer on the table.
@@ -57,21 +57,33 @@ impl Gate {
         }
     }
 
-    /// Install the offer named by `token`. False when a run is already current, when there is no
-    /// offer, when the token is not the offer's, or when the preview (a mock offer) installs nothing.
-    pub fn install(&self, token: Option<u64>) -> bool {
+    /// Download the offer named by `token`. Refused when a run is already current, when there is no offer and when the
+    /// token is not the offer's. A preview (a mock offer) downloads nothing.
+    pub fn download(&self, token: Option<u64>) -> Outcome {
         let mine = CancelToken::default();
         if !self.claim(&mine) {
-            return false;
+            return Outcome::Failed(Fail::Busy);
         }
         // Cleared on every exit from here, a panic included.
         let _clear = ClearRun(&self.run);
         match self.deps.offer() {
             Some(offer) if offer.mock => self.deps.preview(&|| mine.is_cancelled()),
-            Some(offer) if token == Some(offer.token) => {
-                self.deps.install(offer.token, &mine, &|| self.deps.agree())
-            }
-            _ => false,
+            Some(offer) if token == Some(offer.token) => self.deps.download(offer.token, &mine),
+            _ => Outcome::Failed(Fail::Download),
+        }
+    }
+
+    /// Restart into the downloaded offer named by `token`. `None`: the updater has it and the app quits.
+    pub fn restart(&self, token: Option<u64>, agree: &dyn Fn()) -> Option<Fail> {
+        let mine = CancelToken::default();
+        if !self.claim(&mine) {
+            return Some(Fail::Install);
+        }
+        let _clear = ClearRun(&self.run);
+        match self.deps.offer() {
+            Some(offer) if offer.mock => Some(Fail::Preview),
+            Some(offer) if token == Some(offer.token) => self.deps.restart(offer.token, agree),
+            _ => Some(Fail::Install),
         }
     }
 
@@ -123,9 +135,9 @@ mod tests {
     fn offer(token: u64, mock: bool) -> Offer {
         Offer {
             version: "1.2.3".to_string(),
-            notes: String::new(),
             mock,
             token,
+            ..Offer::default()
         }
     }
 
@@ -136,7 +148,6 @@ mod tests {
         offer: Mutex<Option<Offer>>,
         installs: Mutex<Vec<u64>>,
         previews: AtomicUsize,
-        agrees: AtomicUsize,
         started: AtomicBool,
         hold: AtomicBool,
         panic_next: AtomicBool,
@@ -159,58 +170,69 @@ mod tests {
                 .clone()
         }
 
-        fn preview(&self, _cancelled: &dyn Fn() -> bool) -> bool {
+        fn preview(&self, _cancelled: &dyn Fn() -> bool) -> Outcome {
             self.previews.fetch_add(1, Ordering::SeqCst);
-            false
+            Outcome::Ready
         }
 
-        fn install(&self, token: u64, cancel: &CancelToken, agree: &dyn Fn()) -> bool {
+        fn download(&self, token: u64, cancel: &CancelToken) -> Outcome {
             self.installs
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .push(token);
             if self.panic_next.swap(false, Ordering::SeqCst) {
-                panic!("the installer fell over");
+                panic!("the download fell over");
             }
             self.started.store(true, Ordering::SeqCst);
             if self.hold.load(Ordering::SeqCst) {
                 while !cancel.is_cancelled() {
                     thread::sleep(Duration::from_millis(5));
                 }
-                return false;
+                return Outcome::Cancelled;
             }
-            agree();
-            true
+            Outcome::Ready
         }
 
-        fn agree(&self) {
-            self.agrees.fetch_add(1, Ordering::SeqCst);
+        fn restart(&self, _token: u64, agree: &dyn Fn()) -> Option<Fail> {
+            agree();
+            None
         }
     }
 
     #[test]
-    fn installs_the_offer_it_made_handing_the_installer_the_close_pre_answer() {
+    fn downloads_the_offer_it_made_and_agrees_to_the_close_at_the_restart_only() {
         let fake = Fake::with_offer(Some(offer(7, false)));
         let gate = Gate::new(fake.clone());
-        assert!(gate.install(Some(7)));
+        let agreed = AtomicUsize::new(0);
+        assert_eq!(gate.download(Some(7)), Outcome::Ready);
         assert_eq!(*fake.installs.lock().unwrap(), vec![7]);
-        // The installer called `agree` (the gate passes `deps.agree`) at the quit.
-        assert_eq!(fake.agrees.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            gate.restart(Some(7), &|| {
+                agreed.fetch_add(1, Ordering::SeqCst);
+            }),
+            None
+        );
+        assert_eq!(agreed.load(Ordering::SeqCst), 1);
         assert!(!gate.is_running());
+        // Another token, none, or a preview never reaches the updater.
+        assert_eq!(gate.restart(Some(8), &|| {}), Some(Fail::Install));
+        assert_eq!(gate.restart(None, &|| {}), Some(Fail::Install));
+        let mock = Gate::new(Fake::with_offer(Some(offer(0, true))));
+        assert_eq!(mock.restart(Some(0), &|| {}), Some(Fail::Preview));
     }
 
     #[test]
     fn refuses_any_other_token_a_none_and_everything_with_no_offer() {
         let fake = Fake::with_offer(Some(offer(7, false)));
         let gate = Gate::new(fake.clone());
-        assert!(!gate.install(Some(8)));
-        assert!(!gate.install(None));
+        assert_ne!(gate.download(Some(8)), Outcome::Ready);
+        assert_ne!(gate.download(None), Outcome::Ready);
         assert!(fake.installs.lock().unwrap().is_empty());
 
         let empty = Fake::with_offer(None);
         let gate = Gate::new(empty.clone());
-        assert!(!gate.install(Some(7)));
-        assert!(!gate.install(None));
+        assert_ne!(gate.download(Some(7)), Outcome::Ready);
+        assert_ne!(gate.download(None), Outcome::Ready);
         assert!(empty.installs.lock().unwrap().is_empty());
     }
 
@@ -218,7 +240,7 @@ mod tests {
     fn a_preview_downloads_nothing_whatever_token_it_is_handed() {
         let fake = Fake::with_offer(Some(offer(0, true)));
         let gate = Gate::new(fake.clone());
-        assert!(!gate.install(Some(999)));
+        assert_eq!(gate.download(Some(999)), Outcome::Ready);
         assert_eq!(fake.previews.load(Ordering::SeqCst), 1);
         assert!(fake.installs.lock().unwrap().is_empty());
     }
@@ -229,32 +251,32 @@ mod tests {
         fake.hold.store(true, Ordering::SeqCst);
         let gate = Gate::new(fake.clone());
         thread::scope(|s| {
-            let first = s.spawn(|| gate.install(Some(7)));
+            let first = s.spawn(|| gate.download(Some(7)));
             while !fake.started.load(Ordering::SeqCst) {
                 thread::sleep(Duration::from_millis(1));
             }
             assert!(gate.is_running());
             // A second install while one blocks is refused and reaches nothing.
-            assert!(!gate.install(Some(7)));
+            assert_ne!(gate.download(Some(7)), Outcome::Ready);
             assert_eq!(fake.installs.lock().unwrap().len(), 1);
             gate.cancel();
-            assert!(!first.join().unwrap());
+            assert_eq!(first.join().unwrap(), Outcome::Cancelled);
         });
         assert!(!gate.is_running());
         // After the cancelled run ends, a new install is allowed.
         fake.hold.store(false, Ordering::SeqCst);
-        assert!(gate.install(Some(7)));
+        assert_eq!(gate.download(Some(7)), Outcome::Ready);
     }
 
     #[test]
-    fn a_panic_in_install_clears_the_run() {
+    fn a_panic_in_a_download_clears_the_run() {
         let fake = Fake::with_offer(Some(offer(7, false)));
         fake.panic_next.store(true, Ordering::SeqCst);
         let gate = Gate::new(fake.clone());
         let caught =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| gate.install(Some(7))));
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| gate.download(Some(7))));
         assert!(caught.is_err());
         assert!(!gate.is_running());
-        assert!(gate.install(Some(7)));
+        assert_eq!(gate.download(Some(7)), Outcome::Ready);
     }
 }

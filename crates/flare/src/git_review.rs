@@ -649,7 +649,9 @@ pub fn read_list(
     if !local_folder(folder) || !ON_LOCAL_VOLUME(Path::new(folder)) {
         return Err(Reason::Network);
     }
-    let top = find_repo(Path::new(folder)).ok_or(Reason::NotRepo)?.top;
+    let top = find_repo(Path::new(folder), ON_LOCAL_VOLUME)
+        .ok_or(Reason::NotRepo)?
+        .top;
     let git = Git::open(runner, &top, end)?;
     let ask = [
         "status",
