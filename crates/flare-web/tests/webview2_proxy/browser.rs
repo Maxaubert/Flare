@@ -10,9 +10,9 @@ use flare_surfaces::app;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     BasicAuthenticationRequestedEventHandler, BrowserProcessExitedEventHandler,
-    CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
-    CreateCoreWebView2EnvironmentCompletedHandler, ExecuteScriptCompletedHandler,
-    NavigationCompletedEventHandler, NavigationStartingEventHandler,
+    CallDevToolsProtocolMethodCompletedHandler, CoreWebView2EnvironmentOptions,
+    CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
+    ExecuteScriptCompletedHandler, NavigationCompletedEventHandler, NavigationStartingEventHandler,
     NewWindowRequestedEventHandler, PermissionRequestedEventHandler,
     WebResourceRequestedEventHandler,
 };
@@ -323,6 +323,27 @@ impl Browser {
         // SAFETY: a live view and handler; `js` is NUL-terminated and outlives the call.
         unsafe { self.webview.ExecuteScript(PCWSTR(js.as_ptr()), &h) }.unwrap();
         taken("the page's script", &slot)
+    }
+
+    /// The answer of a DevTools method.
+    pub fn cdp(&self, method: &str, params: &str) -> String {
+        let slot: Slot<String> = Rc::default();
+        let put = Rc::clone(&slot);
+        let h = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |e, text| {
+            *put.borrow_mut() = Some(e.map(|()| text).map_err(|e| e.message()));
+            Ok(())
+        }));
+        let (method, params) = (wide(method), wide(params));
+        // SAFETY: a live view and handler; both texts are NUL-terminated and outlive the call.
+        unsafe {
+            self.webview.CallDevToolsProtocolMethod(
+                PCWSTR(method.as_ptr()),
+                PCWSTR(params.as_ptr()),
+                &h,
+            )
+        }
+        .unwrap();
+        taken("the DevTools method", &slot)
     }
 
     /// The browser's own process.

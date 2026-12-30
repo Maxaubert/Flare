@@ -30,6 +30,17 @@ pub struct Seen {
     pub answers: AtomicBool,
     /// The `/auth/` labels that were asked for at all.
     pub challenged: Mutex<BTreeMap<String, usize>>,
+    /// What the last request for each `/came/<label>` said of where it comes from.
+    pub came: Mutex<BTreeMap<String, Came>>,
+}
+
+/// What a request says of where it comes from: the names of its cookies, and three headers ("-" is none).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Came {
+    pub cookies: String,
+    pub site: String,
+    pub referer: String,
+    pub origin: String,
 }
 
 impl Seen {
@@ -170,6 +181,22 @@ fn answer(mut s: impl Read + Write, seen: &Seen, who: &str) -> io::Result<()> {
             return Ok(());
         }
         return page(&mut s, "200 OK", "text/plain", "", who);
+    }
+    if let Some(label) = route.strip_prefix("/came/") {
+        let of = |name| header(name).unwrap_or("-").to_string();
+        let mut cookies: Vec<_> = of("cookie")
+            .split("; ")
+            .map(|c| c.split('=').next().unwrap_or_default().to_string())
+            .collect();
+        cookies.sort();
+        let came = Came {
+            cookies: cookies.join(" "),
+            site: of("sec-fetch-site"),
+            referer: of("referer"),
+            origin: of("origin"),
+        };
+        seen.came.lock().unwrap().insert(label.into(), came);
+        return page(&mut s, "200 OK", "text/html", "", "came");
     }
     if let Some(label) = route.strip_prefix("/auth/") {
         // `/auth/<scheme>/<status>/<anything>`: asks for a sign-in until a request carries a header for it.

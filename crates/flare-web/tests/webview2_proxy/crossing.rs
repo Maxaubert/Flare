@@ -1,13 +1,222 @@
-//! Who may lead the person from a public site to the linked computer with no click. Nothing is on screen.
+//! What a server gets when a page leads the person over to the computer's other browser, and who may lead there with no
+//! click. Nothing is on screen.
 
 use std::time::Duration;
 
 use flare_web::backend::{WebBackend, WebEvent};
 use flare_web::remote::{Computer, RemoteBrowser};
 
+use crate::browser::turn;
 use crate::panel::{AT, Panels, SOON, remote, sent_on};
-use crate::servers::Site;
-use crate::walls;
+use crate::servers::{Came, Site};
+use crate::{behind, walls};
+
+/// One cookie of each kind, for the page's own site.
+const COOKIES: &str = "document.cookie = 'strict=1; max-age=999; SameSite=Strict'; \
+     document.cookie = 'lax=1; max-age=999; SameSite=Lax'; \
+     document.cookie = 'none=1; max-age=999; SameSite=None; Secure'; 1";
+
+/// The rule that Flare's way over rests on, in one browser that reaches both sides. A page's own way to another site
+/// takes no cookie that is for the server's site alone. What Flare asks the browser for is the person's own way, also
+/// with a referrer and called a link. An empty page is no site's, and its way is one from another site.
+#[test]
+fn only_a_page_goes_to_a_server_as_from_another_site() {
+    let (host, site) = (Site::start("host"), Site::start("public"));
+    let w = walls(vec![(host.plain, host.plain)]);
+    let own = format!("http://localhost:{}", host.plain);
+    let public = format!("https://public.example.com:{}", site.tls);
+    let b = behind(&w.own, "", false);
+    for (dir, from, to, server) in [("in", &public, &own, &host), ("out", &own, &public, &site)] {
+        assert!(b.go(&format!("{to}/blank")));
+        b.say(COOKIES);
+        for (way, another) in [
+            ("page", true),
+            ("asked", false),
+            ("asked-as-link", false),
+            ("empty", true),
+        ] {
+            assert!(b.go(&format!("{from}/blank")));
+            let label = format!("{dir}-{way}");
+            let url = format!("{to}/came/{label}");
+            let mut ask = serde_json::json!({ "url": url });
+            match way {
+                "page" => drop(b.say(&format!("location = '{url}'; 1"))),
+                "empty" => {
+                    b.cdp("Page.navigate", r#"{"url":"about:blank"}"#);
+                    assert_eq!(b.say("location.href + self.origin"), "\"about:blanknull\"");
+                    b.say(&format!("location.replace('{url}'); 1"));
+                }
+                _ => {
+                    if way == "asked-as-link" {
+                        ask["transitionType"] = "link".into();
+                        ask["referrer"] = format!("{from}/blank").into();
+                        ask["referrerPolicy"] = "unsafeUrl".into();
+                    }
+                    b.cdp("Page.navigate", &ask.to_string());
+                }
+            }
+            let came = || server.seen.came.lock().unwrap().get(&label).cloned();
+            assert!(turn(SOON, || came().is_some()), "{label}");
+            let came = came().unwrap();
+            println!("runtime {}: {label}: {came:?}", b.version());
+            let want = if another {
+                ("lax none", "cross-site")
+            } else {
+                ("lax none strict", "none")
+            };
+            assert_eq!((came.cookies.as_str(), came.site.as_str()), want, "{label}");
+        }
+    }
+    b.close(|_| ());
+}
+
+/// What the server heard of `/came/<label>`.
+fn came(d: &mut Desk, public: bool, label: &str) -> Came {
+    let seen = if public { &d.site.seen } else { &d.host.seen };
+    let heard =
+        d.p.turn(SOON, |_| seen.came.lock().unwrap().contains_key(label));
+    assert!(heard, "{label}: the server was not asked");
+    seen.came.lock().unwrap()[label].clone()
+}
+
+/// The server's own cookies for its site alone stay behind, and it is told that another site sent the person.
+fn from_another_site(came: &Came, label: &str) {
+    assert_eq!(
+        (came.cookies.as_str(), came.site.as_str()),
+        ("lax none", "cross-site"),
+        "{label}: {came:?}"
+    );
+}
+
+/// A page that leads the person over to the other browser is another site to the server there, as it is in one browser:
+/// with a click or on the way back without one, through a server and from a pop-up, and both ways over. Where Flare goes
+/// by itself is the person's own way. Back leads to the page before, with no empty step between.
+#[test]
+fn a_server_sees_that_a_page_of_the_other_side_sent_the_person() {
+    let mut d = Desk::new();
+    let (own, public) = (d.own.clone(), d.public("login"));
+    let (page, there) = (format!("{own}/blank"), format!("{public}/blank"));
+    d.p.say("t", COOKIES);
+    d.p.host.navigate("t", &there);
+    d.p.is_at("t", &there);
+    d.p.say("t", COOKIES);
+
+    // The computer's page waits behind the public one.
+    let link = |url: &str| {
+        format!(
+            "{{ const a = document.createElement('a'); a.href = '{url}'; document.body.append(a); a.click(); }}"
+        )
+    };
+    d.p.told();
+    d.p.click("t", &link(&format!("{own}/came/link")));
+    from_another_site(&came(&mut d, false, "link"), "link");
+    d.p.is_at("t", &format!("{own}/came/link"));
+    d.p.wait();
+    // The window is told of no empty page.
+    let blank = |e: &WebEvent| match e {
+        WebEvent::Url { url, .. }
+        | WebEvent::Loading { url, .. }
+        | WebEvent::Loaded { url, .. } => url == "about:blank",
+        _ => false,
+    };
+    assert!(!d.p.told().iter().any(blank));
+    d.p.host.go("t", flare_web::Nav::Back);
+    d.p.is_at("t", &page);
+
+    // The other way over, by the page's script, and back with no click.
+    d.script(&format!("{public}/came/out"));
+    from_another_site(&came(&mut d, true, "out"), "out");
+    d.p.is_at("t", &format!("{public}/came/out"));
+    assert_eq!(d.p.say("t", "history.length"), "1");
+    d.script(&format!("{own}/came/by-itself"));
+    from_another_site(&came(&mut d, false, "by-itself"), "by-itself");
+    d.p.is_at("t", &format!("{own}/came/by-itself"));
+
+    // Pop-ups, both ways.
+    d.p.click(
+        "t",
+        &format!("window.open('{public}/came/pop-up-out', 'up', 'width=300,height=200')"),
+    );
+    from_another_site(&came(&mut d, true, "pop-up-out"), "pop-up-out");
+    d.p.is_at("t", &format!("{public}/came/pop-up-out"));
+    d.p.click(
+        "t",
+        &format!("window.open('{own}/came/pop-up-in', 'up', 'width=300,height=200')"),
+    );
+    from_another_site(&came(&mut d, false, "pop-up-in"), "pop-up-in");
+
+    // No page waits behind: the view is new. Through the public server, and with signs that a script would read.
+    d.anew(&there);
+    d.p.told();
+    let odd = format!("{own}/came/new?'%22%5C</script>${{1}}`\u{2028}");
+    let to = sent_on(&public, "to", &odd);
+    d.p.click("t", &format!("location = {}", serde_json::json!(to)));
+    from_another_site(&came(&mut d, false, "new"), "new");
+    assert!(d.p.turn(
+        SOON,
+        |p| p.say("t", "document.readyState + location.pathname") == "\"complete/came/new\""
+    ));
+    assert_eq!(d.p.say("t", "history.length"), "1");
+    assert!(!d.p.told().iter().any(blank));
+
+    // Flare's own way, over to the other browser and in the same one.
+    for (label, from) in [("over", &there), ("same", &page)] {
+        d.p.host.navigate("t", from);
+        d.p.is_at("t", from);
+        d.p.host.navigate("t", &format!("{own}/came/{label}"));
+        let c = came(&mut d, false, label);
+        assert_eq!(
+            (c.cookies.as_str(), c.site.as_str()),
+            ("lax none strict", "none"),
+            "{label}"
+        );
+    }
+    d.p.end();
+}
+
+/// The computer's page that waited is still one step back when the way back to the computer led on to another public
+/// page, or to a file that is not saved.
+#[test]
+fn the_page_that_waited_is_found_after_a_way_back_that_showed_no_page() {
+    let mut d = Desk::new();
+    let (own, public) = (d.own.clone(), d.public("login"));
+    let (page, there) = (format!("{own}/blank"), format!("{public}/blank"));
+    d.p.say("t", "sessionStorage.kept = 'yes'; 1");
+    d.script(&there);
+    d.p.is_at("t", &there);
+    let on = format!("{there}?on");
+    d.p.click("t", &format!("location = '{}'", sent_on(&own, "to", &on)));
+    d.p.is_at("t", &on);
+    d.p.host.go("t", flare_web::Nav::Back);
+    d.p.is_at("t", &page);
+    assert_eq!(d.p.say("t", "sessionStorage.kept"), "\"yes\"");
+    d.script(&there);
+    d.p.is_at("t", &there);
+    d.p.told();
+    d.p.click("t", &format!("location = '{own}/attached'"));
+    assert!(d.p.hears(|e| matches!(e, WebEvent::Refused { .. })));
+    d.p.is_at("t", &page);
+    d.p.end();
+}
+
+/// An address that the person gives while the way over is still being made is where the panel goes.
+#[test]
+fn flares_own_way_wins_over_a_page_that_leads_over() {
+    let mut d = Desk::new();
+    let there = format!("{}/blank", d.public("login"));
+    let mine = format!("{}/blank?mine", d.own);
+    for after in [10, 40, 100, 250, 600] {
+        d.script(&there);
+        d.p.is_at("t", &there);
+        let go = format!("location = '{}'", d.hit("theirs"));
+        d.p.host.run_script("t", 0, &go);
+        d.p.turn(Duration::from_millis(after), |_| false);
+        d.p.host.navigate("t", &mine);
+        d.p.wait();
+        d.p.is_at("t", &mine);
+    }
+    d.p.end();
+}
 
 /// A panel whose computer has a page open, and public sites that it can send the person to.
 struct Desk {
