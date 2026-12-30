@@ -12346,13 +12346,16 @@ them. A wall against a public page belongs in the proxy. Source: the plan of the
 2099. **A public page gets to the linked computer only by a top-level navigation after a click on the page** (also
 where that click's server redirects to), or, with no click, back to the one origin of the computer that sent the person
 there. That way back belongs to the sign-in: to the public site that the computer's page led to and to the sites it
-goes on to by itself (a redirect, a script, a posted form). A site that the person clicked on to, or came to by a step
-in the history, has none, but it may send the person back to the sign-in's site, which goes on. The way back is used
-once, ends when Flare itself goes elsewhere, and is not there while a pop-up is over the page: a pop-up can send its
-opener on, and the browser does not say who did. Anything else is refused and said in the panel: a script, a form, a
-refresh, a reload, a step in the history. Held by `a_public_server_never_sends_flares_own_visit_on_to_the_computer`,
+goes on to by itself (a redirect, a script, a posted form), until the person is on any other site. That one, clicked on
+to or found by a step in the history, has none, and from then on no new site gets it: the sign-in's site sends anyone
+back who asks it to. The other site may send the person to the sign-in's site, which goes on to the computer. The way
+back is used once, ends when Flare itself goes elsewhere, and is not there while a pop-up is over the page: a pop-up
+can send its opener on, and the browser does not say who did. Anything else is refused and said in the panel: a script,
+a form, a refresh, a reload, a step in the history. Held by
+`a_public_server_never_sends_flares_own_visit_on_to_the_computer`,
 `the_way_back_to_the_computer_ends_when_flare_goes_elsewhere`,
-`a_site_that_the_person_clicked_on_to_has_no_way_back_to_the_computer`, `the_way_back_to_the_computer_is_used_once`,
+`a_site_that_the_person_clicked_on_to_has_no_way_back_to_the_computer`,
+`a_bounce_off_the_sign_in_site_gives_no_way_back_to_the_computer`, `the_way_back_to_the_computer_is_used_once`,
 `a_pop_up_of_the_sign_in_site_does_not_send_the_person_to_the_computer` and
 `a_sign_in_that_goes_over_a_second_site_by_itself_comes_back`. Source: the plan of the browser in remote tabs,
 2026-12-29; the sign-in's own sites, 2026-12-30.
@@ -12370,7 +12373,7 @@ or guess about Flare's own navigation is kept. The one exception is a link to a 
 (`PopupPlan::InPlace`): it uses `Navigate`, and only after a real click. Held by
 `flares_own_visit_is_never_taken_for_a_click`, `a_public_server_never_sends_flares_own_visit_on_to_the_computer`,
 `only_a_page_goes_to_a_server_as_from_another_site`, `a_server_sees_that_a_page_of_the_other_side_sent_the_person`,
-`flares_own_way_wins_over_a_page_that_leads_over` and
+`the_first_public_server_leads_to_no_other_page_of_the_computer`, `flares_own_way_wins_over_a_page_that_leads_over` and
 `a_page_that_flare_opens_gets_the_sign_in_that_only_its_own_site_may_use`. Source: the plan of the browser in remote
 tabs, 2026-12-29 and 2026-12-30.
 
