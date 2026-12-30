@@ -774,23 +774,33 @@ mod panic_end_tests {
         }
         thread_local!(static HELD: std::cell::RefCell<Option<Held>> = const { std::cell::RefCell::new(None) });
         assert_eq!(super::or_end(|| 3), 3);
-        if std::env::var_os(CHILD).is_some() {
+        if let Ok(way) = std::env::var(CHILD) {
             HELD.with(|h| *h.borrow_mut() = Some(Held));
+            if way == "plain" {
+                panic!("a fault (test)");
+            }
             super::or_end(|| panic!("a fault (test)"));
         }
         let name =
             "panic_end_tests::a_panic_ends_the_process_without_dropping_what_the_thread_holds";
-        let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([name, "--exact", "--nocapture"])
-            .env(CHILD, "1")
-            .output()
-            .unwrap();
-        let said = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.code(), Some(101), "{said}");
-        assert!(
-            said.contains("a fault (test)"),
-            "the panic is still told: {said}"
-        );
-        assert!(!said.contains("dropped at the end"), "{said}");
+        // The plain way is the check of this test itself: without `or_end` the drop is seen.
+        for (way, dropped) in [("plain", true), ("or_end", false)] {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([name, "--exact", "--nocapture"])
+                .env(CHILD, way)
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(101), "{way}: {said}");
+            assert!(
+                said.contains("a fault (test)"),
+                "the panic is still told: {said}"
+            );
+            assert_eq!(
+                said.contains("dropped at the end"),
+                dropped,
+                "{way}: {said}"
+            );
+        }
     }
 }
