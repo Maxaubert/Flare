@@ -1110,7 +1110,8 @@ $e = [string][char]27; $bell = [string][char]7
 function Hook($state) { [Console]::Write($e + ']777;flare-agent;state=' + $state + $bell) }
 function Tell($json) {
   $f = [IO.Path]::GetTempFileName(); [IO.File]::WriteAllText($f, $json)
-  cmd /c "`"$Mcp`" --hook-context --question < `"$f`"" | Out-Null
+  if ($env:OS -eq 'Windows_NT') { cmd /c "`"$Mcp`" --hook-context --question < `"$f`"" | Out-Null }
+  else { Get-Content -Raw $f | & $Mcp --hook-context --question | Out-Null }
   Remove-Item $f
 }
 $line = [string][char]0x2500 * 60
@@ -1213,14 +1214,13 @@ const ANSWER_ID: &str = "answertest";
 fn answer_plugin(profile: &Path) -> Result<(), String> {
     let folder = profile.join("plugins").join(ANSWER_ID);
     let perms = ["input", "tabs", "sessions"];
-    let home = "https://example.com/answertest";
     let manifest = json!({
         "id": ANSWER_ID, "name": "Answer test", "version": "1.0.0", "protocol": 2,
-        "description": "The remoteAnswer scenario's plugin.", "author": "flare-e2e", "homepage": home,
+        "description": "The remoteAnswer scenario's plugin.", "author": "flare-e2e",
         "permissions": perms, "background": "bg.html",
     });
     let on = json!({"version": 1, "mods": {ANSWER_ID: {
-        "on": true, "permissions": perms, "author": "flare-e2e", "homepage": home,
+        "on": true, "permissions": perms, "author": "flare-e2e",
     }}});
     std::fs::create_dir_all(&folder)
         .and_then(|()| std::fs::write(folder.join("plugin.json"), manifest.to_string()))
@@ -1249,7 +1249,7 @@ fn answer_on(ctx: &mut Ctx, host: &mut App, alpha: &Path) -> Result<(), String> 
     let world = ctx.new_world();
     answer_plugin(&world.profile)?;
     let exe = ctx.exe.clone();
-    let mcp = exe.with_file_name("flare-mcp.exe");
+    let mcp = super::ctl::mcp_exe_of(ctx);
     if !mcp.is_file() {
         return Err(format!("build flare-mcp first: {}", mcp.display()));
     }
@@ -1282,7 +1282,12 @@ fn answer_on(ctx: &mut Ctx, host: &mut App, alpha: &Path) -> Result<(), String> 
         type_line(
             &mut a,
             &format!(
-                "Set-ExecutionPolicy -Scope Process Bypass -Force; & '{}' '{}'",
+                "{}& '{}' '{}'",
+                if cfg!(windows) {
+                    "Set-ExecutionPolicy -Scope Process Bypass -Force; "
+                } else {
+                    ""
+                },
                 script.display(),
                 mcp.display()
             ),
