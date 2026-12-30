@@ -11,6 +11,7 @@ is what PT's build reads first, so it does not hit the same holes.
   protocol 1 notes.
 - `decisions.md`: every choice made while building, with the reason and date.
 - `lessons.md`: holes hit, what fixed them, and what it means for Electron.
+- `chat.md`: the chat's engine (`crates/flare-chat`): both tools' protocols, the traps, what is not known yet.
 
 ## What changes for Electron (filled in as stages land)
 

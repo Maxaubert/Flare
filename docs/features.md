@@ -4633,3 +4633,4 @@ User doc: `docs/quick-view.md`.
 - **Its pages can do less than your own:** no downloads, no saved passwords, no windows over others, no devices, no
   sound while hidden and no copy by a script (rules 2104 to 2109). Ctrl+C works.
 - **Known gap:** after a click, a page of the linked computer can still replace what is on the clipboard here.
+- The chat's engine (`crates/flare-chat`, not used by the app yet). See `docs/surfaces/chat.md`.

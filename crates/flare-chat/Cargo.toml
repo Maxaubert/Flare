@@ -1,0 +1,22 @@
+[package]
+name = "flare-chat"
+version.workspace = true
+edition = "2024"
+license.workspace = true
+publish = false
+description = "A chat with an AI tool that runs in the background: the chat itself, and a driver per tool"
+
+[dependencies]
+# A held start in a kill-on-close job (Windows) or behind a guard (macOS), rule 1053.
+flare-proc = { path = "../flare-proc" }
+# The environment of a tab: the plugin, the control channel, no other session's marks.
+flare-shells = { path = "../flare-shells" }
+# A picture goes to Claude Code as base64 in its message.
+base64.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

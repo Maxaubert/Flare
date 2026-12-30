@@ -10,16 +10,23 @@
 
 use std::io;
 use std::os::windows::io::AsRawHandle;
-use std::process::Child;
+use std::os::windows::process::CommandExt;
+use std::process::{Child, Command};
 
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, STILL_ACTIVE};
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, STILL_ACTIVE};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
-    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-    JobObjectExtendedLimitInformation, SetInformationJobObject,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicAccountingInformation,
+    JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
+    TerminateJobObject,
 };
 use windows_sys::Win32::System::Threading::{
-    GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    CREATE_SUSPENDED, GetExitCodeProcess, OpenProcess, OpenThread,
+    PROCESS_QUERY_LIMITED_INFORMATION, ResumeThread, THREAD_SUSPEND_RESUME,
 };
 
 /// `CREATE_NO_WINDOW`: a console program started with it gets no console window (rule 1370: nothing Flare starts
@@ -81,6 +88,24 @@ impl Job {
             asked != 0 && inside != 0
         }
     }
+
+    /// How many processes of the job have not ended. `None` when Windows does not say.
+    fn active(&self) -> Option<u32> {
+        // SAFETY: a zeroed accounting record is a valid buffer; its size is passed.
+        let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: the job handle is live; the pointer and size describe `info`.
+        let ok = unsafe {
+            QueryInformationJobObject(
+                self.handle,
+                JobObjectBasicAccountingInformation,
+                std::ptr::from_mut(&mut info).cast(),
+                u32::try_from(std::mem::size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>())
+                    .unwrap_or(0),
+                std::ptr::null_mut(),
+            )
+        };
+        (ok != 0).then_some(info.ActiveProcesses)
+    }
 }
 
 impl Drop for Job {
@@ -116,6 +141,24 @@ impl Guard {
     pub fn holds(&self, pid: u32) -> bool {
         self.job.as_ref().is_some_and(|j| j.contains(pid))
     }
+
+    /// Ends every process in the job now and keeps the job, so [`Guard::empty`] can say when they are gone. No wait.
+    pub fn end(&self) {
+        if let Some(j) = &self.job {
+            // SAFETY: the job handle is live for as long as `j`.
+            unsafe {
+                TerminateJobObject(j.handle, 1);
+            }
+        }
+    }
+
+    /// Whether every process of the job has ended (also when Windows does not say, or once released).
+    pub fn empty(&self) -> bool {
+        self.job
+            .as_ref()
+            .and_then(Job::active)
+            .is_none_or(|n| n == 0)
+    }
 }
 
 /// Puts a just-started helper into a kill-on-close job of its own. Start it with [`NO_WINDOW`]. A child it started
@@ -128,6 +171,61 @@ pub fn guard_child(child: &Child) -> io::Result<Guard> {
         return Err(io::Error::last_os_error());
     }
     Ok(Guard { job: Some(job) })
+}
+
+/// Starts `cmd` with no window, in a kill-on-close job of its own from its first instruction on: it is made suspended,
+/// joins the job and only then runs, so nothing it starts is left out. This owns the command's creation flags.
+pub fn start_held(cmd: &mut Command) -> io::Result<(Child, Guard)> {
+    let mut child = cmd.creation_flags(NO_WINDOW | CREATE_SUSPENDED).spawn()?;
+    let held = guard_child(&child).and_then(|g| resume(child.id()).map(|()| g));
+    match held {
+        Ok(g) => Ok((child, g)),
+        Err(e) => {
+            // Still suspended, and maybe in no job.
+            let _ = child.kill();
+            Err(e)
+        }
+    }
+}
+
+/// Lets the threads of a process that was started suspended run. An error when there were none.
+fn resume(pid: u32) -> io::Result<()> {
+    // SAFETY: a snapshot of every thread; the handle is checked here and closed below.
+    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+    if snap == INVALID_HANDLE_VALUE || snap.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a zeroed THREADENTRY32 with its size set is what Thread32First expects.
+    let mut entry: THREADENTRY32 = unsafe { std::mem::zeroed() };
+    entry.dwSize = u32::try_from(std::mem::size_of::<THREADENTRY32>()).unwrap_or(0);
+    let mut resumed = false;
+    // SAFETY: `snap` is a live snapshot and `entry` a valid, sized buffer.
+    let mut more = unsafe { Thread32First(snap, &mut entry) } != 0;
+    while more {
+        if entry.th32OwnerProcessID == pid {
+            // SAFETY: OpenThread returns a handle or null; a handle is used once and closed.
+            unsafe {
+                let t = OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID);
+                if !t.is_null() {
+                    resumed |= ResumeThread(t) != u32::MAX;
+                    CloseHandle(t);
+                }
+            }
+        }
+        // SAFETY: as for Thread32First.
+        more = unsafe { Thread32Next(snap, &mut entry) } != 0;
+    }
+    // SAFETY: the snapshot handle is closed once.
+    unsafe {
+        CloseHandle(snap);
+    }
+    if resumed {
+        Ok(())
+    } else {
+        Err(io::Error::other(
+            "no thread of the program could be resumed",
+        ))
+    }
 }
 
 /// Whether process `pid` still runs.
@@ -148,8 +246,7 @@ pub fn pid_alive(pid: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::windows::process::CommandExt;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     use std::time::{Duration, Instant};
 
     fn ping() -> Child {
@@ -193,5 +290,37 @@ mod tests {
         assert!(gone_soon(&mut c));
         assert!(!pid_alive(u32::MAX - 1));
         assert!(format!("{:?}", guard_child(&ping()).unwrap()).contains("held: true"));
+    }
+
+    /// A held start takes in what the program starts at once, and the job says when all of it is gone.
+    #[test]
+    fn a_held_start_holds_the_whole_tree_and_says_when_it_is_gone() {
+        let mut cmd = Command::new("cmd");
+        cmd.args(["/c", "ping -n 60 127.0.0.1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let (mut c, g) = start_held(&mut cmd).expect("a held start");
+        let active = || g.job.as_ref().and_then(Job::active);
+        let started = Instant::now();
+        while active().is_none_or(|n| n < 2) {
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "{:?}",
+                active()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!g.empty());
+        g.end();
+        assert!(gone_soon(&mut c));
+        let started = Instant::now();
+        while !g.empty() {
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "what it started lives on"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }

@@ -12969,3 +12969,52 @@ sign-in.** The same id with another host key is another computer. Held by
 panel there, and a public pop-up never gets to the computer. Held by
 `a_public_page_never_runs_in_the_browser_of_the_computers_own_pages`. Source: the plan of the browser in remote tabs,
 2026-12-29.
+
+## The engine of the chat, 2026-12-28
+
+2067. **A chat's `Closed` is said only when its process and all that it started are gone.** An npm program is a script
+that starts Node, so the script's own end says nothing about the one that writes to the session. `flare_chat::run`
+waits for the whole job (Windows) or the guarded session (macOS) and only then says it. A program that left the job on
+purpose is the one exception: it is not waited for. Held by `closed_waits_for_what_the_program_left_running`,
+`a_kill_and_a_drop_end_the_whole_tree`, `a_program_that_says_no_more_but_stays_is_ended`
+(`crates/flare-chat/tests/process.rs`) and `a_held_start_holds_the_whole_tree_and_says_when_it_is_gone` (`flare-proc`
+`job.rs`).
+
+2068. **One writer per agent session inside one Flare.** Two processes on one Claude session lose messages with no
+word about it (measured 2026-12-27, 2.1.358). The terminal and the chat take a session through
+`flare_chat::writer::Writers`, and the next one starts only when `gone` names its ticket. Held by
+`the_next_one_writes_only_when_the_one_before_is_gone`, `one_waits_at_most_and_may_give_up`,
+`a_session_that_goes_on_under_another_id_takes_its_writer_along`.
+
+2069. **A message type the chat's drivers do not know never ends the run and is never dropped.** It comes out as
+`Event::Other` with its raw JSON, which may hold what the person or a page wrote and is never logged. A request that
+nobody can answer gets an error reply, or the turn would wait for ever. Held by
+`what_it_does_not_know_comes_out_whole_and_ends_nothing` (both drivers) and
+`a_request_that_nobody_here_can_answer_gets_a_no`.
+
+2070. **A resumed Claude chat gets no `--permission-mode`.** It would end the plan mode the session comes back in
+(measured with 2.1.358). Held by `the_start_says_new_or_resume`.
+
+2071. **A yes to a plan is never a yes to everything.** `AllowAs` takes only the default, acceptEdits and auto modes,
+for this session only, and what the tool sent beside the plan is shown. Held by
+`a_plan_is_asked_about_and_the_yes_may_name_the_mode`.
+
+2072. **`forget_codex` is never called for a folder of the person's.** It deletes every Codex session of that folder,
+also those the person made in a terminal.
+
+2073. **A secret goes to a chat's tool in its environment, never in an argument.** `run::environment` carries the
+tab's token. Held by `a_session_goes_on_with_all_that_flare_gives_it_and_is_written_when_closed_is_said` and
+`the_environment_has_the_tab_and_nothing_of_another_session`.
+
+2074. **What Codex runs never sees Flare's token.** Codex hands its environment to each command, so `codex::Start`
+sets every name in `secrets`, and always `FLARE_TAB_TOKEN`, to an empty text in the thread's settings. Held by
+`no_command_of_codex_s_gets_a_secret`.
+
+2075. **An answer belongs to one question of one process.** Codex counts from 0 in each process, so the id has the
+talk in it. Held by `a_late_yes_is_no_answer_to_the_next_process_s_question`.
+
+2076. **`Closed` never waits for the end of the output pipe.** Something outside the job may hold it open. Held by
+`a_pipe_that_stays_open_does_not_hold_the_end` and `closed_does_not_wait_for_one_that_got_out`.
+
+2077. **A question that ends with its turn is answered with a no when an agent asked it.** Held by
+`an_agent_that_outlives_the_turn_is_not_left_waiting`.
