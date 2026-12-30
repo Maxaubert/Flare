@@ -290,7 +290,8 @@ fn a_frame_presented_on_a_lost_device_does_not_panic() {
     g.told_once_and_dead();
 }
 
-/// The terminal's grid is painted before the window is: new glyphs and a new size on the lost device.
+/// The terminal's grid is painted before the window is. In a grid of the same size the first call on the lost device is
+/// the upload of a new glyph; then comes a new size.
 #[test]
 fn a_grid_painted_on_a_lost_device_does_not_panic() {
     use flare_render::color::Palette;
@@ -299,16 +300,19 @@ fn a_grid_painted_on_a_lost_device_does_not_panic() {
     let Some(g) = gpu() else { return };
     let mut glyphs = FakeGlyphs::new(6, 12);
     let mut painter = flare_render::gpu::GpuPainter::new(&g.device, &g.queue);
-    let mut paint = |w: u32, h: u32| {
+    let mut paint = |w: u32, h: u32, text: bool| {
         let m = cell_metrics(&glyphs.font_units(), 1.0);
         let (cols, rows) = grid_dims(w, h, &m);
         let grid = flare_render::sample::sample_grid(cols, rows);
-        let scene = flare_render::scene::build_scene(&grid, &Palette::pt_default(), &m, w, h);
+        let mut scene = flare_render::scene::build_scene(&grid, &Palette::pt_default(), &m, w, h);
+        if !text {
+            scene.glyphs.clear();
+        }
         painter.paint_straight(&scene, &mut glyphs);
     };
-    paint(120, 60);
+    paint(120, 60, false);
     g.lose();
-    paint(640, 480);
-    paint(120, 60);
+    paint(120, 60, true);
+    paint(640, 480, true);
     g.told_once_and_dead();
 }
