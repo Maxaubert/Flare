@@ -270,6 +270,11 @@ struct FreshRead {
     permission: Option<String>,
 }
 
+/// How long after a key an agent's end is still that key's: the poll's slowest look (20 s) and a slow exit.
+const END_KEY_MS: u64 = 30_000;
+/// An agent's report that comes this soon after a key may be from before it.
+const LATE_REPORT_MS: u64 = 2_000;
+
 /// What the hub counted in one tab for the automatic messages: each count only goes up, so a change since an earlier
 /// read shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -313,6 +318,9 @@ pub struct AgentHub {
     prompt_fresh: HashSet<String>,
     /// The tabs in which something was typed or pasted since their shell started (rule 1608).
     typed_since_start: HashSet<String>,
+    /// Each tab's last typed line, Ctrl+C or Ctrl+D: the handle's count of them, and when, until the agent
+    /// works after it (then it did not end the agent).
+    end_keys: HashMap<String, (u64, Option<u64>)>,
     /// How many prompt reports each tab's shell has made (rule 1381: an end is done at the next one).
     prompts_seen: HashMap<String, u64>,
     /// Each tab's agent folder: the folder its Claude session works in, as its hooks last named it (`panel.state`
@@ -391,6 +399,7 @@ impl AgentHub {
             bridge_seq: 0,
             prompt_fresh: HashSet::new(),
             typed_since_start: HashSet::new(),
+            end_keys: HashMap::new(),
             prompts_seen: HashMap::new(),
             agent_folders: HashMap::new(),
             agent_start_folders: HashMap::new(),
@@ -1105,6 +1114,17 @@ impl AgentHub {
                                     .push((id.clone(), DecorGone::SessionChanged));
                             }
                         }
+                        // The agent went on after the key, so the key did not end it. A report may still be on its way
+                        // when the key ends the agent: only a new turn counts at once.
+                        let new_turn =
+                            signal.state == HookState::Working && signal.session.is_some();
+                        if let Some(k) = self.end_keys.get_mut(id)
+                            && k.1.is_some_and(|at| {
+                                new_turn || now.saturating_sub(at) >= LATE_REPORT_MS
+                            })
+                        {
+                            k.1 = None;
+                        }
                         let not_asked = signal.state != flare_agent::signal::HookState::Question;
                         self.ind_handle(
                             now,
@@ -1162,6 +1182,11 @@ impl AgentHub {
                 HostEvent::Typed { id } => {
                     self.prompt_fresh.remove(id);
                     self.typed_since_start.insert(id.clone());
+                    let ends = (self.deps.handle)(id).map_or(0, |h| h.end_keys());
+                    let last = self.end_keys.entry(id.clone()).or_default();
+                    if last.0 != ends {
+                        *last = (ends, Some(now));
+                    }
                     self.counts.entry(id.clone()).or_default().typed += 1;
                     self.ind.activity.mark_touched(id, now);
                 }
@@ -1200,6 +1225,7 @@ impl AgentHub {
         // A new shell has shown no prompt yet: the old shell's prompt report says nothing about it (rule 1583).
         self.prompt_fresh.remove(tab);
         self.typed_since_start.remove(tab);
+        self.end_keys.remove(tab);
         // Nor does the old Claude's Remote Control report, even when the new one resumes its session (rule 1799).
         self.bridge.remove(tab);
         let resumed = valid_resume(resume);
@@ -1456,6 +1482,7 @@ impl AgentHub {
         self.bridge.remove(tab);
         self.prompt_fresh.remove(tab);
         self.typed_since_start.remove(tab);
+        self.end_keys.remove(tab);
         self.prompts_seen.remove(tab);
         self.agent_folders.remove(tab);
         self.agent_start_folders.remove(tab);
@@ -1751,6 +1778,13 @@ impl AgentHub {
     /// Something was typed or pasted in the tab since its shell started (rule 1608).
     pub fn typed_since_start(&self, tab: &str) -> bool {
         self.typed_since_start.contains(tab)
+    }
+
+    /// The person (or a row of Flare's) ended the tab's agent that just left, as far as the keys say: a line, Ctrl+C or
+    /// Ctrl+D was typed at most [`END_KEY_MS`] ago and the agent did not work after it.
+    pub fn ended_by_key(&self, tab: &str) -> bool {
+        let at = self.end_keys.get(tab).and_then(|k| k.1);
+        at.is_some_and(|at| self.now().saturating_sub(at) <= END_KEY_MS)
     }
 
     /// How many prompt reports the tab's shell has made.
