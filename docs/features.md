@@ -4066,6 +4066,10 @@ drop the relay"): tabs follow the live file alone, so Remote Control works; rese
   the OAuth usage call (kept running every 2 minutes while the switch is on, also with the quick view closed), a tab's
   `rate_limit` stop (Claude's StopFailure hook, after its retries), and a status line at 100% (it only asks the usage
   call again). With the relay fallback, also the relay's headers.
+- **Stopped tabs go on (2026-12-30).** After such a switch each tab that stopped at the limit goes on by itself: Flare
+  types "Continue where you left off." there after 10 seconds, also in the sessions that another computer opened here.
+  Never over a draft, a question or a menu, and not after a switch by hand. The toast says how many tabs go on. A short
+  limit of the server switches nothing when the usage shows room.
 - **Credit.** `NOTICE`, the README's Credits and a line on Settings > About.
 
 ## Game mode: a plugin's top-bar tint, labelled top-bar buttons and limits on the tabs' programs, 2026-12-16
