@@ -2,7 +2,7 @@
 //! renderer draws it into a picture of its own first and takes that picture's place and size from everything inside.
 //! Slint 1.18.1 adds up a turned item's bounds in the wrong order, so the picture began at another part of a pixel in
 //! each frame and the text shook. The software renderer turns nothing, so this draws with Slint's own GPU renderer into
-//! a texture.
+//! a texture. Windows only: Flare has that crate there alone, and the logo's file is the same on macOS.
 
 use std::cell::Cell;
 use std::rc::{Rc, Weak};

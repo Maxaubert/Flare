@@ -68,6 +68,7 @@ mod term;
 mod term_green;
 mod thumb;
 mod top_tint;
+#[cfg(windows)]
 mod turning_logo;
 mod update_chip;
 mod update_flows;
