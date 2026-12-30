@@ -15,10 +15,11 @@ needs. Names and shapes are the same on purpose: carry later changes over by han
 | `handoff` | A shortened copy of a chat for a tool that was not in it (16,000 tokens) |
 | `attach` | Pictures and files of a message, with limits |
 | `offers` | The "/" menu: which commands and skills are of use here, and a message as its tool wants it |
+| `history` | What was said in a session before, from Claude's own file |
 | `input` | What a step was given, at most 32 KiB of it |
 | `writer` | Who writes to a session now: the terminal, the chat, or nobody |
 
-`fb-agents` has no `attach`, `input` and `writer`. There, `Run::start` takes an `adopt` that puts the process in the app's
+`fb-agents` has no `attach`, `history`, `input` and `writer`. There, `Run::start` takes an `adopt` that puts the process in the app's
 job; here `flare_proc` holds it. Its app puts the secrets in Codex's settings itself, and its question ids have no talk in them. Since 2026-12-29 it also has no `Event::NotTaken`, `Model`, `Refused`, `Gone`, `Why` and `Behind`, and its
 `offers` are in its app.
 
@@ -104,6 +105,25 @@ job; here `flare_proc` holds it. Its app puts the secrets in Codex's settings it
   `authentication_failed`) from the `error` of its message, else `rate_limit` for a result with `api_error_status` 429. It is
   never read out of the text. A Codex turn gives none yet.
 - After a `compact_boundary` and in another session `Usage::context` is not known until the next answer.
+
+## What was said before: Claude's session file
+
+`history::find` and `history::newest` read `projects/<folder>/<session>.jsonl` in Claude's folder, from its end, on a worker. The
+file is Claude's: nothing writes to it. [convo.md](convo.md) has more about its form.
+
+- **A part** has 200 items or 4 MB of what is drawn, and begins at a message of the person's. One turn of more than 32 MB is cut.
+  `Past::before` is the place where the next one ends. A line of more than 8 MB is passed over.
+- Each turn is played into a `Chat` with the events of a live one, so its steps, diffs, answers and times are the same.
+- **A line that is not known says nothing.** A file with nothing that is known gives no items: the app says so in one line.
+- A turn with no end in the file (its process died) is `Failed` with `history::CUT_OFF`, never "You stopped".
+- A message said while a turn ran stands only in an `attachment` of the type `queued_command` (`commandMode` `prompt`).
+- A message from a chat has `promptSource` `sdk` and no `origin`. One of a background task or of another agent has its own `origin.kind`:
+  it begins a turn and is not drawn.
+- Left out: thinking, what steps gave, `isMeta`, `isSidechain`, the summary of a compaction and what a `!` command printed.
+- **The order is that of the file.** Turns that the person took back in the terminal (a rewind) are still in it, and are drawn.
+- A picture has no name there: the chat says "Picture".
+- Looked up in 80 local files of 2.1.325 to 2.1.358 on 2026-12-29: names of fields, types and closed words only, no text.
+- Codex: nothing reads its history yet. `thread/resume` gives the turns; `Past` and `Desk::past` would take them as they are.
 
 ## Codex: `codex app-server`, JSON-RPC lines
 
@@ -233,12 +253,18 @@ account, plain and with no resume, and the next message goes on in the same sess
 **A draft behind.** What Flare puts in the draft of a chat that the page does not show (a message that came back, the words of a
 late no) stays behind the person's words, also when the page says the draft once more after that (`Desk::draft_is`).
 
-**Not kept:** a draft lives as long as its tab. A resumed chat shows nothing from before (the plan's part 9).
+**Not kept:** a draft lives as long as its tab.
+
+**What was said before** (`Desk::reads_past`) is read when a chat with a session is opened: after a new start of Flare, or when its
+tab comes back. No agent starts for it. The first message waits for that read, 20 s at most: Claude writes to the same file, and so
+nothing in it came live too. A quiet end or a crash of the agent reads nothing: the chat still has it all. The page's `older` brings
+the next part.
 
 **By hand, with no real agent:** make an empty folder with a `claude.cmd` in it: `@node <repo>\tools\chat-page\agent.mjs %*`. In a
 shell, put that folder first in `PATH`, set `FLARE_CHAT_TEST=1` and start a build with the feature, with its own profile. With
 "Chat" on in the settings, each new tab is a chat then. The messages `run`, `which`, `plan`, `long`, `limit`, `used`, `account` and `die` each do what
-their name says. `mode` says which model and mode the stand-in was given. It refuses "Auto".
+their name says. `mode` says which model and mode the stand-in was given. It refuses "Auto". With `CLAUDE_CONFIG_DIR` set to a folder for the trial it
+writes a session file there, so a new start of Flare shows the chat again.
 
 Tests: `appctl/tests/chat_run_tests.rs` and `chat_state_tests.rs`, with this test program itself as the agent.
 

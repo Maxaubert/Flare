@@ -6,7 +6,7 @@ const CHATS = (() => {
   const commands = [['compact', 'Make the history shorter', ''], ['context', 'Show what fills the context', ''], ['init', 'Write a file with what the project is', ''], ['review', 'Look at the changes', '[branch]']].map(([name, about, args]) => ({ name, about, args }));
   const head = {
     agent: 'claude', title: 'Smooth tide chart', folder: 'tidemark', state: 'idle', since: null, error: '', model: 'opus', model_name: 'Opus 5.6', models, mode: 'default', modes,
-    context: { used: 62000, max: 200000 }, commands, asks: [], switch: 'ready', older: false, from: 0, plan: null,
+    context: { used: 62000, max: 200000 }, commands, asks: [], switch: 'ready', loading: false, older: false, from: 0, plan: null,
   };
   const step = (id, kind, title, input = [], more = {}) => ({ id, kind, title, input, cut: false, ok: true, diffs: [], ...more });
   const text = (t) => ({ p: 'text', text: t }), steps = (...s) => ({ p: 'steps', steps: s });

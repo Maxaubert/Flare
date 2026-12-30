@@ -153,8 +153,18 @@ mod on {
                 if let Some(m) = mode {
                     d.mode_was(tab, Mode::from_name(&m));
                 }
+                d.reads_past(tab, self.chat_claude_dirs(tab));
             }
             true
+        }
+
+        /// Where Claude may keep the session of `tab`: in the folder of the tab's own account, or in the usual one.
+        fn chat_claude_dirs(&self, tab: &str) -> Vec<PathBuf> {
+            let env = self.deps.host.tab_env_of(tab);
+            let is = |(k, _): &(String, String)| k == crate::accounts::CLAUDE_VAR;
+            let own = env.into_iter().find(is).map(|(_, v)| PathBuf::from(v));
+            let own = own.filter(|d| d.is_absolute());
+            own.into_iter().chain(self.convo.claude_dir()).collect()
         }
 
         // ---- a new one ----------------------------------------------------------------------------------------------
@@ -222,6 +232,7 @@ mod on {
                 ChatMsg::Started(tab, n, ok) => desk.borrow_mut().started(&tab, n, ok, now),
                 ChatMsg::Event(tab, n, e) => desk.borrow_mut().event(&tab, n, e, now),
                 ChatMsg::Listed(tab, n, list) => desk.borrow_mut().listed(&tab, n, list),
+                ChatMsg::Past(tab, n, past) => desk.borrow_mut().past(&tab, n, past),
                 ChatMsg::News => self.chat_news(&desk),
                 ChatMsg::Quiet => {
                     if let Some(c) = &mut self.chats {
@@ -328,6 +339,16 @@ mod on {
                         self.web.chat_insert(&tab, &words);
                     } else {
                         desk.borrow_mut().draft_more(&tab, &words);
+                    }
+                }
+                Act::Past(tab) => {
+                    if self.chat_shows(desk, &tab) {
+                        // The page hears of all else first: these are numbered from there.
+                        self.chat_news(desk);
+                        let came = desk.borrow_mut().came(&tab);
+                        if let Some(m) = came {
+                            self.web.chat_post(&m.to_string());
+                        }
                     }
                 }
                 Act::Back(tab, all) => {

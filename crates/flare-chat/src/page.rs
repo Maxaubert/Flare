@@ -346,6 +346,8 @@ pub struct Head {
     pub folder: String,
     /// The tool is being started.
     pub starting: bool,
+    /// What was said in the session before is being read, and none of it is here yet.
+    pub loading: bool,
     /// It cannot go on, and why.
     pub failed: Option<String>,
     /// The id of the model that the tool was started with, and those to pick from. What was picked since then is the
@@ -477,15 +479,17 @@ const TITLE_MAX: usize = 60;
 
 /// A chat without a name of its own is called by its first message.
 pub fn title_of(chat: &Chat) -> String {
-    let first = chat.items.iter().find_map(|i| match i {
-        Item::Mine {
-            text,
-            unsent: false,
-            ..
-        } if !text.trim().is_empty() => Some(text),
-        _ => None,
-    });
-    let Some(text) = first else {
+    let first = || {
+        chat.items.iter().find_map(|i| match i {
+            Item::Mine {
+                text,
+                unsent: false,
+                ..
+            } if !text.trim().is_empty() => Some(text),
+            _ => None,
+        })
+    };
+    let Some(text) = chat.begins.as_ref().or_else(first) else {
         return String::new();
     };
     // A message can be very long, and this is asked for again and again.
@@ -632,7 +636,7 @@ pub struct Sent {
     fresh: bool,
     /// The head as it was sent, without the time.
     rest: Value,
-    /// The first item it has, and those from there, each with "the tool has not taken it".
+    /// The number of the first item it has ([`Chat::first`]), and those from there, each with "the tool has not taken it".
     from: usize,
     items: Vec<(Item, bool)>,
 }
@@ -754,8 +758,8 @@ impl Sent {
         m["chat"] = self.chat.as_str().into();
         m["all"] = all.into();
         m["from"] = self.from.into();
-        m["older"] = (self.from > 0).into();
-        m["len"] = chat.items.len().into();
+        m["older"] = (self.from > chat.first() || chat.more).into();
+        m["len"] = (chat.first() + chat.items.len()).into();
         m["set"] = set.into();
         m["since"] = chat.since().into();
         m
@@ -765,13 +769,13 @@ impl Sent {
     pub fn news(&mut self, chat: &Chat, head: &Head) -> Vec<Value> {
         let rest = rest(chat, head);
         let now = |n: usize| {
-            let i = &chat.items[n];
+            let i = &chat.items[n - chat.first()];
             (i, matches!(i, Item::Mine { id, .. } if chat.waits(id)))
         };
-        let len = chat.items.len();
+        let len = chat.first() + chat.items.len();
         if self.fresh || len < self.from {
             self.fresh = false;
-            self.from = len.saturating_sub(ITEMS);
+            self.from = len.saturating_sub(ITEMS).max(chat.first());
             self.items = (self.from..len)
                 .map(now)
                 .map(|(i, w)| (i.clone(), w))
@@ -821,13 +825,15 @@ impl Sent {
         out
     }
 
-    /// For [`Req::Older`]: the items before the first one. `None`: it has them all. Call [`Sent::news`] before it.
+    /// For [`Req::Older`], and when [`Chat::before`] brought some: the items before the first one. `None`: it has all that the
+    /// chat has. Call [`Sent::news`] before it.
     pub fn older(&mut self, chat: &Chat) -> Option<Value> {
-        if self.fresh || self.from == 0 || self.from > chat.items.len() {
+        let first = chat.first();
+        if self.fresh || self.from <= first || self.from > first + chat.items.len() {
             return None;
         }
-        let (to, from) = (self.from, self.from.saturating_sub(ITEMS));
-        let old = chat.items[from..to].iter().map(|i| (i.clone(), false));
+        let (to, from) = (self.from, self.from.saturating_sub(ITEMS).max(first));
+        let old = chat.items[from - first..to - first].iter().map(|i| (i.clone(), false));
         self.items.splice(0..0, old);
         self.from = from;
         Some(self.message(chat, false, self.set(from..to)))
@@ -899,7 +905,9 @@ fn rest(chat: &Chat, head: &Head) -> Value {
     };
     json!({
         "agent": agent,
-        "title": title, "folder": head.folder, "state": state,
+        "title": title, "folder": head.folder, "state": state, "loading": head.loading,
+        // The message itself says it for the page: here it only tells that something changed.
+        "older": chat.more,
         "error": head.failed.as_deref().unwrap_or_default(),
         "model": head.row(model).map_or(model, |m| &m.id), "models": models,
         "model_name": head.name_of_model(model),

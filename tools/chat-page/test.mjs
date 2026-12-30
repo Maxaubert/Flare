@@ -465,6 +465,27 @@ test('older messages come in above, and nothing moves', 'empty', async (p) => {
   assert.deepEqual(r, [1, true, true, '']);
 });
 
+test('a chat that goes on: no greeting while it is read, and its numbers begin anywhere', 'empty', async (p) => {
+  const r = await p.run(async () => {
+    const base = 2 ** 30, out = [], hello = () => !document.getElementById('hello').hidden, name = () => document.querySelector('#head h2').textContent;
+    const at = (more) => ({ ...CHATS.make([]), title: '', len: base, from: base, ...more }), wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    app.tell({ t: 'chat', all: true, ...at({ loading: true }) });
+    out.push(hello(), name());
+    const set = Array.from({ length: 40 }, (_, i) => [base - 40 + i, i % 2 ? { k: 'ai', parts: [CHATS.text(`Answer ${i}`)], end: 'done', error: '', took: null } : { k: 'me', id: `m${i}`, text: `Say ${i}`, files: [], waits: false }]);
+    app.tell({ t: 'chat', all: false, ...at({ title: 'Say 0', older: true }), set: [] });
+    out.push(hello());
+    app.tell({ t: 'chat', all: false, ...at({ title: 'Say 0', from: base - 40, older: true }), set });
+    await wait(200);
+    const log = document.getElementById('log');
+    out.push(hello(), document.querySelectorAll('.item').length, log.scrollHeight - log.scrollTop - log.clientHeight < 3, document.getElementById('said').textContent);
+    // Nothing was in it, and nothing will come.
+    app.tell({ t: 'chat', all: true, ...at({}) });
+    out.push(hello(), name());
+    return out;
+  });
+  assert.deepEqual(r, [false, '', false, false, 40, true, '', true, 'New chat']);
+});
+
 test('another chat: its own draft, and what was opened stays open', 'changes', async (p) => {
   await sleep(200);
   const r = await p.run(async () => {

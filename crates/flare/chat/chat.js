@@ -106,7 +106,7 @@
 
   // ---- The state ----
 
-  const EMPTY = { agent: 'claude', title: '', folder: '', state: 'idle', since: null, error: '', model: '', model_name: '', models: [], mode: '', modes: [], context: null, commands: [], offers: 'ready', asks: [], switch: 'none', older: false, plan: null, len: 0, from: 0 };
+  const EMPTY = { agent: 'claude', title: '', folder: '', state: 'idle', since: null, error: '', model: '', model_name: '', models: [], mode: '', modes: [], context: null, commands: [], offers: 'ready', asks: [], switch: 'none', loading: false, older: false, plan: null, len: 0, from: 0 };
   // What a reader opened, where the reader was, and what is half answered, for each chat: it is there again when the
   // chat is.
   const kept = new Map();
@@ -503,11 +503,11 @@
   // ---- Head ----
 
   function drawHead() {
-    const { title, folder, switch: sw, state, len } = S.head, name = title || 'New chat';
+    const { title, folder, switch: sw, state, len, from, loading, older } = S.head, name = title || (loading ? '' : 'New chat');
     fill($('head'), folder ? h('span.folder', null, folder) : null, folder ? h('span.slash', { 'aria-hidden': 'true' }, '/') : null, h('h2', null, name),
       sw === 'none' ? null : h('div.seg', { role: 'group', 'aria-label': 'Show this session as' },
         h('button', { 'aria-pressed': 'true', 'data-do': sw === 'waits' ? 'stay' : null }, 'Chat'), h('button', { 'aria-pressed': 'false', 'data-do': 'terminal' }, 'Terminal')));
-    const empty = S.id !== '' && !len && !S.head.asks.length && state !== 'starting';
+    const empty = S.id !== '' && len === from && !loading && !older && !S.head.asks.length && state !== 'starting';
     document.body.classList.toggle('empty', empty);
     $('hello').hidden = !empty;
     if (empty) fill($('hello'), folder ? [h('span.wide', null, 'What should we build in '), h('span.slim', null, 'What should we build?'), h('b', null, folder), h('span.wide', null, '?')] : h('span', null, 'What should we build?'));

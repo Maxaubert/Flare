@@ -2010,6 +2010,7 @@ dependencies = [
  "base64 0.23.1",
  "flare-convo",
  "flare-ctl",
+ "flare-diag",
  "flare-proc",
  "flare-shells",
  "serde_json",

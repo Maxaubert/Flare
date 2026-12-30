@@ -22,7 +22,7 @@ use super::*;
 use crate::agent_send::{CHAT_CANNOT, ChatSend};
 use crate::chat_ctl::{
     Act, CHAT_BUSY, ChatMsg, ChatMsgBox, Desk, END_MS, FOLDER_NO, MODE_MS, MODE_NO, NO_FOLDER,
-    NO_SHELL, NOT_FOUND, Outside, QUIET_MS, SESSION_BUSY, SHELL_MS, Step,
+    NO_SHELL, NOT_FOUND, Outside, PAST_NO, QUIET_MS, SESSION_BUSY, SHELL_MS, Step, read_past,
 };
 use crate::shell_drawer::DrawerView;
 
@@ -281,6 +281,10 @@ pub(super) struct Room {
     there: Arc<AtomicBool>,
     /// How many times the "/" list was read in a process of its own.
     lists: Arc<AtomicUsize>,
+    /// Claude's own folder.
+    claude: tempfile::TempDir,
+    /// The disk is so slow that nothing of a session is read yet.
+    slow: Arc<AtomicBool>,
 }
 
 pub(super) fn window_with_chats() -> Room {
@@ -293,6 +297,12 @@ pub(super) fn window_with_chats() -> Room {
     let there = Arc::new(AtomicBool::new(true));
     let lists = Arc::new(AtomicUsize::new(0));
     let (t, p, l) = (trusts.clone(), there.clone(), lists.clone());
+    let slow = Arc::new(AtomicBool::new(false));
+    let s = slow.clone();
+    let claude = tempfile::tempdir().unwrap();
+    f.ctl
+        .borrow_mut()
+        .set_convo_claude_dir(Some(claude.path().to_path_buf()));
     f.ctl.borrow_mut().set_chats(Outside {
         find: Arc::new(move |_| {
             let exe = std::env::current_exe().expect("this program");
@@ -321,6 +331,13 @@ pub(super) fn window_with_chats() -> Room {
                 }],
             })
         }),
+        past: Arc::new(move |of| {
+            let from = Instant::now();
+            while s.load(Ordering::SeqCst) && from.elapsed() < LONG {
+                std::thread::sleep(Duration::from_millis(5)); // sync-ok: test code
+            }
+            read_past(of)
+        }),
     });
     let kp = key_path_with(&f, Some(h), Rc::<DrawerView>::default());
     let id = f.ctl.borrow().front_id().unwrap();
@@ -333,6 +350,8 @@ pub(super) fn window_with_chats() -> Room {
         trusts,
         there,
         lists,
+        claude,
+        slow,
     }
 }
 
@@ -1451,4 +1470,166 @@ fn the_page_hears_of_another_look_once() {
 fn a_chat_message_never_shows_its_words_in_a_log() {
     let m = UiMsg::Chat(ChatMsgBox(ChatMsg::Page("secret".into())));
     assert_eq!(format!("{m:?}"), "Chat(ChatMsg::Page)");
+}
+
+// ---- what was said before ---------------------------------------------------------------------------------------------
+
+const OLD: &str = "0b6f0f0e-1111-4222-8333-444455556666";
+
+impl Room {
+    /// Claude's file of the session [`OLD`], in the room's folder.
+    fn file(&self) -> PathBuf {
+        let folder = self.dir.path().to_str().unwrap();
+        flare_convo::transcript_path_in(self.claude.path(), folder, OLD).unwrap()
+    }
+
+    /// `turns` turns in it: "Say 0", "It is 0" and so on.
+    fn said_before(&self, turns: usize) {
+        let mut all = String::new();
+        for n in 0..turns {
+            for m in [
+                json!({"type": "user", "uuid": format!("m{n}"), "message": {"role": "user", "content": format!("Say {n}")}}),
+                json!({"type": "assistant", "uuid": format!("a{n}"), "message": {"content": [{"type": "text", "text": format!("It is {n}")}]}}),
+            ] {
+                all.push_str(&format!("{m}\n"));
+            }
+        }
+        std::fs::create_dir_all(self.file().parent().unwrap()).unwrap(); // sync-ok: test code
+        std::fs::write(self.file(), all).unwrap(); // sync-ok: test code
+    }
+
+    /// A tab whose chat goes on with that session, as after a new start of Flare.
+    fn comes_back(&self) -> String {
+        let dir = self.dir.path().to_str().unwrap();
+        let id = self.w.f.ctl.borrow_mut().open_folder(dir);
+        let chat = ChatTab {
+            agent: AgentKind::Claude,
+            session: Some(OLD.into()),
+        };
+        self.w.f.ctl.borrow_mut().set_tab_chat(&id, Some(chat));
+        self.w.turn();
+        id
+    }
+
+    fn items(&self, tab: &str) -> usize {
+        self.chat(tab, |c| c.items.len())
+    }
+
+    /// What the page has of `tab`, from all that it was told: the words by their numbers.
+    fn drawn(&self, tab: &str) -> std::collections::BTreeMap<u64, String> {
+        let mut has = std::collections::BTreeMap::new();
+        for m in self.said(tab, "chat") {
+            if m["all"] == true {
+                has.clear();
+            }
+            for s in m["set"].as_array().unwrap() {
+                let words = s[1]["text"].as_str().or(s[1]["parts"][0]["text"].as_str());
+                has.insert(s[0].as_u64().unwrap(), words.unwrap_or_default().to_string());
+            }
+        }
+        has
+    }
+}
+
+#[test]
+fn a_chat_that_comes_back_shows_what_was_said_and_starts_nothing() {
+    let r = room();
+    r.said_before(250);
+    let before = std::fs::read(r.file()).unwrap(); // sync-ok: test code
+    let id = r.comes_back();
+    r.until("the newest part", |r| r.items(&id) == 200);
+    assert_eq!(r.chat(&id, Chat::state), State::Idle);
+    assert_eq!((r.step(&id), r.running()), (Step::Off, 0));
+    r.later(30);
+    let head = r.said(&id, "chat").pop().unwrap();
+    assert_eq!(
+        (&head["older"], &head["loading"], &head["title"]),
+        (&json!(true), &json!(false), &json!("Say 0"))
+    );
+    let has = r.drawn(&id);
+    assert_eq!(has.len(), 200);
+    assert_eq!(has.values().next().unwrap(), "Say 150");
+    let last = *has.keys().last().unwrap();
+    // The older ones come as they are asked for, above it, and nothing changes its number.
+    for (n, more) in [(400, true), (500, false)] {
+        r.page(&json!({"t": "older", "chat": id}));
+        r.until("an older part", |r| r.items(&id) == n);
+        let head = r.said(&id, "chat").pop().unwrap();
+        assert_eq!((&head["older"], &head["title"]), (&json!(more), &json!("Say 0")));
+    }
+    let has = r.drawn(&id);
+    assert_eq!((has.len(), has.keys().last()), (500, Some(&last)));
+    let all: Vec<&String> = has.values().collect();
+    assert_eq!((all[0], all[499]), (&"Say 0".into(), &"It is 249".into()));
+    assert_eq!(std::fs::read(r.file()).unwrap(), before); // sync-ok: test code
+    assert!(r.starts().is_empty());
+
+    // The next message goes on under it.
+    r.say(&id, "hello");
+    r.answered(&id, "Hello there");
+    assert_eq!(r.items(&id), 502);
+    assert!(r.starts()[0].contains(&format!("--resume {OLD}")));
+}
+
+#[test]
+fn nothing_writes_to_a_session_before_it_is_read_and_each_message_stands_there_once() {
+    let r = room();
+    r.said_before(2);
+    r.slow.store(true, Ordering::SeqCst);
+    let id = r.comes_back();
+    r.say(&id, "hello");
+    r.later(1000);
+    assert!(matches!(r.step(&id), Step::Shell(_)), "it waits");
+    assert_eq!((r.running(), r.items(&id)), (0, 1));
+    r.slow.store(false, Ordering::SeqCst);
+    r.answered(&id, "Hello there");
+    r.later(30);
+    let has = r.drawn(&id);
+    let all: Vec<&str> = has.values().map(String::as_str).collect();
+    assert_eq!(all, ["Say 0", "It is 0", "Say 1", "It is 1", "hello", "Hello there"]);
+
+    // It died in a turn: what is here stays, and is not read again.
+    r.say(&id, "die");
+    r.failed(&id, "It broke");
+    r.until("its end", |r| r.running() == 0);
+    assert_eq!(r.items(&id), 8);
+
+    // A read that was for this tab before it was closed and opened again says nothing any more.
+    let late = flare_chat::history::Past {
+        items: vec![Item::Note("late".into())],
+        ..Default::default()
+    };
+    r.desk().borrow_mut().past(&id, 1, Some(late));
+    assert_eq!(r.items(&id), 8);
+}
+
+#[test]
+fn a_session_that_cannot_be_read_is_said_once_and_the_chat_goes_on() {
+    let r = room();
+    // No file at all, and one with nothing that is known in it.
+    for file in [None, Some("no json\n{}\n")] {
+        if let Some(text) = file {
+            r.said_before(0);
+            std::fs::write(r.file(), text).unwrap(); // sync-ok: test code
+        }
+        let id = r.comes_back();
+        r.until("a note", |r| r.items(&id) == 1);
+        r.later(30);
+        assert_eq!(r.drawn(&id).values().next().unwrap(), PAST_NO);
+        let head = r.said(&id, "chat").pop().unwrap();
+        assert_eq!(head["older"], json!(false));
+        r.desk().borrow_mut().close(&id);
+    }
+    // One that goes away while the person reads it.
+    let r = room();
+    r.said_before(150);
+    let id = r.comes_back();
+    r.until("the newest part", |r| r.items(&id) == 200);
+    std::fs::write(r.file(), "{}\n").unwrap(); // sync-ok: test code
+    r.page(&json!({"t": "older", "chat": id}));
+    r.until("a note", |r| r.items(&id) == 201);
+    let head = r.said(&id, "chat").pop().unwrap();
+    assert_eq!(head["older"], json!(false), "no button that does nothing");
+    r.say(&id, "hello");
+    r.answered(&id, "Hello there");
 }

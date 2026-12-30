@@ -5,11 +5,18 @@
 // "Auto" (it refuses it).
 import { createInterface } from "node:readline";
 import { randomUUID } from "node:crypto";
+import { appendFileSync, mkdirSync } from "node:fs";
+import { join } from "node:path";
 
 const args = process.argv.slice(2);
 const at = args.findIndex((a) => a === "--session-id" || a === "--resume");
 const session = at < 0 ? randomUUID() : args[at + 1];
 const out = (m) => process.stdout.write(JSON.stringify(m) + "\n");
+// With a settings folder of its own it keeps the session there, in the form of the real one.
+const home = process.env.CLAUDE_CONFIG_DIR && join(process.env.CLAUDE_CONFIG_DIR, "projects", process.cwd().replace(/[^A-Za-z0-9]/g, "-"));
+if (home) mkdirSync(home, { recursive: true });
+const keep = (type, content, uuid = randomUUID()) =>
+  home && appendFileSync(join(home, `${session}.jsonl`), JSON.stringify({ type, uuid, isSidechain: false, timestamp: new Date().toISOString(), message: { role: type, content } }) + "\n");
 const event = (e) => out({ type: "stream_event", event: e });
 const after = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : null);
 const models = [
@@ -38,6 +45,7 @@ function answer(text, ms = 40) {
     } else {
       clearInterval(timer);
       timer = null;
+      keep("assistant", [{ type: "text", text }]);
       done();
     }
   }, ms);
@@ -68,6 +76,7 @@ function hear(m) {
     const text = typeof c === "string" ? c : (c.find((p) => p.type === "text")?.text ?? "");
     out({ type: "system", subtype: "init", session_id: session, model, permissionMode: mode });
     out({ type: "user", uuid: m.uuid, isReplay: true, message: m.message });
+    keep("user", c, m.uuid);
     if (text === "run") ask("Bash", { command: "echo hello" });
     else if (text === "which") {
       const options = [{ label: "Red", description: "Warm" }, { label: "Blue", description: "Cold" }];

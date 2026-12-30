@@ -159,6 +159,18 @@ impl Attachments {
     }
 }
 
+/// A message as it was sent ([`Attachments::for_claude`]): the person's own words, and the names of the files under them.
+pub(crate) fn apart(sent: &str) -> (&str, Vec<String>) {
+    let parts = sent
+        .strip_suffix("\n</attached_files>")
+        .and_then(|s| s.rsplit_once("<attached_files>\n"));
+    let Some((text, paths)) = parts else {
+        return (sent, Vec::new());
+    };
+    let name = |p: &str| p.rsplit(['/', '\\']).next().unwrap_or(p).to_string();
+    (text.trim_end(), paths.lines().map(name).collect())
+}
+
 /// The kind of a picture by its first bytes: its name may lie, and the service refuses a wrong kind.
 fn media(head: &[u8]) -> Option<&'static str> {
     match head {

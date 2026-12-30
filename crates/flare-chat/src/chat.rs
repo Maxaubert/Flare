@@ -1,5 +1,7 @@
 //! The chat as the page draws it, built from a tool's [`Event`]s. Pure.
 
+use std::collections::HashSet;
+
 use crate::event::{Ask, AskKind, Command, End, Event, Mode, Refusal, Reply, Usage};
 use crate::input::Input;
 use crate::step::{Diff, Kind};
@@ -79,6 +81,12 @@ pub struct Chat {
     pub model: String,
     pub mode: Option<Mode>,
     pub usage: Usage,
+    /// The first words of the person's in the whole session, when `items` may not begin there.
+    pub begins: Option<String>,
+    /// There is more from before the first item, and it is not read yet.
+    pub more: bool,
+    /// The number of the first item ([`Chat::first`]).
+    first: usize,
     /// The model that the person picked and the tool has not said yes to, and the last one it did.
     wanted: Option<String>,
     picked: Option<String>,
@@ -147,7 +155,40 @@ pub fn steps(parts: &[Part]) -> impl Iterator<Item = &Step> {
     })
 }
 
+/// The number of the first item in a chat that goes on with a session: what was said before gets the numbers under it.
+const GOES_ON: usize = 1 << 30;
+
 impl Chat {
+    /// A chat in a session that has something in it. [`Chat::before`] brings that.
+    pub fn goes_on() -> Chat {
+        Chat {
+            first: GOES_ON,
+            ..Chat::default()
+        }
+    }
+
+    /// The number of the first item. An item keeps its number, also when older ones come in above it.
+    pub fn first(&self) -> usize {
+        self.first
+    }
+
+    /// Puts what was said before above all others. A message that is here already is not taken again, nor what came after it:
+    /// the chat has that as it happened. `more`: there is still more before these.
+    pub fn before(&mut self, mut old: Vec<Item>, more: bool) {
+        let id = |i: &Item| match i {
+            Item::Mine { id, .. } if !id.is_empty() => Some(id.clone()),
+            _ => None,
+        };
+        let here: HashSet<String> = self.items.iter().filter_map(id).collect();
+        let twice = |i: &Item| id(i).is_some_and(|i| here.contains(&i));
+        old.truncate(old.iter().position(twice).unwrap_or(old.len()));
+        // They fit: the numbers under the first one are more than any session has messages.
+        old.drain(..old.len().saturating_sub(self.first));
+        self.first -= old.len();
+        self.items.splice(0..0, old);
+        self.more = more;
+    }
+
     /// What time it is, in ms of any clock that only goes forward. Say it before [`Chat::sent`] and [`Chat::apply`]:
     /// without it no time is known.
     pub fn tick(&mut self, now: u64) {

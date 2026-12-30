@@ -10,6 +10,8 @@
 //! - **Nothing blocks.** A start, a look at the disk and the wait for an end run on threads of their own.
 //! - **No mode gets looser by itself.** A process that goes on with a session begins in the mode of the person's settings. It
 //!   is told the mode that was on, and hears no message before it said yes ([`Talk::want`]).
+//! - **What was said before is read before anything writes to it.** A chat that goes on with a session shows it at once, and
+//!   its agent starts only when that is read: so nothing of the file came live too.
 //! - **Nothing leaves its chat.** An answer goes to the process of the chat that the page named, and only when that one's
 //!   own question with this id is open.
 //!
@@ -22,8 +24,9 @@ use std::time::{Duration, Instant};
 
 use flare_agent::indicator::ChatMark;
 use flare_agent::kinds::AgentKind;
-use flare_chat::chat::{State, Unsent};
+use flare_chat::chat::{Item, State, Unsent};
 use flare_chat::claude::{ClaudeTalk, Start};
+use flare_chat::history::{self, Before, Past};
 use flare_chat::page::{self, Agent, Head, Offers, Sent};
 use flare_chat::run::{Offered, Place, Run, claude_commands, environment};
 use flare_chat::writer::{Side, Take, Ticket, Writers};
@@ -63,6 +66,8 @@ pub const SESSION_BUSY: &str = "This session is open in another tab. Close it th
 pub const SESSION_LOST: &str =
     "Claude does not have this session any more. Your next message starts a new one.";
 pub const ONLY_CLAUDE: &str = "Only Claude can chat here yet.";
+/// Stands in the place of what was said before, when that cannot be read.
+pub const PAST_NO: &str = "The earlier messages could not be read.";
 /// The folder question.
 pub const FOLDER_ASK: &str = "Start Claude in this folder?";
 pub const FOLDER_WHY: &str = "Its files can run commands, also before Claude asks you anything.";
@@ -83,6 +88,8 @@ pub enum ChatMsg {
     Started(String, u64, bool),
     Event(String, u64, Event),
     Listed(String, u64, Option<Offered>),
+    /// A part of what was said before. None: it cannot be read.
+    Past(String, u64, Option<Past>),
     /// The page gets what changed.
     News,
     /// Some process may have been quiet for long enough.
@@ -103,6 +110,7 @@ impl std::fmt::Debug for ChatMsgBox {
             ChatMsg::Started(..) => "ChatMsg::Started",
             ChatMsg::Event(..) => "ChatMsg::Event",
             ChatMsg::Listed(..) => "ChatMsg::Listed",
+            ChatMsg::Past(..) => "ChatMsg::Past",
             ChatMsg::News => "ChatMsg::News",
             ChatMsg::Quiet => "ChatMsg::Quiet",
             ChatMsg::Shell => "ChatMsg::Shell",
@@ -141,6 +149,8 @@ pub enum Act {
     Words(String, String),
     /// The agent never took these.
     Back(String, Vec<Unsent>),
+    /// What was said before came in above the chat's items.
+    Past(String),
 }
 
 /// What a look at the disk found.
@@ -166,7 +176,29 @@ pub struct Parts {
 type Finds = Arc<dyn Fn(&Path) -> Option<PathBuf> + Send + Sync>;
 type Trusts = Arc<dyn Fn(Option<&Path>, &Path, &str) -> bool + Send + Sync>;
 type Args = Arc<dyn Fn(Vec<String>) -> Vec<String> + Send + Sync>;
+type Pasts = Arc<dyn Fn(&Where) -> Option<Past> + Send + Sync>;
 type Lists = Arc<dyn Fn(&Place, &dyn Fn() -> bool) -> Option<Offered> + Send + Sync>;
+
+/// Which part of what was said before is to be read.
+pub enum Where {
+    /// The newest, of a session of Claude's: its settings' folders, the best one first, the chat's folder and the session.
+    Newest(Vec<PathBuf>, String, String),
+    Older(Before),
+}
+
+/// Reads it. For a worker.
+pub fn read_past(of: &Where) -> Option<Past> {
+    let past = match of {
+        Where::Newest(claude, folder, session) => {
+            history::newest(&history::find(claude, folder, session)?)
+        }
+        Where::Older(before) => history::older(before),
+    };
+    if let Err(e) = &past {
+        log::warn!("what was said before in a chat was not read: {:?}", e.kind());
+    }
+    past.ok()
+}
 
 /// What is outside. Each of these runs on a thread of its own; the tests give a stand-in for the agent.
 #[derive(Clone)]
@@ -179,6 +211,7 @@ pub struct Outside {
     pub args: Args,
     /// Asks a short process for the "/" list and the models. The second one says when nobody wants it any more.
     pub list: Lists,
+    pub past: Pasts,
 }
 
 impl Outside {
@@ -189,6 +222,7 @@ impl Outside {
             trusts: Arc::new(crate::accounts::claude_trusts),
             args: Arc::new(|a| a),
             list: Arc::new(|p, enough| claude_commands(p, LIST_MAX, enough).ok()),
+            past: Arc::new(read_past),
         }
     }
 }
@@ -338,6 +372,16 @@ pub enum Step {
     End,
 }
 
+/// How far the chat is with what was said in its session before.
+enum Old {
+    /// All of it is here, or there was none.
+    All,
+    /// A part is being read, by the worker with this number.
+    Reading(u64),
+    /// There is more.
+    More(Before),
+}
+
 pub struct Talk {
     agent: AgentKind,
     pub chat: Chat,
@@ -350,6 +394,7 @@ pub struct Talk {
     folder: String,
     /// The session to go on with: one that a message was taken in.
     session: Option<String>,
+    old: Old,
     step: Step,
     /// The number of the start that `step` is about.
     n: u64,
@@ -419,7 +464,10 @@ impl Talk {
         let last = last.into_iter().next().unwrap_or_default().to_string();
         Self {
             agent,
-            chat: Chat::default(),
+            chat: match session {
+                Some(_) => Chat::goes_on(),
+                None => Chat::default(),
+            },
             head: Head {
                 agent: match agent {
                     AgentKind::Codex => Agent::Codex,
@@ -432,6 +480,7 @@ impl Talk {
             added: String::new(),
             folder: folder.to_string(),
             session,
+            old: Old::All,
             step: Step::Off,
             n: 0,
             tickets: Vec::new(),
@@ -571,6 +620,70 @@ impl Desk {
         self.talks.entry(tab.to_string()).or_insert_with(new);
     }
 
+    /// The chat of `tab` was just opened: what was said in its session before is read. `claude`: where Claude may keep it.
+    /// Codex keeps its own in another way, and nothing here reads it yet.
+    pub fn reads_past(&mut self, tab: &str, claude: Vec<PathBuf>) {
+        let Some(t) = self.talks.get_mut(tab) else {
+            return;
+        };
+        if let (AgentKind::Claude, Some(session)) = (t.agent, t.session.clone()) {
+            t.head.loading = true;
+            let folder = t.folder.clone();
+            self.read(tab, Where::Newest(claude, folder, session));
+        }
+    }
+
+    fn read(&mut self, tab: &str, of: Where) {
+        let Some(t) = self.talks.get_mut(tab) else {
+            return;
+        };
+        self.n += 1;
+        let n = self.n;
+        t.old = Old::Reading(n);
+        let (past, post, tab_id) = (
+            Arc::clone(&self.out.past),
+            Arc::clone(&self.post),
+            tab.to_string(),
+        );
+        let reads = worker("flare-chat-past", move || {
+            let past = past(&of);
+            say(&post, ChatMsg::Past(tab_id, n, past));
+        });
+        if !reads {
+            self.past(tab, n, None);
+        }
+    }
+
+    /// A part of what was said before was read.
+    pub fn past(&mut self, tab: &str, n: u64, past: Option<Past>) {
+        let Some(t) = self.talks.get_mut(tab) else {
+            return;
+        };
+        if !matches!(t.old, Old::Reading(of) if of == n) {
+            return;
+        }
+        let newest = std::mem::take(&mut t.head.loading);
+        // The session has something in it, so a file with nothing that is known is one that cannot be read.
+        let none = |p: &Past| newest && p.items.is_empty() && p.before.is_none();
+        t.old = Old::All;
+        match past.filter(|p| !none(p)) {
+            Some(p) => {
+                t.chat.before(p.items, p.before.is_some());
+                if newest {
+                    // The title is not to change with each part.
+                    let title = Some(page::title_of(&t.chat)).filter(|t| !t.is_empty());
+                    t.chat.begins = p.first.or(title);
+                }
+                if let Some(b) = p.before {
+                    t.old = Old::More(b);
+                }
+            }
+            None => t.chat.before(vec![Item::Note(PAST_NO.to_string())], false),
+        }
+        self.acts.push(Act::Past(tab.to_string()));
+        self.touch(tab);
+    }
+
     pub fn talk(&self, tab: &str) -> Option<&Talk> {
         self.talks.get(tab)
     }
@@ -681,7 +794,21 @@ impl Desk {
         self.page.news(&t.chat, &t.head)
     }
 
+    /// The items before those that the page has. None: they are not here, and are read now when there are any.
     pub fn older(&mut self, tab: &str) -> Option<serde_json::Value> {
+        let t = self.talks.get_mut(tab).filter(|_| self.page.chat() == tab)?;
+        let here = self.page.older(&t.chat);
+        if here.is_none()
+            && let Old::More(before) = &t.old
+        {
+            let before = before.clone();
+            self.read(tab, Where::Older(before));
+        }
+        here
+    }
+
+    /// The same, right after they came.
+    pub fn came(&mut self, tab: &str) -> Option<serde_json::Value> {
         let t = self.talks.get(tab).filter(|_| self.page.chat() == tab)?;
         self.page.older(&t.chat)
     }
@@ -972,6 +1099,10 @@ impl Desk {
         let Step::Shell(since) = t.step else {
             return true;
         };
+        // Its own words are in the file as soon as it writes: what was said before is read first.
+        if t.head.loading && now.saturating_sub(since) < SHELL_MS {
+            return false;
+        }
         let Some(parts) = parts else {
             if now.saturating_sub(since) < SHELL_MS {
                 return false;

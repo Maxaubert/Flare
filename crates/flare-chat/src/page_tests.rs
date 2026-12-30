@@ -348,6 +348,55 @@ fn only_what_changed_is_sent() {
 }
 
 #[test]
+fn what_was_said_before_comes_in_above_and_no_item_changes_its_number() {
+    let (mut c, mut s) = (Chat::goes_on(), Sent::default());
+    let head = Head {
+        loading: true,
+        ..Head::default()
+    };
+    s.show("7");
+    let m = &s.news(&c, &head)[0];
+    let from = m["from"].as_u64().unwrap();
+    assert_eq!(
+        (&m["len"], &m["older"], &m["loading"]),
+        (&json!(from), &json!(false), &json!(true))
+    );
+    // The person was faster than the disk.
+    c.sent("new", "Now");
+    assert_eq!(s.news(&c, &head)[0]["set"][0][0], json!(from));
+    let note = |n: usize| Item::Note(n.to_string());
+    let mut old: Vec<Item> = (0..ITEMS + 10).map(note).collect();
+    // It stands in the file too by now, with what came after it.
+    old.push(Item::Mine {
+        id: "new".into(),
+        text: "Now".into(),
+        with: Vec::new(),
+        unsent: false,
+    });
+    old.push(note(0));
+    c.before(old, true);
+    c.begins = Some("The very first".into());
+    let head = Head::default();
+    let m = &s.news(&c, &head)[0];
+    assert_eq!(
+        (&m["from"], &m["older"], &m["set"], &m["title"]),
+        (&json!(from), &json!(true), &json!([]), &json!("The very first"))
+    );
+    let m = s.older(&c).expect("the newest of them");
+    let first = from - ITEMS as u64;
+    assert_eq!(
+        (&m["from"], &m["set"][0][0], &m["set"][0][1]["text"]),
+        (&json!(first), &json!(first), &json!("10"))
+    );
+    let m = s.older(&c).expect("the others");
+    // There is more on the disk.
+    assert_eq!((&m["from"], &m["older"]), (&json!(first - 10), &json!(true)));
+    assert_eq!(s.older(&c), None);
+    c.before(Vec::new(), false);
+    assert_eq!(s.news(&c, &head)[0]["older"], json!(false));
+}
+
+#[test]
 fn a_long_chat_comes_from_its_end() {
     let (mut c, mut s, head) = (Chat::default(), Sent::default(), Head::default());
     for n in 0..ITEMS * 2 + 50 {

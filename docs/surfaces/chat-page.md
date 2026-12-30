@@ -52,7 +52,7 @@ The window has one view for every chat (`Slot::chat`, `crates/flare/src/web_ctl/
 | `t` | Fields | What it does |
 |---|---|---|
 | `theme` | `dark` (bool), `tokens` (`accent`, `onAccent`), `font_px` | The page has its own dark and light colours. The app gives the accent, the colour on it and the text size (14 is the size the page is drawn for) |
-| `chat` | `all`, `from`, `len`, `set`, and the head fields below | The chat's state. `all`: forget what you had. `from`: the first item the page has (200 at once, 200 more for each `older`). `set`: `[index, item]` for each item that is new or changed. An index counts from the chat's start, also with `older`. An answer can come in above a message that waits: both are in `set` then, each with its new index, and the message keeps its `id`. `len`: how many there are |
+| `chat` | `all`, `from`, `len`, `set`, and the head fields below | The chat's state. `all`: forget what you had. `from`: the first item the page has (200 at once, 200 more for each `older`). `set`: `[index, item]` for each item that is new or changed. An index is a number that an item keeps, also when older ones come in above it. It begins at 0 in a new chat, and far above that in one that goes on with a session (`Chat::first`): what was said before gets the numbers below. An answer can come in above a message that waits: both are in `set` then, each with its new index, and the message keeps its `id`. `len`: one more than the last index. With `len` equal to `from` there is no item |
 | `append` | `item`, `part`, `text` | More text at the end of a text part, so a long answer is not sent again. A `part` one past the last is a new text |
 | `steps` | `item`, `part`, `set`: `[index, step]` | Steps of an answer that is being written, new or changed. A `part` one past the last is a new group. So a turn with hundreds of steps does not send them all again for each one. Both come after the `chat` of the same news, in the order of the parts |
 | `draft` | `text`, `files` | The draft of this chat, sent when the page changes to it. The page takes the text once for each change: what was typed before it came stands right behind it, and the page sends the whole as `draft`. When the same chat is sent anew (`all`), the page's own text stays, and an answer that is being typed goes on in its own field. A draft that is older than what the page said in the second before it left the chat does not win: the switch away and back was faster than the app |
@@ -65,12 +65,12 @@ The window has one view for every chat (`Slot::chat`, `crates/flare/src/web_ctl/
 | `unsent` | `all`: `[{id, text, files: [name]}]` | Messages that the agent never took, because a stop or its end came first. Each comes once, after the `chat` that marks them. The page puts the texts in an **empty** field, with an empty line between two. If there is text in the field, that text stays and the messages only keep their mark in the chat. The app sends `files` too when it still has them. If another chat is in front, the app adds the texts to this chat's draft and sends no `unsent` |
 
 Head fields of `chat`: `agent` (`claude`, `codex`), `title` (the name that the person gave the tab, else the first message on one
-line and cut at 60 characters, else empty: the page says "New chat" then. Never the folder again), `folder` (its last part), `state` (`idle`, `working`,
+line and cut at 60 characters, also when that one is not loaded yet, else empty: the page says "New chat" then. Never the folder again), `folder` (its last part), `state` (`idle`, `working`,
 `needs`, `starting`, `failed`), `since` (ms the turn has run, while it works), `error` (a line, for `failed`), `model`
 (the pick shows at once, and the one before comes back when the agent refuses it; it is the id of the row that is on, or the agent's own id when no row fits), `model_name` (what stands by the
 field: "Opus 5.6", never an id that has such a name), `models` (`[{id, name, about}]`), `mode` (the one that is on, or that the next start is given. Empty: nobody
 knows it yet, and the page says "Mode" and not a guess), `modes` (`[{id, name, about}]`; the one that is on is always among them), `context` (`{used, max}` or null), `commands`
-(`[{name, about, args}]`), `offers` (how far that list is: `none`, `asked`, `ready`, `failed`), `asks`, `switch` (`none`, `ready`, `waits`), `older` (more items can be loaded), `plan`
+(`[{name, about, args}]`), `offers` (how far that list is: `none`, `asked`, `ready`, `failed`), `asks`, `switch` (`none`, `ready`, `waits`), `loading` (what was said in the session before is being read, and none of it is here: no greeting and no "New chat" then), `older` (more items can be loaded, from the app or from the disk), `plan`
 (`{steps: [{text, state: "todo" | "doing" | "done"}]}` or null). **A field that is null or empty means the page shows
 no control for it.** There are no dead buttons.
 
@@ -149,7 +149,7 @@ there (the names are in `tools/chat-page/chats.js`). Its tests, in a headless Ed
 | `link` | `url` | `http` and `https` only |
 | `open` | `path`, `line` | A file link. The app checks the path |
 | `copy` | `text` | |
-| `older` | | The items before the first one |
+| `older` | | The items before the first one. They come as a `chat` with a smaller `from`, or `older` is false in the next one: nothing more can be read. While a part is read from the disk a second `older` does nothing |
 | `commands` | | The person typed "/" and `offers` is `none` or `failed`, or opened the model menu and it is `none`: the app reads the lists of commands and models. Once for each "/", also when it fails |
 | `side` | `to`: `terminal` | The switch. `stop: true`: stop the turn and switch. `cancel: true`: stay |
 | `changes` | | Open the Changes panel |

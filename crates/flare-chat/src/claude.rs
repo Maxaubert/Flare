@@ -582,7 +582,7 @@ impl Claude {
     }
 
     /// A whole message: its steps, and its text when that did not come in pieces (an error of the service).
-    fn whole(&mut self, m: &Value) -> Vec<Event> {
+    pub(crate) fn whole(&mut self, m: &Value) -> Vec<Event> {
         let streamed = self.streamed.contains(m["id"].as_str().unwrap_or_default());
         let mut out = Vec::new();
         for b in m["content"].as_array().into_iter().flatten() {
@@ -801,7 +801,7 @@ fn tokens(u: &Value) -> Tokens {
 }
 
 /// What a command of the tool's own printed, without a terminal's colours.
-fn command_words(content: &str) -> String {
+pub(crate) fn command_words(content: &str) -> String {
     let inside = content.split_once("<local-command-stdout>");
     let inside = inside.and_then(|(_, r)| r.rsplit_once("</local-command-stdout>"));
     let mut parts = inside.map_or("", |(w, _)| w).split('\u{1b}');
@@ -874,7 +874,7 @@ fn models(list: &Value) -> Vec<Event> {
     vec![Event::Models(all)]
 }
 
-fn question(q: &Value) -> Question {
+pub(crate) fn question(q: &Value) -> Question {
     let options = q["options"].as_array().into_iter().flatten();
     Question {
         header: text(&q["header"]),
