@@ -860,6 +860,7 @@ tag `v<version>` with no in-place replacement (D15), and the placeholder icon (D
   each checked by size and SHA-256 before use. The NVIDIA GPU pack is a separate download you choose. A download
   starts only on a press of Download or Enable, never in a test. On each switch-on Flare links the models Prism already has from
   `%LOCALAPPDATA%\PrismDictation` when one is missing and matches by size and SHA-256 (checked the same way; O14, Q9).
+  Since 2026-12-28 it looks in Flare Browser's folder too (`%LOCALAPPDATA%\FlareBrowser\speech\models`), after Prism's.
   The page refreshes when one was linked. An overridden store root (`FLARE_DICTATION_ROOT`) links nothing, so an isolated
   profile never takes the user's models. Held by `the_first_switch_on_reuses_the_neighbours_models_and_never_while_off`.
   An uninstalled model is tombstoned (`removed/<id>` in the store root) so the next switch-on does not link it back; asking

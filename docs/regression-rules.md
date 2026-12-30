@@ -12608,3 +12608,9 @@ the tab's own link: it gives tab ids again. No change of the protocol. Native: `
 `remote_link.rs` (`Worker::close_there`, `SshConnector::link`), `appctl/remote_glue.rs` (`note_remote_close`). Held by
 `remote_link::tests` (`a_tab_closed_while_its_host_was_away_ends_there_once_it_is_back` and the ones after it),
 `remote_closes::tests` and `a_closed_remote_tab_is_remembered_and_the_quit_remembers_none`.
+2079. **A speech model another of the owner's apps has is linked, never downloaded twice.** On each switch-on
+`neighbour_roots` gives the folders to ask, in order: Prism's, then Flare Browser's (`FlareBrowser\speech`). They are
+asked one after the other on one worker, a twin with the wrong bytes does not stop the search, and nothing is written in
+them. Held by `reuse_asks_every_neighbour_and_goes_on_after_a_bad_twin` and
+`the_neighbours_are_two_folders_beside_flares_own` (`crates/flare-dictation/tests/store.rs`). Source: the owner,
+2026-12-28.
