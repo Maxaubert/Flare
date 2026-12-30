@@ -980,7 +980,11 @@ impl Desk {
             t.last = now;
             if let Reply::AllowAs(m) = how {
                 t.mode_is(m.clone());
+                let newer = t.picked.take().is_some();
                 self.keep_mode(tab);
+                if newer {
+                    self.hand_over(tab);
+                }
             }
             self.touch(tab);
         } else if let Reply::DenyWith(words) = how {
@@ -1042,6 +1046,8 @@ impl Desk {
             if t.step == Step::Start {
                 t.want = Some(m.clone());
             }
+            // This one is newer than one that got no answer.
+            t.picked = None;
             t.mode_is(m);
             self.keep_mode(tab);
         }
@@ -1370,7 +1376,7 @@ impl Desk {
 
     /// The process that runs does not take the mode `m`, which the person picked. What was said after the pick goes on only
     /// when the mode that stays asks for no less.
-    fn pick_refused(&mut self, tab: &str, m: &Mode) {
+    fn pick_refused(&mut self, tab: &str, m: &Mode, now: u64) {
         let Some(t) = self.talks.get_mut(tab) else {
             return;
         };
@@ -1382,18 +1388,20 @@ impl Desk {
         if less && stays {
             self.hand_over(tab);
         } else {
-            self.hold_back(tab);
+            self.hold_back(tab, now);
         }
     }
 
     /// The messages that wait for a word about the mode come back, and the turn that runs goes on.
-    fn hold_back(&mut self, tab: &str) {
+    fn hold_back(&mut self, tab: &str, now: u64) {
         if let Some(t) = self.talks.get_mut(tab) {
             for (id, _) in t.waits.drain(..) {
                 t.chat.kept_back(&id);
             }
         }
         self.give_back(tab);
+        // What was put off because of them waits for nothing now.
+        self.after_turn(tab, now);
         self.touch(tab);
     }
 
@@ -1527,7 +1535,7 @@ impl Desk {
                 {
                     let of = mode.clone();
                     t.chat.apply(Event::Refused(Refusal::Mode { mode, why }));
-                    self.pick_refused(tab, &of);
+                    self.pick_refused(tab, &of, now);
                 }
             }
             Event::Why(why) => t.why = Some(why),
@@ -1700,7 +1708,7 @@ impl Desk {
                 if t.step == Step::On && t.want.is_some() {
                     self.mode_fails(tab);
                 } else if t.step == Step::On && t.picked.is_some() {
-                    self.pick_unheard(tab);
+                    self.pick_unheard(tab, now);
                 } else if t.step == Step::On {
                     self.finish(tab, now);
                 } else {
@@ -1715,7 +1723,7 @@ impl Desk {
     }
 
     /// It said nothing about the mode that the person picked. The one before stays, and nothing waits any longer.
-    fn pick_unheard(&mut self, tab: &str) {
+    fn pick_unheard(&mut self, tab: &str, now: u64) {
         let Some(t) = self.talks.get_mut(tab) else {
             return;
         };
@@ -1723,7 +1731,7 @@ impl Desk {
         if !t.waits.is_empty() {
             t.chat.note(MODE_NO);
         }
-        self.hold_back(tab);
+        self.hold_back(tab, now);
     }
 
     /// The ms until [`Desk::quiet`] has something to do.

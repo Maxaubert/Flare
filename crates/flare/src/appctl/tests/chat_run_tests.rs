@@ -1510,6 +1510,44 @@ fn an_end_while_it_waits_for_its_mode_starts_no_other_one() {
 }
 
 #[test]
+fn the_last_picked_mode_wins_and_a_refused_one_holds_up_no_end() {
+    let end = |now| crate::chat_ctl::PortDo::End { now };
+    let off = |r: &Room| {
+        r.until("its end", |r| {
+            r.step(&r.id) == Step::Off && r.running() == 0
+        });
+    };
+    // The agent says nothing about the first one, and is on its way out when the second one is picked.
+    let r = room();
+    r.refuses("silent");
+    r.say(&r.id, "hello");
+    r.answered(&r.id, "Hello there");
+    {
+        let desk = r.desk();
+        let mut d = desk.borrow_mut();
+        d.pick_mode(&r.id, "acceptEdits", 0);
+        d.port(&r.id, &end(true), 0);
+        d.pick_mode(&r.id, "plan", 0);
+    }
+    off(&r);
+    assert_eq!(r.mode(&r.id), Some(Mode::Plan));
+    // It was to end after the message that came back.
+    let r = room();
+    r.refuses("plan");
+    r.say(&r.id, "hello");
+    r.answered(&r.id, "Hello there");
+    {
+        let desk = r.desk();
+        let mut d = desk.borrow_mut();
+        d.pick_mode(&r.id, "plan", 0);
+        d.say(&r.id, "hello", 0);
+        d.port(&r.id, &end(false), 0);
+    }
+    off(&r);
+    assert_eq!(r.heard(), ["say hello", "mode plan"]);
+}
+
+#[test]
 fn a_yes_to_a_plan_asks_for_nothing_when_the_mode_before_it_refused_all() {
     let r = room();
     r.said_before(1);
