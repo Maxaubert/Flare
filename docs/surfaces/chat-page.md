@@ -111,6 +111,10 @@ A kind that the page does not know is drawn as nothing.
 
 - **The field takes the keys when a card or a menu is answered**, and when a button that has them goes with its card. The next
   Enter is for the field then, never for another card.
+- **A question that ends by itself takes no key into the message.** While somebody types in it, the field stays as it is, hidden
+  when the answer is secret, and Enter does nothing. After a pause of 1.5 s the message is back. For 600 ms after that, and after
+  any card that went by itself, Enter sends nothing. A question that the person answered or stopped gives the field back at once.
+- An open menu keeps the keys on their row when another list comes.
 
 ### Questions (`asks`)
 

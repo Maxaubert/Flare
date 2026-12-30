@@ -113,6 +113,8 @@
   const fresh = (id) => ({
     id, head: EMPTY, items: new Map(), files: [], ui: kept.get(id) || { open: new Set(), shut: new Set(), top: null, quiz: new Map(), words: null, back: [], old: [], text: '' },
     base: null, stick: true, asked: false, target: null, stash: '', slash: null, wants: false, drafted: '', filled: false, late: [], goal: null,
+    // The question that the person answered last, and when one ended by itself.
+    done: null, lost: -1e9,
   });
   let S = fresh('');
   let holdTill = 0, lastKey = -1e9, menu = null;
@@ -351,7 +353,10 @@
     if ((S.target ? S.target.id : null) === id) { S.target = a; return; }
     // Somebody is typing a message: it must not turn into an answer in the middle of a sentence.
     const quiet = now() - lastKey;
-    if (!S.target && field.value && quiet < 1500) { settling = setTimeout(() => { settle(); drawDock(); }, 1520 - quiet); return; }
+    // The other way round as well: what is typed for a question that ended by itself goes nowhere else. It may be secret.
+    const alone = S.target && S.done !== S.target.id && !askOf(S.target.id);
+    if ((!S.target || alone) && field.value && quiet < 1500) { settling = setTimeout(() => { settle(); drawDock(); }, 1520 - quiet); return; }
+    if (alone) { S.lost = now(); S.ui.quiz.delete(S.target.id); }
     if (!S.target) S.stash = field.value;
     // Words for a card that is gone were not sent with it: they are a message now, behind the one that was put away.
     if (S.target && S.target.kind !== 'questions') S.stash = join(S.stash, field.value);
@@ -388,6 +393,7 @@
         return text ? (one.many ? [...picks, text] : [text]) : picks;
       });
       post('answers', { id: a.id, answers: all });
+      S.done = a.id;
       hold(HOLD);
       drawAnswers();
       return field.focus();
@@ -683,11 +689,18 @@
     if (sent) S.stick = true;
     if (head.from < was.from || !head.older) S.asked = false;
 
-    for (const id of S.ui.quiz.keys()) if (!head.asks.some((a) => a.id === id)) S.ui.quiz.delete(id);
+    // The one that has the field goes when the field does (`settle`).
+    for (const id of S.ui.quiz.keys()) if (!askOf(id) && !(S.target && S.target.id === id)) S.ui.quiz.delete(id);
     const ids = (x) => x.asks.map((a) => a.id).join('\n');
     if (ids(was) !== ids(head)) {
       hold(HOLD);
-      if (menu && menu.answers) closeMenu(false);
+      if (was.asks.some((a) => a.id !== S.done && !askOf(a.id))) {
+        S.lost = now();
+        // Its button may become another one in the same place: the keys must not be on that.
+        const on = document.activeElement;
+        if (on && on.closest('[data-ask], .pill')) field.focus();
+      }
+      if (menu && menu.answers) { closeMenu(false); field.focus(); }
       // One is answered: who was at the end follows it again.
       if (S.back && head.asks.length < was.asks.length) { S.stick = true; S.back = false; }
       // What stands there keeps its place when one more question comes under it.
@@ -703,7 +716,13 @@
     strays();
     drawHead();
     drawAnswers();
-    if (menu && !menu.answers) { menu.rows = menu.now(); drawMenu(); }
+    if (menu && !menu.answers) {
+      // Another list under an open menu: the keys stay on their row.
+      const had = shown()[menu.at];
+      menu.rows = menu.now();
+      menu.at = Math.max(0, shown().findIndex((r) => (had ? r.id === had.id : r.on)));
+      drawMenu();
+    }
     flush();
     if (anchor && anchor.el.isConnected && !S.stick) log.scrollTop += anchor.el.getBoundingClientRect().top - y;
     seek();
@@ -887,10 +906,13 @@
 
   function send() {
     const text = field.value.trim(), a = S.target;
+    // The question is gone, and this was for it.
+    if (a ? !askOf(a.id) : now() - S.lost < HOLD) return;
     if (a && a.kind === 'questions') return go(a, 1);
     if (a) {
       if (!text || held() || text.length > WORDS) return;
       if (!post('reply', { id: a.id, how: 'deny', words: text })) return;
+      S.done = a.id;
       setField('');
       hold(HOLD);
       return drawAnswers();
@@ -918,9 +940,12 @@
     if (!post('copy', { text })) IN.copied({ ok: false });
   }
   const askOf = (id) => S.head.asks.find((a) => a.id === id);
+  // The question goes with its turn, and the person did that: the field is for the message at once.
+  function stop() { post('stop'); if (S.target) S.done = S.target.id; }
   function reply(id, set) {
     if (held() || !askOf(id)) return;
     post('reply', { id, ...set });
+    S.done = id;
     hold(HOLD);
     drawAnswers();
     // The card goes now. The next thing that is typed is for the field.
@@ -962,7 +987,7 @@
     pick: (b) => pick(S.head.asks[0], Number(b.dataset.n)),
     next: () => go(S.head.asks[0], 1),
     back: () => go(S.head.asks[0], -1),
-    stop: () => post('stop'),
+    stop,
     send,
     files: () => post('pick_files'),
     drop: (b) => post('drop_file', { id: b.dataset.id }),
@@ -1021,7 +1046,7 @@
       if (menu) return closeMenu();
       if (S.slash) { S.closed = field.value; return drawDock(); }
       if (e.repeat) return;
-      if (busy()) post('stop');
+      if (busy()) stop();
       return;
     }
     if (menu) {

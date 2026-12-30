@@ -334,6 +334,88 @@ test('a pick in a menu leaves the keyboard in the field', 'done', async (p) => {
   }
 });
 
+// A question can end by itself, in the middle of a word: the agent goes on, or its turn ends.
+const secret = async (p) => {
+  const [ask] = await p.run('CHATS.plays.question().asks');
+  return { ...ask, questions: [{ ...ask.questions[0], options: [], free: true, secret: true }] };
+};
+test('a question that ends by itself takes no key into the message', 'done', async (p) => {
+  const ask = await secret(p), state = () => p.run(`[${FIELD}.value, ${FIELD}.classList.contains('secret')]`);
+  await p.type('Mine');
+  await sleep(1700);
+  await head(p, { asks: [ask], state: 'needs' });
+  await clear(p);
+  await sleep(HOLD);
+  await p.type('hun');
+  await head(p, { asks: [], state: 'working' });
+  await p.type('ter2');
+  await p.key('Enter');
+  assert.deepEqual(await state(), ['hunter2', true], 'it stays where it was typed, and hidden');
+  await sleep(1700);
+  assert.deepEqual(await state(), ['Mine', false], 'the message is there again');
+  const all = await sent(p);
+  assert.equal(all.some((m) => m.t === 'say' || m.t === 'answers' || JSON.stringify(m).includes('ter2')), false, JSON.stringify(all));
+  await sleep(HOLD);
+  await p.key('Enter');
+  assert.deepEqual((await sent(p, 'say')).map((m) => m.text), ['Mine']);
+});
+
+test('what is typed for a question that went is no answer to the next one', 'done', async (p) => {
+  const ask = await secret(p);
+  await head(p, { asks: [ask], state: 'needs' });
+  await clear(p);
+  await sleep(HOLD);
+  await p.type('ab');
+  await head(p, { asks: [{ ...ask, id: 'next' }] });
+  await p.type('cd');
+  await sleep(HOLD);
+  await p.key('Enter');
+  assert.deepEqual(await sent(p, 'answers'), []);
+  await sleep(1200);
+  assert.equal(await p.run(`${FIELD}.value`), '');
+  // Words for a card: they are kept, and sent by nobody.
+  const [card] = await p.run('CHATS.plays.asks().asks');
+  await head(p, { asks: [card] });
+  await sleep(HOLD);
+  await p.type('Not s');
+  await head(p, { asks: [], state: 'working' });
+  await p.type('o');
+  await p.key('Enter');
+  assert.deepEqual([await sent(p, 'say'), await sent(p, 'reply')], [[], []]);
+  await sleep(1700);
+  assert.equal(await p.run(`${FIELD}.value`), 'Not so');
+});
+
+test('an Enter for a button that just went sends no message', 'done', async (p) => {
+  const [card] = await p.run('CHATS.plays.asks().asks');
+  for (const [asks, sel] of [[[card], '.ask .main'], [[await secret(p)], '.pill'], [[card], '[data-do=more]']]) {
+    await p.run(`${FIELD}.focus()`);
+    await p.type('Mine');
+    await sleep(1700);
+    await head(p, { asks, state: 'needs' });
+    await sleep(HOLD);
+    if (sel === '[data-do=more]') await press(p, sel); else await p.run((s) => document.querySelector(s).focus(), sel);
+    await clear(p);
+    await head(p, { asks: [], state: 'idle' });
+    await p.key('Enter');
+    assert.deepEqual([await sent(p, 'say'), await p.run(`${FIELD}.value`), await p.run('document.activeElement.id')], [[], 'Mine', 'field'], sel);
+    await sleep(HOLD);
+    await p.key('Enter');
+    assert.equal((await sent(p, 'say')).length, 1, sel);
+  }
+});
+
+test('the keys stay on their row when the list of models comes', 'done', async (p) => {
+  const row = (id, name) => ({ id, name, about: '' });
+  await head(p, { model: '', model_name: '', models: [row('opus', 'Opus'), row('sonnet', 'Sonnet'), row('haiku', 'Haiku')] });
+  await press(p, '.model');
+  await p.key('ArrowDown');
+  await head(p, { models: [row('default', 'Default'), row('opus', 'Opus 5.6'), row('sonnet', 'Sonnet 5'), row('haiku', 'Haiku 5.5')] });
+  await clear(p);
+  await p.key('Enter');
+  assert.deepEqual((await sent(p)).map(without), [{ t: 'model', id: 'sonnet' }]);
+});
+
 test('questions are answered one by one', 'questions', async (p) => {
   await clear(p);
   await p.key('2', 'Digit2', 1);
@@ -728,6 +810,7 @@ test('half an answer is there again after another chat', 'questions', async (p) 
   assert.deepEqual(await p.run(`[${FIELD}.value, document.querySelector('.top').textContent.slice(-3), [...document.querySelectorAll('.pick')].map((e) => e.getAttribute('aria-checked')).join()]`), ['Lint', '2/3', 'false,false,true']);
   // The words of a no as well, and only for that question.
   await head(p, { asks: await p.run('CHATS.plays.asks().asks') });
+  await sleep(1700);
   await p.run(`${FIELD}.focus()`);
   await p.type('Not now');
   await away();
@@ -953,11 +1036,13 @@ test('words for a card that goes away stay', 'done', async (p) => {
   await clear(p);
   await p.type('Not so');
   await head(p, { asks: [next] });
+  await sleep(1700);
   assert.equal(await value(p), '', 'they are not for the next card');
   await sleep(500);
   assert.deepEqual((await sent(p, 'draft')).map((m) => m.text), ['Mine\n\nNot so']);
   await p.type('Nor so');
   await head(p, { asks: [], state: 'working' });
+  await sleep(1700);
   assert.equal(await value(p), 'Mine\n\nNot so\n\nNor so');
   // The card goes while another chat is here.
   await head(p, { asks: [ask], state: 'needs' });
@@ -978,6 +1063,7 @@ test('words for a card that goes away stay', 'done', async (p) => {
   await go(p, 'tab-1', 'done', { asks: [ask], state: 'needs' });
   await tell(p, { t: 'draft', text: 'Mine', files: [] });
   assert.equal(await value(p), 'Fourth');
+  await sleep(1700);
   await head(p, { asks: [], state: 'working' });
   assert.equal(await value(p), 'Mine\n\nFourth');
 });
@@ -1096,6 +1182,7 @@ test('the same chat sent anew takes nothing away from a question or a card', 'do
   assert.deepEqual([await value(p), await p.run(`${FIELD}.classList.contains('secret')`)], ['hunter2', true]);
   await sleep(500);
   assert.equal(JSON.stringify(await sent(p)).includes('er2'), false);
+  await sleep(1700);
   await head(p, { asks: [], state: 'working' });
   assert.equal(await value(p), 'Mine');
   // Words for a card that is gone in what comes now.
