@@ -19,7 +19,6 @@ use std::time::Duration;
 
 use flare_e2e::proc::Child;
 use flare_e2e::sandbox::Sandbox;
-use flare_update::flow::{INSTALL_FAILED, PREVIEW_DONE};
 use flare_update::preview::preview_version;
 use serde_json::Value;
 
@@ -59,7 +58,7 @@ fn read_json(path: &Path) -> Option<Value> {
 }
 
 /// The state file written after every change (`chip`, `version`, `mock`, `open`, `phase`, `pct`,
-/// `notice`).
+/// `toast`).
 fn state(profile: &Path) -> Option<Value> {
     read_json(&profile.join("update-state.json"))
 }
@@ -181,7 +180,7 @@ fn the_command_file_opens_the_window_and_the_preview_runs_to_the_end() {
 
     send(&sb.profile, "install");
     let saw_downloading = Cell::new(false);
-    let finished = app.wait_for(
+    let ready = app.wait_for(
         || {
             let Some(s) = state(&sb.profile) else {
                 return false;
@@ -189,12 +188,22 @@ fn the_command_file_opens_the_window_and_the_preview_runs_to_the_end() {
             if s["phase"] == "downloading" {
                 saw_downloading.set(true);
             }
-            s["phase"] == "idle" && s["notice"] == PREVIEW_DONE
+            s["phase"] == "ready"
         },
         Duration::from_secs(8),
     );
-    assert!(finished, "the preview did not end with the notice");
+    assert!(ready, "the preview's download did not end in ready");
     assert!(saw_downloading.get(), "the preview never showed a download");
+    // The same word again is the restart, which a preview does not do.
+    send(&sb.profile, "install");
+    assert!(
+        app.wait_for(
+            || state(&sb.profile).is_some_and(|s| s["phase"] == "failed"),
+            WAIT
+        ),
+        "the preview did not end"
+    );
+    assert!(app.exited().is_none(), "the preview quit the app");
     assert_eq!(
         calls(&sb.profile),
         Some((0, 0)),
@@ -222,11 +231,10 @@ fn a_real_shaped_offer_is_refused_before_any_request() {
     send(&sb.profile, "install");
     assert!(
         app.wait_for(
-            || state(&sb.profile)
-                .is_some_and(|s| s["phase"] == "idle" && s["notice"] == INSTALL_FAILED),
+            || state(&sb.profile).is_some_and(|s| s["phase"] == "failed"),
             WAIT
         ),
-        "the refused install did not end with the notice"
+        "the refused download did not end as a failure"
     );
     assert_eq!(
         calls(&sb.profile),

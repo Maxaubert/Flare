@@ -41,6 +41,8 @@ macro_rules! on_voice {
                 crate::diag_ctl::timed(stringify!($reg), || {
                     $body;
                 });
+            } else {
+                crate::diag_ctl::lost(stringify!($reg));
             }
         });
     }};

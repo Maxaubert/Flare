@@ -17,6 +17,9 @@ pub enum PanelKind {
     Device,
     /// The files of the tab's folder (`files.rs`), target `files`.
     Files,
+    /// Claude's plan while it waits for an answer (issue #498), target `plan`. Never read back from a store: after a
+    /// restart there is no plan to show.
+    Plan,
     /// A panel a mod provides: `mod:<id>`.
     Mod(String),
 }
@@ -31,6 +34,7 @@ impl PanelKind {
             PanelKind::Changes => "changes".into(),
             PanelKind::Device => "device".into(),
             PanelKind::Files => "files".into(),
+            PanelKind::Plan => "plan".into(),
             PanelKind::Mod(id) => format!("mod:{id}"),
         }
     }
@@ -72,6 +76,7 @@ impl PanelKind {
                 | PanelKind::Changes
                 | PanelKind::Device
                 | PanelKind::Files
+                | PanelKind::Plan
         )
     }
 
@@ -93,6 +98,7 @@ impl PanelKind {
     pub fn fixed_target(&self) -> Option<&'static str> {
         match self {
             PanelKind::Files => Some("files"),
+            PanelKind::Plan => Some("plan"),
             _ => self.convo_target(),
         }
     }

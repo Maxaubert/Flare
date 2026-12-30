@@ -3939,9 +3939,9 @@ struct RealCfg {
     me: RemoteCopy,
     /// The link's pipe and key seams (`--e2e` only).
     seam_link: Option<(String, [u8; 32])>,
-    /// The neighbour apps' models folder, read once per switch-on (O14, Q9). `None` when the root is overridden (a test or e2e
-    /// profile): the user's own neighbour models are never linked into an isolated store.
-    neighbour_root: Option<PathBuf>,
+    /// The neighbour apps' model folders, read once per switch-on (O14, Q9). None of them when the root is overridden (a
+    /// test or e2e profile): the user's own neighbour models are never linked into an isolated store.
+    neighbour_roots: Vec<PathBuf>,
 }
 
 fn hex32(s: &str) -> Option<[u8; 32]> {
@@ -3985,12 +3985,13 @@ impl RealCfg {
                 name: link::copy_name(exe),
             },
             seam_link,
-            // The neighbour app is a Windows app: a Mac has no models folder of its own to link from.
-            neighbour_root: (cfg!(windows)
+            // The neighbour apps are Windows apps: a Mac has no models folder of theirs to link from.
+            neighbour_roots: (cfg!(windows)
                 && flare_win::seam::var_os(flare_win::names::SEAM_DICTATION_ROOT)
                     .filter(|v| !v.is_empty())
                     .is_none())
-            .then(flare_dictation::store::neighbour_root),
+            .then(flare_dictation::store::neighbour_roots)
+            .unwrap_or_default(),
         }
     }
 }
@@ -4087,11 +4088,12 @@ impl Parts for RealParts {
     }
 
     fn reuse_neighbour_models(&mut self) {
-        let Some(root) = self.cfg.neighbour_root.clone() else {
+        let roots = self.cfg.neighbour_roots.clone();
+        if roots.is_empty() {
             return;
-        };
+        }
         // The store links on its own thread; this waiter hands the page a refresh only when something was linked.
-        let rx = self.store.reuse_models_from(root);
+        let rx = self.store.reuse_models_from(roots);
         std::thread::Builder::new()
             .name("flare-dict-reuse".into())
             .spawn(move || {

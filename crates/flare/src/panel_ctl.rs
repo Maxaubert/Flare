@@ -386,7 +386,9 @@ fn target_ok(kind: &PanelKind, target: &str) -> bool {
     match kind {
         PanelKind::Web => flare_surfaces::web::normalize_url(target).as_deref() == Ok(target),
         // Changes and Files name no file: their target is the kind's own name, nothing else.
-        PanelKind::Changes | PanelKind::Files => kind.fixed_target() == Some(target),
+        PanelKind::Changes | PanelKind::Files | PanelKind::Plan => {
+            kind.fixed_target() == Some(target)
+        }
         // A device is checked by the shape of its target alone (`sim/<udid>`, lower-cased): no file is read and no
         // simulator is asked on the UI thread (rules 34, 1316). `device` is a panel whose device is not chosen yet.
         PanelKind::Device => {
@@ -400,6 +402,7 @@ fn target_ok(kind: &PanelKind, target: &str) -> bool {
 fn fixed_title(kind: &PanelKind) -> &'static str {
     match kind {
         PanelKind::Files => "Files",
+        PanelKind::Plan => "Plan",
         _ => "Changes",
     }
 }
@@ -848,6 +851,52 @@ impl PanelCtl {
             Some(target) => self.show(tab, kind, target),
             None => false,
         }
+    }
+
+    /// Claude's plan takes the tab's panel (issue #498). Gives what was there, for [`Self::end_plan`], or None when the
+    /// panel is open on something that would end or load again: a web page, an app, a mod's page or a device.
+    pub fn show_plan(&mut self, tab: &str) -> Option<Option<TabPanel>> {
+        let before = self.panels.get(tab).cloned();
+        let keeps = |p: &TabPanel| {
+            p.open
+                && matches!(
+                    p.kind,
+                    PanelKind::Web | PanelKind::Device | PanelKind::Mod(_)
+                )
+        };
+        if self.apps.contains_key(tab)
+            || self.mods.contains_key(tab)
+            || before.as_ref().is_some_and(keeps)
+        {
+            return None;
+        }
+        // Text an agent handed over goes with its panel: there is no file to show again.
+        let before = before.filter(|p| p.kind != PanelKind::Plan && !p.target.starts_with(INLINE));
+        self.show(tab, PanelKind::Plan, "plan").then_some(before)
+    }
+
+    /// The plan is over: what the panel showed before is back, open or closed as it was. False when the person put
+    /// something else there in the meantime.
+    pub fn end_plan(&mut self, tab: &str, before: Option<TabPanel>) -> bool {
+        if self
+            .panels
+            .get(tab)
+            .is_none_or(|p| p.kind != PanelKind::Plan)
+        {
+            return false;
+        }
+        self.panels.forget(tab);
+        if let Some(p) = before {
+            self.panels.restore(tab, p);
+        }
+        true
+    }
+
+    /// The tab's panel is open on its plan.
+    pub fn plan_open(&self, tab: &str) -> bool {
+        self.panels
+            .open_on(tab)
+            .is_some_and(|p| p.kind == PanelKind::Plan)
     }
 
     /// The tabs whose open panel is Changes, with the kind: the tabs that need a transcript tracker.

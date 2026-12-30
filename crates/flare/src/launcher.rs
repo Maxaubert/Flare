@@ -130,12 +130,20 @@ pub struct Where {
     pub skeleton: bool,
     /// The find bar is open: it sits in the same top right corner (review fix, 2026-11-24).
     pub find_open: bool,
+    /// A program's close mark lies under the button (rule 2036).
+    pub over_close: bool,
 }
 
 /// The launcher shows only where a panel could open and none is open: a shell tab in front, its panel closed, room
-/// for a slot, and nothing drawn over the terminal or in its top right corner (the find bar).
+/// for a slot, and nothing drawn over the terminal or in its top right corner (the find bar, a program's close mark).
 pub fn shown(w: Where) -> bool {
-    w.shell_front && !w.panel_open && w.panel_fits && !w.remote_view && !w.skeleton && !w.find_open
+    w.shell_front
+        && !w.panel_open
+        && w.panel_fits
+        && !w.remote_view
+        && !w.skeleton
+        && !w.find_open
+        && !w.over_close
 }
 
 /// One row of the launcher's menu.
@@ -487,6 +495,10 @@ mod tests {
         }));
         assert!(!shown(Where {
             find_open: true,
+            ..ok
+        }));
+        assert!(!shown(Where {
+            over_close: true,
             ..ok
         }));
     }

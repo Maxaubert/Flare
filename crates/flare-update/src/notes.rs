@@ -281,3 +281,59 @@ pub fn parse_release_notes(body: Option<&str>) -> ReleaseNotes {
         empty: false,
     }
 }
+
+/// The release's own line: a first paragraph before the list ("Search the sessions of all your computers"), and the
+/// body without it. `None` when the body begins with a heading or its list, or has no list at all. The line is plain
+/// text, cleaned as an entry is.
+pub fn split_summary(body: &str) -> (Option<String>, String) {
+    let head = head_of(body);
+    let mut summary = Vec::new();
+    let mut lines = LINE_BREAK.split(head);
+    let mut rest = Vec::new();
+    for line in lines.by_ref() {
+        if BULLET.is_match(line) || HEADING.is_match(line) || is_rule(line) {
+            rest.push(line);
+            break;
+        }
+        if line.trim().is_empty() {
+            if summary.is_empty() {
+                continue;
+            }
+            break;
+        }
+        summary.push(line.trim());
+    }
+    rest.extend(lines);
+    if summary.is_empty() || !rest.iter().any(|l| BULLET.is_match(l)) {
+        return (None, body.to_string());
+    }
+    let text = parse_release_notes(Some(&summary.join(" ")));
+    if text.empty {
+        return (None, body.to_string());
+    }
+    (text.entries.into_iter().next(), rest.join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_paragraph_before_the_list_is_the_releases_own_line() {
+        let (line, rest) = split_summary("Search **all** your computers\n\n- New: x\n- Fixed: y\n");
+        assert_eq!(line.as_deref(), Some("Search all your computers"));
+        assert_eq!(
+            parse_release_notes(Some(&rest)).entries,
+            ["New: x", "Fixed: y"]
+        );
+        // A list, a heading (GitHub's own notes) or prose alone has no such line, and nothing is lost.
+        for body in ["- New: x", "## What's Changed\n* a\n", "Only prose.", ""] {
+            assert_eq!(split_summary(body), (None, body.to_string()));
+        }
+        assert_eq!(
+            split_summary("<script>x</script>\n- a").0,
+            None,
+            "a line that is only markup says nothing"
+        );
+    }
+}

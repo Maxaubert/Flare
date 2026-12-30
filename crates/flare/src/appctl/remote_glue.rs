@@ -339,9 +339,21 @@ impl AppCtl {
                 self.sync_keep_awake();
                 Ok(json!({"tab": tab, "cols": cols, "rows": rows, "seq": seq}))
             }
-            CtlOp::RemoteInput { tab, intents } => {
+            CtlOp::RemoteInput {
+                tab,
+                intents,
+                question,
+            } => {
                 if !self.model.is_hidden(&tab) {
                     return Err(closed());
+                }
+                if let Some((id, kind)) = question
+                    && !self.still_asks(&tab, &id, &kind)
+                {
+                    return Err(CtlError::new(
+                        code::NOT_FOUND,
+                        "the tab there no longer shows that question, so nothing was typed",
+                    ));
                 }
                 let handle = self.handle_of(&tab).ok_or_else(not_running)?;
                 let typed = handle.remote_input(&intents);
@@ -504,6 +516,11 @@ impl AppCtl {
                             let p: String = p.chars().take(QUESTION_MAX).collect();
                             v["permission_text"] = json!(p);
                         }
+                        // Rule 2111: the whole question with its options, so the opener's plugins can answer it. Its key
+                        // also tells the viewer that this host reports it: an older host has none.
+                        if let Some(q) = self.hub.pending_question(id) {
+                            v["asks"] = q;
+                        }
                     }
                     Some(TabState::Failed) => {
                         if let Some(k) = self.hub.failed_kind(id) {
@@ -515,6 +532,58 @@ impl AppCtl {
                 v
             })
             .collect()
+    }
+
+    /// The closes of remote tabs their hosts have not confirmed (the window's start; a fake's in a test).
+    pub fn set_remote_closes(&mut self, closes: Arc<crate::remote_closes::Closes>) {
+        self.remote_closes = Some(closes);
+    }
+
+    /// Rule 2078: a remote tab a person closes is written down until its host says that the session is gone. A tab
+    /// whose link already ended has no session there.
+    pub(super) fn note_remote_close(&self, id: &str) {
+        let Some(closes) = &self.remote_closes else {
+            return;
+        };
+        let Some(machine) = self
+            .model
+            .state
+            .tabs
+            .iter()
+            .find(|t| t.id == id)
+            .and_then(|t| t.remote.as_ref())
+        else {
+            return;
+        };
+        match self.model.remote_live(id) {
+            Some(live) => {
+                if live.link() != flare_term::remote_pty::LinkState::Ended
+                    && let Some(o) = live.open_id()
+                {
+                    closes.add(&machine.id, &o, live.host_tab().is_some());
+                }
+            }
+            // Closed while the saved tabs still come back: it has no link yet, only what `tabs.json` says.
+            None => {
+                let saved = (self.model.slots().iter().position(|s| s == id))
+                    .and_then(|i| self.boot_saved.tabs.get(i))
+                    .and_then(|t| t.remote.as_ref());
+                if let Some(r) = saved
+                    && let Some(o) = &r.open_id
+                {
+                    closes.add(&r.machine, o, r.host_tab.is_some());
+                }
+            }
+        }
+    }
+
+    /// The saved tabs are back: the closes an earlier run could not deliver go out, but never for a session a tab
+    /// here shows (rule 2078).
+    pub(super) fn start_remote_closes(&self, plan: &flare_tabs::restore::Restored) {
+        if let Some(c) = &self.remote_closes {
+            let remote = plan.tabs.iter().filter_map(|t| t.remote.as_ref());
+            c.start(remote.filter_map(|r| r.open_id.clone()).collect());
+        }
     }
 
     /// Rule 1305: a hidden session ends at once, with no ask here (its opener asked), and never joins this window's

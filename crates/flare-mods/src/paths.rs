@@ -142,13 +142,18 @@ pub fn unix_program_inside(folder: &Path, rel: &str) -> Result<PathBuf, String> 
     Ok(real)
 }
 
-/// The most entries [`quarantined_in`] reads (an install holds at most 2000 files).
+/// The most entries [`quarantined_in`] reads: far above any real plugin folder (an install holds at most 2000 files, a
+/// folder a person made may hold a whole `node_modules`), since what is past it is not checked.
 #[cfg(not(windows))]
-const QUARANTINE_SCAN_MAX: usize = 4096;
+const QUARANTINE_SCAN_MAX: usize = 200_000;
+
+/// The most levels [`quarantined_in`] goes down (a Mac path holds at most 1024 bytes).
+#[cfg(not(windows))]
+const QUARANTINE_SCAN_DEPTH: usize = 512;
 
 /// The first file or folder inside `folder` (itself left out) that carries [`QUARANTINE`], as a `/`-separated path
 /// relative to it (rule 1058). Links are not followed: each is read as itself. Past [`QUARANTINE_SCAN_MAX`] entries or
-/// 32 levels the rest is not read.
+/// [`QUARANTINE_SCAN_DEPTH`] levels the rest is not read.
 #[cfg(not(windows))]
 pub fn quarantined_in(folder: &Path) -> Option<String> {
     let mut todo = vec![(folder.to_path_buf(), 0usize)];
@@ -166,7 +171,7 @@ pub fn quarantined_in(folder: &Path) -> Option<String> {
                 let rel = path.strip_prefix(folder).unwrap_or(&path);
                 return Some(rel.to_string_lossy().into_owned());
             }
-            if depth < 32 && entry.file_type().is_ok_and(|t| t.is_dir()) {
+            if depth < QUARANTINE_SCAN_DEPTH && entry.file_type().is_ok_and(|t| t.is_dir()) {
                 todo.push((path, depth + 1));
             }
         }

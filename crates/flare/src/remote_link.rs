@@ -30,8 +30,8 @@
 //! files under it, and only its path is pasted (rule 1213). A snapshot is asked styled, so the host's colours show at
 //! once; an older host's refusal is asked again plain (rule 1213).
 //!
-//! Closing the tab closes the host's session (`remote.close`, which asks as any close does); the quit and a dropped
-//! link only detach (rule 288). Every wait here is on this worker: a dead link never holds the UI thread, a close or
+//! Closing the tab closes the host's session (`remote.close`; one the host did not hear is kept and told later, rule
+//! 2078, `remote_closes`); the quit and a dropped link only detach (rule 288). Every wait here is on this worker: a dead link never holds the UI thread, a close or
 //! the quit (rule 28).
 
 use crate::remote_timing::LinkWatch;
@@ -52,8 +52,8 @@ use flare_term::handle::{RemoteMouse, RemoteMouseAct};
 use flare_term::mouse_report::MouseButton;
 use flare_term::pty::{PtyProcess, PtySpawner, SpawnSpec};
 use flare_term::remote_pty::{
-    Errand, ErrandFail, Fetched, Leaving, LinkState, RemoteIo, RemotePty, RemoteSpec, SignalStrip,
-    Upload, UploadFolder, mouse_mode_bytes, plain_snapshot, styled_snapshot,
+    Errand, ErrandFail, Fetched, KeyFail, Leaving, LinkState, RemoteIo, RemotePty, RemoteSpec,
+    SignalStrip, Upload, UploadFolder, mouse_mode_bytes, plain_snapshot, styled_snapshot,
 };
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -109,6 +109,12 @@ pub trait Link: Send {
 /// Starts links. BLOCKING (it starts ssh and waits for `remote.hello`): only a tab's worker calls it.
 pub trait Connector: Send + Sync {
     fn connect(&self, machine: &str) -> Result<Box<dyn Link>, LinkError>;
+
+    /// The same link, but the host never starts a Flare for it: with none running there every call is `unavailable`
+    /// (`--no-start`). For work nobody waits for (rule 2078).
+    fn connect_quiet(&self, machine: &str) -> Result<Box<dyn Link>, LinkError> {
+        self.connect(machine)
+    }
 }
 
 /// A link over a control protocol client, and the process that carries it (ssh), ended with the link.
@@ -467,13 +473,42 @@ fn start_link(argv: &[String]) -> Result<(ClientLink<StdioWire>, RemoteHelloInfo
 /// How long a failed link waits for ssh's last words before it is ended.
 const STDERR_WAIT: Duration = Duration::from_millis(1500);
 
+/// Pure: the link command `argv` with `--no-start` for the host's serve process: an item of its own for a loopback,
+/// else the end of the remote command, ssh's last item.
+pub fn no_start_argv(argv: &[String], loopback: bool) -> Vec<String> {
+    let mut argv = argv.to_vec();
+    if loopback {
+        argv.push("--no-start".into());
+    } else if let Some(command) = argv.last_mut() {
+        command.push_str(" --no-start");
+    }
+    argv
+}
+
 impl Connector for SshConnector {
+    fn connect(&self, machine: &str) -> Result<Box<dyn Link>, LinkError> {
+        self.link(machine, false)
+    }
+
+    fn connect_quiet(&self, machine: &str) -> Result<Box<dyn Link>, LinkError> {
+        self.link(machine, true)
+    }
+}
+
+impl SshConnector {
     /// The e2e's loopback as it is; a real machine through `machine_follow::connect` (rule 1373): its saved address
     /// briefly, then, for a paired machine that is not there, its `.local` names, an address followed only once the
     /// machine proves its pinned key there, and saved then.
-    fn connect(&self, machine: &str) -> Result<Box<dyn Link>, LinkError> {
+    fn link(&self, machine: &str, quiet: bool) -> Result<Box<dyn Link>, LinkError> {
+        let start = |argv: &[String], loopback: bool| {
+            if quiet {
+                start_link(&no_start_argv(argv, loopback))
+            } else {
+                start_link(argv)
+            }
+        };
         if self.loopback.is_some() {
-            let (link, _) = start_link(&self.argv(machine)?)?;
+            let (link, _) = start(&self.argv(machine)?, true)?;
             return Ok(Box::new(link));
         }
         let m = self.machine(machine)?;
@@ -482,7 +517,7 @@ impl Connector for SshConnector {
             &m,
             &ssh_exe(),
             &*self.net,
-            &mut |argv: &[String]| start_link(argv).map(|(l, _)| l),
+            &mut |argv: &[String]| start(argv, false).map(|(l, _)| l),
         )?;
         if let Some(now) = moved {
             match crate::machine_follow::save_moved(&self.machines, &m, &now) {
@@ -1082,6 +1117,8 @@ pub struct RemoteSpawner {
     /// This machine is a PC: the wheel of a Mac's Claude scrolls as one here would (rule 1616), and a Mac's wheel
     /// over a PC's Claude the other way round (rule 1971).
     pc: bool,
+    /// The closes the hosts have not confirmed (rule 2078).
+    closes: Option<Arc<crate::remote_closes::Closes>>,
 }
 
 /// Wakes the UI thread (the window's `HostWake`).
@@ -1095,7 +1132,14 @@ impl RemoteSpawner {
             wake: None,
             silence: crate::remote_silence::Watch::new(timing.silence, None),
             pc: cfg!(windows),
+            closes: None,
         }
+    }
+
+    /// The tabs' links tell `closes` what their hosts confirmed (rule 2078).
+    pub fn with_closes(mut self, closes: Arc<crate::remote_closes::Closes>) -> Self {
+        self.closes = Some(closes);
+        self
     }
 
     /// The tests' viewer, the same on every system they run on.
@@ -1144,6 +1188,7 @@ impl PtySpawner for RemoteSpawner {
             mouse_said: None,
             pace: MotionPace::default(),
             pc: self.pc,
+            closes: self.closes.clone(),
             agent: None,
             wheel: WheelPace::default(),
             watch: Arc::new(Mutex::new(LinkWatch::new(Instant::now()))),
@@ -1227,6 +1272,8 @@ struct Worker {
     watch: Arc<Mutex<LinkWatch>>,
     /// The tab's place in the watch over the machines: its link counts the answers it gets there (rule 1613).
     seat: crate::remote_silence::Seat,
+    /// The closes no host confirmed yet (rule 2078).
+    closes: Option<Arc<crate::remote_closes::Closes>>,
 }
 
 /// How long the status and conversation polls wait at most while a key waits for its echo (rule 1392).
@@ -1465,6 +1512,10 @@ impl Worker {
         for e in live.end_errands() {
             e.fail(ErrandFail::Failed("this tab's session has ended".into()));
         }
+        // Rule 2078: a close the host did not confirm here goes on without this tab.
+        if let (Some(c), Some(o)) = (&self.closes, live.open_id()) {
+            c.free(&o);
+        }
         self.wake_window();
     }
 
@@ -1494,6 +1545,36 @@ impl Worker {
     fn put_back(&mut self, typed: Vec<RemoteIntent>, at: &[Instant]) {
         self.kept
             .keep(typed, at, Instant::now(), self.t.typing_kept);
+    }
+
+    /// The host confirmed that this tab's session is gone (rule 2078).
+    fn close_confirmed(&self) {
+        if let (Some(c), Some(o)) = (&self.closes, self.spec.live.open_id()) {
+            c.done(&o);
+        }
+    }
+
+    /// The tab was closed: its session ends on the host over `link`. `tab` is the host tab it followed. A host that
+    /// started again knows it under another id, so a `no_tab` looks it up by its open id. What the host does not
+    /// confirm stays with the remembered closes (rule 2078).
+    fn close_there(&self, link: &mut dyn Link, tab: Option<&str>) {
+        if let Some(tab) = tab {
+            match link.call(Method::RemoteClose, json!({"tab": tab}), self.t.end_call) {
+                Ok(_) => return self.close_confirmed(),
+                Err(LinkError::Refused(e)) if e.code == code::NO_TAB => {}
+                Err(_) => return,
+            }
+        }
+        let Some(open_id) = self.spec.live.open_id().filter(|_| self.open_id_on) else {
+            return;
+        };
+        use crate::remote_closes::Told;
+        match crate::remote_closes::tell(link, &open_id, self.t.end_call) {
+            Ok(Told::Gone) => self.close_confirmed(),
+            // An open that was never answered may still land there: the remembered close asks again.
+            Ok(Told::NotThere | Told::TooOld) if tab.is_some() => self.close_confirmed(),
+            _ => {}
+        }
     }
 
     /// File work asked while the link is down is told so at once, not held for a link that may take 30 s to return.
@@ -1551,12 +1632,21 @@ impl Worker {
     }
 
     /// The tab was closed while the link was down: one try to tell the host, so the close ends the session there too.
+    /// A host that is not there hears it later (rule 2078).
     fn close_without_a_link(&self) {
-        let Some(tab) = self.spec.live.host_tab() else {
-            return;
-        };
+        let tab = self.spec.live.host_tab();
         if let Ok(mut link) = self.connector.connect(&self.spec.machine) {
-            let _ = link.call(Method::RemoteClose, json!({"tab": tab}), self.t.end_call);
+            self.close_there(&mut *link, tab.as_deref());
+        }
+    }
+
+    /// The tab lets go of host tab `tab` over its link: a close ends the session, the quit only detaches (rule 288).
+    fn let_go(&self, link: &mut dyn Link, tab: &str, how: Leaving) {
+        match how {
+            Leaving::Close => self.close_there(link, Some(tab)),
+            Leaving::Detach => {
+                let _ = link.call(Method::RemoteDetach, json!({"tab": tab}), self.t.end_call);
+            }
         }
     }
 
@@ -1631,11 +1721,7 @@ impl Worker {
                     }
                     self.kept.clear();
                     if let Some(how) = out.leaving {
-                        let m = match how {
-                            Leaving::Close => Method::RemoteClose,
-                            Leaving::Detach => Method::RemoteDetach,
-                        };
-                        let _ = link.call(m, json!({"tab": found}), self.t.end_call);
+                        self.let_go(link, &found, how);
                         return Err(Step::Ended);
                     }
                     if found != lost {
@@ -1661,7 +1747,8 @@ impl Worker {
                 {
                     log::info!("remote.find not yet ({}), asking again", e.message);
                     if self.hold(self.t.attach_retry, false).is_some() {
-                        // The tab let go while its session was being looked for: nothing here to close.
+                        // The tab let go while its session was being looked for: a close waits with the remembered
+                        // ones until the host has its tabs back (rule 2078).
                         return Err(Step::Ended);
                     }
                     self.kept.clear();
@@ -1689,6 +1776,10 @@ impl Worker {
         let mut link: Box<dyn Link> = match self.connector.connect(&self.spec.machine) {
             Ok(l) => {
                 watch_of(&self.watch).new_link(Instant::now());
+                // The machine is there again: it hears the closes it missed (rule 2078).
+                if let Some(c) = &self.closes {
+                    c.reached(&self.spec.machine);
+                }
                 Box::new(Watched {
                     link: l,
                     watch: Arc::clone(&self.watch),
@@ -1842,11 +1933,7 @@ impl Worker {
                     log::info!("remote.attach not yet ({}), trying again", e.message);
                     if let Some(how) = self.hold(self.t.attach_retry, false) {
                         if how == Leaving::Close {
-                            let _ = link.call(
-                                Method::RemoteClose,
-                                json!({"tab": tab}),
-                                self.t.end_call,
-                            );
+                            self.close_there(link, Some(tab));
                         }
                         return Some(Step::Ended);
                     }
@@ -2118,6 +2205,52 @@ impl Worker {
                     Err(err)
                 }
             },
+            // Rule 2111: one call, never sent again, and nothing at all once it is late.
+            Errand::Answer {
+                id,
+                kind,
+                key,
+                until,
+                done,
+            } => {
+                let fail = |why: String, unsure: bool| Err(KeyFail { why, unsure });
+                if Instant::now() > until {
+                    done(fail("the link was too slow".into(), false));
+                    return Ok(());
+                }
+                let intents: Vec<Intent> = input_batches(&[key]).into_iter().flatten().collect();
+                match link.call(
+                    Method::RemoteInput,
+                    json!({"tab": tab, "intents": intents_json(&intents), "question": {"id": id, "kind": kind}}),
+                    self.t.call,
+                ) {
+                    Ok(v) if v["typed"].as_u64() == Some(intents.len() as u64) => {
+                        done(Ok(()));
+                        Ok(())
+                    }
+                    Ok(_) => {
+                        done(fail("the other machine did not type it".into(), false));
+                        Ok(())
+                    }
+                    Err(LinkError::Refused(r)) => {
+                        // Another refusal (its window did not answer in time) says nothing about the key.
+                        let sure = [code::NOT_FOUND, code::NO_TAB, code::BAD_PARAMS];
+                        done(fail(r.message.clone(), !sure.contains(&r.code.as_str())));
+                        if r.code == code::NO_TAB {
+                            Err(LinkError::Refused(r))
+                        } else {
+                            Ok(())
+                        }
+                    }
+                    Err(err) => {
+                        done(fail(
+                            "the link broke, so it is unknown whether the last key was typed".into(),
+                            true,
+                        ));
+                        Err(err)
+                    }
+                }
+            }
             // Rule 1581: the host's own runner compacts; this end only asks and hears its word.
             Errand::Compact { done } => {
                 match link.call(Method::RemoteCompact, json!({"tab": tab}), self.t.call) {
@@ -2177,11 +2310,7 @@ impl Worker {
                 self.status.attached();
             }
             if let Some(how) = out.leaving {
-                let m = match how {
-                    Leaving::Close => Method::RemoteClose,
-                    Leaving::Detach => Method::RemoteDetach,
-                };
-                let _ = link.call(m, json!({"tab": tab}), self.t.end_call);
+                self.let_go(link, tab, how);
                 return Step::Ended;
             }
             let mut busy = false;
