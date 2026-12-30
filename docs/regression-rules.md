@@ -7019,17 +7019,17 @@ Claude account in use whose usage is not turned off, and also in the two cases o
 or a tab that stopped on a usage limit needs a reading); at other times no thread starts, and never under `cfg(test)`
 (tests inject a fetcher); an answer that comes after it stopped is dropped. Held by
 `off_means_no_worker_and_a_restart_keeps_the_floor` (`usage_api.rs`), `the_account_is_asked_only_while_the_card_shows`
-and `a_failed_try_says_why_and_a_late_answer_is_dropped` (`quickview_tests.rs`). 1409. **Claude Code's token is
-read-only and goes only into one request header.** Flare reads `claudeAiOauth.accessToken` (and `expiresAt`) from
-`<CLAUDE_CONFIG_DIR or ~/.claude>/.credentials.json`, on macOS from the keychain item "Claude Code-credentials" first,
-and never refreshes, writes, logs, prints or stores it. It lives in `usage_api::Token` (its `Debug` says
-`Token(hidden)`, no `Display`) only for the request, and is sent only as `Authorization: Bearer` to
-`https://api.anthropic.com/api/oauth/usage` with no redirect followed. Failures are unit variants (no serde or ureq
-error text is ever formatted, since it can quote the input), and `main` wraps the logger in `usage_api::NoRawHttpLog`,
-which drops `ureq_proto`'s debug and trace records (raw request bytes) whatever `RUST_LOG` says. An expired token is
-never sent. Held by `raw_http_traces_never_reach_the_log`, `the_token_never_appears_in_any_debug_or_error`,
-`an_expired_or_missing_login_makes_no_call`, `the_token_is_read_unless_missing_or_expired` and
-`the_request_carries_the_token_only_in_its_header` (`usage_api.rs`).
+and `a_failed_try_says_why_and_a_late_answer_is_dropped` (`quickview_tests.rs`).
+1409. **Claude Code's token is read-only and goes only into one request header.** Flare reads
+`claudeAiOauth.accessToken` (and `expiresAt`) from `<CLAUDE_CONFIG_DIR or ~/.claude>/.credentials.json`, on macOS from
+the keychain item "Claude Code-credentials" first, and never refreshes, writes, logs, prints or stores it. It lives in
+`usage_api::Token` (its `Debug` says `Token(hidden)`, no `Display`) only for the request, and is sent only as
+`Authorization: Bearer` to `https://api.anthropic.com/api/oauth/usage` with no redirect followed. Failures are unit
+variants (no serde or ureq error text is ever formatted, since it can quote the input), and `main` wraps the logger in
+`usage_api::NoRawHttpLog`, which drops `ureq_proto`'s debug and trace records (raw request bytes) whatever `RUST_LOG`
+says. An expired token is never sent. Held by `raw_http_traces_never_reach_the_log`,
+`the_token_never_appears_in_any_debug_or_error`, `an_expired_or_missing_login_makes_no_call`,
+`the_token_is_read_unless_missing_or_expired` and `the_request_carries_the_token_only_in_its_header` (`usage_api.rs`).
 
 1410. **The account is asked every 2 minutes at most, backs off, and never twice within 60 s.** At once when switched on
 or when the card appears, then every 120 s; when the popover, the account menu or Settings > Accounts opens and the
@@ -10264,10 +10264,10 @@ is dropped. Readings stay in memory. Native: `AccountsHub::limits_step`, `limits
 `a_changed_login_drops_the_old_reading` (`accounts_page.rs`),
 `the_account_menu_asks_and_shows_what_is_left_only_while_it_is_open` (`quickview_tests.rs`),
 `the_accounts_page_shows_what_is_left_and_asks_only_while_it_shows` (`ui_tests/settings_live.rs`) and
-`a_held_pace_keeps_its_floor_and_back_off_on_another_clock` (`usage_api.rs`). Source: the owner, 2026-12-25. 1872.
-**Pace is words only.** Beside a limit's detail in the quick view's popover: "runs out early" when the used share is
-larger than the share of the window that had passed at the reading, else "will last". Nothing with no reset time or no
-window length (a Codex window whose length was not given), in the first 5 percent of the window, on a reading over 5
+`a_held_pace_keeps_its_floor_and_back_off_on_another_clock` (`usage_api.rs`). Source: the owner, 2026-12-25.
+1872. **Pace is words only.** Beside a limit's detail in the quick view's popover: "runs out early" when the used share
+is larger than the share of the window that had passed at the reading, else "will last". Nothing with no reset time or
+no window length (a Codex window whose length was not given), in the first 5 percent of the window, on a reading over 5
 minutes old, or at 100%. Each limit has its own time of reading: a status line, which gives no model limits, never makes
 a model limit look newly read. Pace never changes a colour, the card or the card's accessible name. Native: `pace` and
 `limit_parts` (`quick_items.rs`), `NamedLimit::span` and `NamedLimit::read_at` (`usage_feed.rs`). Held by
