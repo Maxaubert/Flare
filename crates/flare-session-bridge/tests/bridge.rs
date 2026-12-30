@@ -212,6 +212,8 @@ fn real_children_and_orphans_are_refused() {
     };
     let starter_pid = starter.id();
     let _ = starter.wait();
+    // Its handle too: the pid stays taken while one is open.
+    drop(starter);
     let deadline = Instant::now() + Duration::from_secs(10);
     let orphan = loop {
         let found = live_parents()
@@ -225,7 +227,15 @@ fn real_children_and_orphans_are_refused() {
         assert!(Instant::now() < deadline, "the orphan never showed");
         std::thread::sleep(Duration::from_millis(50));
     };
-    let why = live_refusal(orphan, me);
+    // An ended process can stand in the list for a moment more. The orphan is then still under this test, which is a
+    // refusal too, so only the words are waited for: an answer that serves it ends the wait and fails.
+    let why = loop {
+        let why = live_refusal(orphan, me);
+        if why.as_deref() != Some(UNDER_FLARE) || Instant::now() >= deadline {
+            break why;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
     let _ = Command::new("taskkill")
         .args(["/F", "/PID", &orphan.to_string()])
         .stdout(Stdio::null())

@@ -2,8 +2,9 @@
 //! the real one does (a ring with a start, `gap` when a viewer asks for what fell out of it). No ssh, no other machine.
 
 use super::*;
+use crate::remote_closes::{self, Closes};
 use flare_ctl::remote::parse_intents;
-use flare_term::remote_pty::FolderFile;
+use flare_term::remote_pty::{FolderFile, KeyFail};
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::sync::Mutex;
@@ -91,12 +92,23 @@ struct HostState {
     full_pieces: u32,
     /// Rule 1581: the word `remote.compact` answers, or None for an older host that does not know it.
     compact_says: Option<&'static str>,
+    /// Rule 2111: the question the last `remote.input` named, and a host whose tab no longer asks it.
+    question: Option<Value>,
+    question_gone: bool,
     /// Rule 1613: the host's Flare is paused: its serve process answers every call `unavailable`.
     paused: bool,
     /// Rule 1616: the system the host's hello names (None: an older host), and the agent its status names in every
     /// tab (None: claude).
     os: Option<Os>,
     agent: Option<&'static str>,
+    /// The link breaks once under this call, before the host sees it.
+    break_on: Option<Method>,
+    /// The next `remote.input` calls are refused with these codes, one each, and type nothing.
+    input_refusals: Vec<&'static str>,
+    /// The host's grid when another viewer sized it: a mouse event below it is dropped, as the real host drops it.
+    grid: Option<(u64, u64)>,
+    /// The next `remote.resize` is refused.
+    refuse_size: bool,
 }
 
 #[derive(Clone, Default)]
@@ -245,6 +257,10 @@ impl FakeHost {
             }
             Method::RemoteInput => {
                 st.input_at.push(Instant::now());
+                st.question = p.get("question").cloned();
+                if st.question.is_some() && st.question_gone {
+                    return Err(CtlError::new(code::NOT_FOUND, "no longer asked"));
+                }
                 if st.no_mouse
                     && p["intents"]
                         .as_array()
@@ -253,8 +269,19 @@ impl FakeHost {
                     // What an older host's `parse_intents` answers, and it types nothing of the call.
                     return Err(CtlError::new(code::BAD_PARAMS, "no intent is called mouse"));
                 }
+                if !st.input_refusals.is_empty() {
+                    let c = st.input_refusals.remove(0);
+                    return Err(CtlError::new(c, "not now"));
+                }
                 let intents = parse_intents(p.get("intents"))?;
-                let n = intents.len();
+                let grid = st.grid;
+                let n = intents
+                    .iter()
+                    .filter(|i| match (i, grid) {
+                        (Intent::Mouse(m), Some((_, rows))) => u64::from(m.row) < rows,
+                        _ => true,
+                    })
+                    .count();
                 if let Some(after) = st.echo_after {
                     let mut said = Vec::new();
                     for i in &intents {
@@ -276,8 +303,14 @@ impl FakeHost {
                 Ok(json!({"typed": n}))
             }
             Method::RemoteResize => {
+                if std::mem::take(&mut st.refuse_size) {
+                    return Err(CtlError::new(code::UNAVAILABLE, "not now"));
+                }
                 let (c, r) = (p["cols"].as_u64().unwrap(), p["rows"].as_u64().unwrap());
                 st.tabs.get_mut(&tab).ok_or_else(no_tab)?.sizes.push((c, r));
+                if st.grid.is_some() {
+                    st.grid = Some((c, r));
+                }
                 Ok(json!({"cols": c, "rows": r}))
             }
             Method::RemoteDetach => {
@@ -466,6 +499,14 @@ impl Link for FakeLink {
         if epoch != self.epoch {
             return Err(LinkError::Down("the link broke".into()));
         }
+        {
+            let mut st = lk(&self.host);
+            if st.break_on == Some(m) {
+                st.break_on = None;
+                st.epoch += 1;
+                return Err(LinkError::Down("the link broke under the call".into()));
+            }
+        }
         if !latency.is_zero() {
             std::thread::sleep(latency / 2); // sync-ok: test code only, the line's way there
         }
@@ -578,7 +619,18 @@ fn rig_seen_on(
     timing: Timing,
     pc: bool,
 ) -> Rig {
-    let sp = RemoteSpawner::new(
+    rig_kept(host, live, timing, pc, None)
+}
+
+/// A rig whose closes are remembered in `closes` (rule 2078).
+fn rig_kept(
+    host: FakeHost,
+    live: flare_term::remote_pty::RemoteLive,
+    timing: Timing,
+    pc: bool,
+    closes: Option<Arc<Closes>>,
+) -> Rig {
+    let mut sp = RemoteSpawner::new(
         Arc::new(FakeConnector {
             host: host.clone(),
             conns: AtomicU64::new(1),
@@ -586,6 +638,9 @@ fn rig_seen_on(
         timing,
     )
     .on_a_pc(pc);
+    if let Some(c) = closes {
+        sp = sp.with_closes(c);
+    }
     let spec = SpawnSpec {
         exe: String::new(),
         args: Vec::new(),
@@ -769,6 +824,175 @@ fn a_click_while_the_link_is_down_is_never_sent_later() {
     r.live_on();
     std::thread::sleep(Duration::from_millis(50)); // sync-ok: test code only, nothing more may come
     assert_eq!(r.host.typed("h1"), vec![Intent::Text("x".into())]);
+}
+
+/// A paste as the tab writes it.
+fn framed(s: &str) -> String {
+    format!("\x1b[200~{s}\x1b[201~")
+}
+
+/// Rule 224: words taken from the tab together with a size are not lost when the link breaks under the size.
+#[test]
+fn a_paste_taken_with_a_size_the_link_breaks_under_is_sent_after() {
+    let host = FakeHost::default();
+    let mut r = rig_with(host, None);
+    r.live_on();
+    // The worker is inside a call when both come, so it takes them together.
+    lk(&r.host).latency = Duration::from_millis(120);
+    let n = r.host.calls("remote.output");
+    wait_for("a poll", || r.host.calls("remote.output") > n + 1);
+    lk(&r.host).break_on = Some(Method::RemoteResize);
+    r.pty.resize(100, 30).unwrap();
+    r.writer.write_all(framed("blue").as_bytes()).unwrap();
+    wait_for("the break", || lk(&r.host).break_on.is_none());
+    lk(&r.host).latency = Duration::ZERO;
+    wait_for("the paste", || !r.host.typed("h1").is_empty());
+    assert_eq!(r.host.typed("h1"), vec![Intent::Paste("blue".into())]);
+    assert!(r.live.take_unsent().is_empty(), "it was sent");
+}
+
+/// Rules 224 and 1210: the link breaks under the first call of a long take. What follows is the rest of that text and
+/// its Enter: sent alone it would run half of it. None of it goes later, and the window is told of every paste.
+#[test]
+fn nothing_goes_after_the_call_the_link_broke_under_and_its_pastes_are_told() {
+    let mut r = rig();
+    r.live_on();
+    lk(&r.host).break_on = Some(Method::RemoteInput);
+    let long = "x".repeat(MAX_INPUT_BYTES + 10);
+    r.writer
+        .write_all(format!("{}\r{}", framed(&long), framed("blue")).as_bytes())
+        .unwrap();
+    wait_for("the next link", || {
+        lk(&r.host).connects == 2 && r.live.link() == LinkState::Live
+    });
+    r.writer.write_all(b"y").unwrap();
+    let y = Intent::Text("y".into());
+    wait_for("the next key", || r.host.typed("h1").contains(&y));
+    assert_eq!(r.host.typed("h1"), vec![y]);
+    assert_eq!(r.live.take_unsent().concat(), format!("{long}blue"));
+}
+
+/// Rule 1615 with rule 224: words taken together with the new drawing after a silence are kept when the link breaks
+/// under that snapshot.
+#[test]
+fn a_paste_taken_with_a_redraw_the_link_breaks_under_is_sent_after() {
+    let mut r = rig();
+    r.live_on();
+    lk(&r.host).latency = Duration::from_millis(120);
+    let n = r.host.calls("remote.output");
+    wait_for("a poll", || r.host.calls("remote.output") > n + 1);
+    lk(&r.host).break_on = Some(Method::RemoteSnapshot);
+    r.live.want_redraw();
+    r.writer.write_all(framed("blue").as_bytes()).unwrap();
+    wait_for("the break", || lk(&r.host).break_on.is_none());
+    lk(&r.host).latency = Duration::ZERO;
+    wait_for("the paste", || !r.host.typed("h1").is_empty());
+    assert_eq!(r.host.typed("h1"), vec![Intent::Paste("blue".into())]);
+}
+
+/// Rule 224: a host that asks for less haste typed nothing: the call goes again. Any other refusal is told to the
+/// window with the pastes it cost, and never sent again: the host may have typed them after it stopped waiting.
+#[test]
+fn a_refused_paste_is_sent_again_or_told() {
+    let mut r = rig();
+    r.live_on();
+    lk(&r.host).input_refusals = vec![code::RATE_LIMITED];
+    r.writer.write_all(framed("blue").as_bytes()).unwrap();
+    wait_for("the paste", || !r.host.typed("h1").is_empty());
+    assert_eq!(r.host.typed("h1"), vec![Intent::Paste("blue".into())]);
+    assert!(r.live.take_unsent().is_empty());
+
+    lk(&r.host).input_refusals = vec![code::UNAVAILABLE];
+    r.writer.write_all(framed("red").as_bytes()).unwrap();
+    let told = std::cell::RefCell::new(Vec::new());
+    wait_for("the word of it", || {
+        told.borrow_mut().extend(r.live.take_unsent());
+        !told.borrow().is_empty()
+    });
+    assert_eq!(*told.borrow(), ["red"]);
+    assert_eq!(r.host.typed("h1").len(), 1, "never twice");
+}
+
+/// A refused call is no different from a broken one for what comes after it: the rest of the text and its Enter stay.
+#[test]
+fn nothing_goes_after_a_refused_call_of_the_same_take() {
+    let mut r = rig();
+    r.live_on();
+    lk(&r.host).input_refusals = vec![code::UNAVAILABLE];
+    let long = "x".repeat(MAX_INPUT_BYTES + 10);
+    r.writer
+        .write_all(format!("{}\r", framed(&long)).as_bytes())
+        .unwrap();
+    let told = std::cell::RefCell::new(String::new());
+    wait_for("the word of it", || {
+        told.borrow_mut().push_str(&r.live.take_unsent().concat());
+        told.borrow().len() == long.len()
+    });
+    r.writer.write_all(b"y").unwrap();
+    let y = Intent::Text("y".into());
+    wait_for("the next key", || r.host.typed("h1").contains(&y));
+    assert_eq!(r.host.typed("h1"), vec![y]);
+}
+
+/// Rule 224: a paste kept too long for a link that stays down is told to the window as soon as it is dropped.
+#[test]
+fn a_paste_kept_too_long_is_told_while_the_link_is_still_down() {
+    let t = Timing {
+        typing_kept: Duration::from_millis(100),
+        // No second try of the link comes in this test, so only the wait itself can tell.
+        backoff_min: Duration::from_secs(60),
+        backoff_max: Duration::from_secs(60),
+        ..fast()
+    };
+    let mut r = rig_timed(FakeHost::default(), None, t);
+    r.live_on();
+    lk(&r.host).refuse = true;
+    r.host.cut();
+    wait_for("the link down", || r.live.link() == LinkState::Down);
+    r.writer.write_all(framed("blue").as_bytes()).unwrap();
+    let told = std::cell::RefCell::new(Vec::new());
+    wait_for("the word of it", || {
+        told.borrow_mut().extend(r.live.take_unsent());
+        !told.borrow().is_empty()
+    });
+    assert_eq!(*told.borrow(), ["blue"]);
+    assert!(r.host.typed("h1").is_empty());
+}
+
+/// A host that refuses the size a dropped press sends keeps its link: a click never costs a reconnect.
+#[test]
+fn a_refused_size_after_a_dropped_press_keeps_the_link() {
+    let mut r = rig();
+    r.live_on();
+    {
+        let mut st = lk(&r.host);
+        st.grid = Some((80, 10));
+        st.refuse_size = true;
+    }
+    r.writer.write_all(b"\x1b[<0;5;20M").unwrap();
+    wait_for("the size again", || !lk(&r.host).refuse_size);
+    r.writer.write_all(framed("blue").as_bytes()).unwrap();
+    let blue = Intent::Paste("blue".into());
+    wait_for("the paste", || r.host.typed("h1").contains(&blue));
+    assert_eq!(lk(&r.host).connects, 1, "the link never dropped");
+}
+
+/// Another viewer of the session gave the host's tab a smaller grid: the host drops a press below it without an error.
+/// This tab's size goes again, so the next click lands. The press itself is never sent twice.
+#[test]
+fn a_press_the_host_dropped_sends_this_tabs_size_again() {
+    let mut r = rig();
+    r.live_on();
+    lk(&r.host).grid = Some((80, 10));
+    let sizes = lk(&r.host).tabs["h1"].sizes.len();
+    r.writer.write_all(b"\x1b[<0;5;20M\x1b[<0;5;20m").unwrap();
+    wait_for("the size again", || {
+        lk(&r.host).tabs["h1"].sizes.len() > sizes
+    });
+    assert_eq!(lk(&r.host).grid, Some((80, 24)));
+    let typed = r.host.typed("h1").len();
+    std::thread::sleep(Duration::from_millis(60)); // sync-ok: test code only, nothing more may come
+    assert_eq!(r.host.typed("h1").len(), typed);
 }
 
 /// Rule 1317: a dragged mouse sends at most one motion call each `MOTION_GAP`, and the pointer's last place always
@@ -1807,6 +2031,60 @@ fn the_link_speaks_the_remote_protocol_over_a_stdio_wire() {
 
 // ---- remote sessions PR 4: the host's status of the tab ----
 
+/// The "Reconnecting" chip follows the link, so the window is woken when the link breaks, when it is live again and when
+/// the session ends; the tries of a link that is down are quiet. This host has no `remote.status`, so nothing else wakes
+/// the window.
+#[test]
+fn the_window_is_woken_as_the_link_breaks_returns_and_ends() {
+    let host = FakeHost::default();
+    let woke = Arc::new(AtomicU64::new(0));
+    let w2 = Arc::clone(&woke);
+    let live = flare_term::remote_pty::RemoteLive::new(None, 0, None);
+    let sp = RemoteSpawner::new(
+        Arc::new(FakeConnector {
+            host: host.clone(),
+            conns: AtomicU64::new(1),
+        }),
+        fast(),
+    )
+    .with_wake(Arc::new(move || {
+        w2.fetch_add(1, Ordering::SeqCst);
+    }));
+    let spec = SpawnSpec {
+        exe: String::new(),
+        args: Vec::new(),
+        cwd: "/work/p".into(),
+        env: Vec::new(),
+        cols: 80,
+        rows: 24,
+        remote: Some(RemoteSpec {
+            machine: "mac".into(),
+            folder: "/work/p".into(),
+            resume: None,
+            past: None,
+            live: live.clone(),
+        }),
+    };
+    let _pty = sp.spawn(&spec).unwrap();
+    let woken = || woke.load(Ordering::SeqCst);
+    wait_for("the link", || {
+        live.link() == LinkState::Live && woken() == 1
+    });
+    assert_eq!(live.lives(), 1);
+    lk(&host).refuse = true;
+    host.cut();
+    wait_for("the wake of the break", || woken() == 2);
+    assert_ne!(live.link(), LinkState::Live);
+    std::thread::sleep(Duration::from_millis(100)); // sync-ok: test code only, some tries go by
+    assert_eq!(woken(), 2, "the tries are quiet");
+    lk(&host).refuse = false;
+    wait_for("the wake of the new link", || woken() == 3);
+    assert_eq!((live.link(), live.lives()), (LinkState::Live, 2));
+    lk(&host).tabs.remove("h1");
+    wait_for("the wake of the end", || woken() == 4);
+    assert_eq!(live.link(), LinkState::Ended);
+}
+
 /// Rule 294: the link polls `remote.status`, hands the window a change of its own host tab's words and wakes it; the
 /// same words again are no news, and a reconnect hands them on once more (the hub applies only a new word).
 #[test]
@@ -2014,6 +2292,50 @@ fn a_compact_errand_asks_the_host_and_types_nothing() {
     lk(&r.host).compact_says = Some("busy");
     r.live.send_errand(Errand::Compact { done });
     assert_eq!(answer(&slot), Ok("busy".to_string()), "the link stayed up");
+}
+
+/// Rule 2111: a key of a plugin's answer goes as one call that names its question; the host's refusal is told and the link
+/// stays up; one that is late, or that the link never gets to, is dropped and never typed later.
+#[test]
+fn an_answer_key_is_sent_once_or_not_at_all() {
+    let r = rig();
+    r.live_on();
+    let send = |after: Duration, late: bool| {
+        let slot: Arc<Mutex<Option<Result<(), KeyFail>>>> = Arc::default();
+        let s = Arc::clone(&slot);
+        let now = Instant::now();
+        r.live.send_errand(Errand::Answer {
+            id: "q1".into(),
+            kind: "choice".into(),
+            key: RemoteIntent::Text("2".into()),
+            until: if late {
+                now.checked_sub(after).unwrap()
+            } else {
+                now + after
+            },
+            done: Box::new(move |r| *s.lock().unwrap() = Some(r)),
+        });
+        wait_for("the key's fate", || slot.lock().unwrap().is_some());
+        slot.lock().unwrap().clone().unwrap()
+    };
+    assert_eq!(send(Duration::from_secs(5), false), Ok(()));
+    assert_eq!(r.host.calls("remote.input"), 1);
+    assert_eq!(
+        lk(&r.host).question.take(),
+        Some(json!({"id": "q1", "kind": "choice"}))
+    );
+    assert!(matches!(
+        send(Duration::from_millis(1), true),
+        Err(KeyFail { unsure: false, .. })
+    ));
+    assert_eq!(r.host.calls("remote.input"), 1, "a late key is dropped");
+    lk(&r.host).question_gone = true;
+    assert!(matches!(
+        send(Duration::from_secs(5), false),
+        Err(KeyFail { unsure: false, .. })
+    ));
+    assert_eq!(r.host.calls("remote.input"), 2);
+    assert_eq!(r.host.calls("remote.attach"), 1, "the link stayed up");
 }
 
 /// Rule 304: files go to the host in chunks under the name it keeps, then their host paths, as the host quoted them,
@@ -3170,4 +3492,298 @@ fn an_open_a_restoring_host_refuses_goes_again_with_its_id() {
     assert_eq!(opens.len(), 2);
     assert_eq!(opens[0]["open_id"], opens[1]["open_id"]);
     assert_eq!(lk(&r.host).tabs.len(), 1);
+}
+
+// ---- rule 2078: a close the host did not hear is told later ----
+
+/// The remembered closes over the fake host, trying again every few ms.
+fn closes_at(dir: &Path, host: &FakeHost) -> Arc<Closes> {
+    Closes::new(
+        dir,
+        Arc::new(FakeConnector {
+            host: host.clone(),
+            conns: AtomicU64::new(1000),
+        }),
+        remote_closes::Times {
+            own_link: Duration::from_secs(5),
+            first: Duration::from_millis(20),
+            longest: Duration::from_millis(80),
+            call: Duration::from_secs(1),
+            open_may_land: Duration::from_secs(120),
+        },
+    )
+}
+
+/// A host with one session, `h3`, that open id `o-1` made.
+fn host_with_o1() -> FakeHost {
+    let host = FakeHost::default();
+    {
+        let mut st = lk(&host);
+        st.next = 3;
+        st.tabs.insert("h3".into(), HostTab::default());
+        st.open_ids.insert("o-1".into(), "h3".into());
+    }
+    host
+}
+
+fn o1(host_tab: Option<&str>) -> flare_term::remote_pty::RemoteLive {
+    flare_term::remote_pty::RemoteLive::new(host_tab.map(str::to_string), 0, Some("o-1".into()))
+}
+
+/// What the window does with a close: written down, then the pty ends.
+fn close(r: &mut Rig, c: &Closes) {
+    c.add("mac", "o-1", r.live.host_tab().is_some());
+    r.pty.kill();
+}
+
+/// The case of 2026-12-28: the host started again and could not be reached while its tabs were closed on the other PC.
+#[test]
+fn a_tab_closed_while_its_host_was_away_ends_there_once_it_is_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host_with_o1();
+    let c = closes_at(dir.path(), &host);
+    c.start(Vec::new());
+    let mut r = rig_kept(host, o1(Some("h3")), fast(), true, Some(Arc::clone(&c)));
+    r.live_on();
+    lk(&r.host).refuse = true;
+    r.host.restart();
+    wait_for("the link down", || r.live.link() == LinkState::Down);
+    close(&mut r, &c);
+    wait_for("the worker's end", || r.live.link() == LinkState::Ended);
+    std::thread::sleep(Duration::from_millis(100)); // sync-ok: test code only, some tries that fail
+    assert_eq!(c.pending().len(), 1, "no try reached the host");
+    assert!(lk(&r.host).tabs.contains_key("h4"), "it still runs there");
+    lk(&r.host).refuse = false;
+    wait_for("the close", || lk(&r.host).closed == ["h4"]);
+    wait_for("the end of the list", || c.pending().is_empty());
+}
+
+/// Flare quit before the host was back: the next run tells it.
+#[test]
+fn a_close_not_delivered_goes_out_after_a_restart_of_this_flare() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host_with_o1();
+    lk(&host).refuse = true;
+    let c = closes_at(dir.path(), &host);
+    // Never started: the quit alone writes it.
+    c.add("mac", "o-1", true);
+    c.flush();
+    lk(&host).refuse = false;
+    let again = closes_at(dir.path(), &host);
+    again.start(Vec::new());
+    wait_for("the close", || lk(&host).closed == ["h3"]);
+    wait_for("the end of the list", || again.pending().is_empty());
+    again.flush();
+    let third = closes_at(dir.path(), &host);
+    third.add("mac", "o-9", true);
+    third.flush();
+    assert_eq!(third.pending().len(), 1, "o-1 is not in the file any more");
+}
+
+/// A saved close never ends the session of a tab that is open here.
+#[test]
+fn a_tab_open_here_wins_over_a_remembered_close() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host_with_o1();
+    let c = closes_at(dir.path(), &host);
+    c.add("mac", "o-1", true);
+    c.add("mac", "o-2", true);
+    c.flush();
+    let again = closes_at(dir.path(), &host);
+    again.start(vec!["o-1".into()]);
+    wait_for("o-2 told", || {
+        host.calls("remote.find") == 1 && again.pending().is_empty()
+    });
+    assert!(lk(&host).tabs.contains_key("h3"));
+    assert_eq!(host.calls("remote.close"), 0);
+}
+
+/// The quit and a link that breaks write nothing down, and nothing ends.
+#[test]
+fn a_quit_or_a_broken_link_ends_no_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host_with_o1();
+    let c = closes_at(dir.path(), &host);
+    c.start(Vec::new());
+    let mut r = rig_kept(host, o1(Some("h3")), fast(), true, Some(Arc::clone(&c)));
+    r.live_on();
+    r.host.cut();
+    wait_for("a second link", || lk(&r.host).connects >= 2);
+    r.live_on();
+    r.pty.leave();
+    wait_for("the worker's end", || r.live.link() == LinkState::Ended);
+    std::thread::sleep(Duration::from_millis(100)); // sync-ok: test code only
+    assert!(c.pending().is_empty());
+    assert_eq!(r.host.calls("remote.close"), 0);
+    assert!(lk(&r.host).tabs.contains_key("h3"));
+}
+
+/// A host that still brings its tabs back says `unavailable`: the close waits for it, on the closed tab's own link too.
+#[test]
+fn a_close_while_the_host_restores_its_tabs_is_told_when_they_are_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host_with_o1();
+    lk(&host).find_not_yet = u32::MAX;
+    let c = closes_at(dir.path(), &host);
+    c.start(Vec::new());
+    let mut r = rig_kept(host, o1(Some("h-old")), fast(), true, Some(Arc::clone(&c)));
+    wait_for("the look for it", || r.host.calls("remote.find") >= 1);
+    close(&mut r, &c);
+    wait_for("the worker's end", || r.live.link() == LinkState::Ended);
+    assert_eq!(c.pending().len(), 1);
+    lk(&r.host).find_not_yet = 0;
+    wait_for("the close", || lk(&r.host).closed == ["h3"]);
+}
+
+/// The open's answer was lost, so the tab never knew its host tab: its close still ends what the open made.
+#[test]
+fn a_close_after_a_lost_open_answer_ends_the_session_it_made() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = FakeHost::default();
+    lk(&host).lose_open_answers = 1;
+    let slow = Timing {
+        backoff_min: Duration::from_secs(2),
+        ..fast()
+    };
+    let c = closes_at(dir.path(), &host);
+    c.start(Vec::new());
+    let mut r = rig_kept(host, o1(None), slow, true, Some(Arc::clone(&c)));
+    wait_for("the link down", || r.live.link() == LinkState::Down);
+    assert_eq!(r.live.host_tab(), None);
+    close(&mut r, &c);
+    wait_for("the close", || lk(&r.host).closed == ["h1"]);
+    wait_for("the end of the list", || c.pending().is_empty());
+}
+
+/// "Not there" is not believed yet for an open that was never answered: it can still land on the host.
+#[test]
+fn an_open_that_lands_after_its_close_is_ended_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = FakeHost::default();
+    let c = closes_at(dir.path(), &host);
+    c.start(Vec::new());
+    c.add("mac", "o-1", false);
+    c.free("o-1");
+    wait_for("some looks", || host.calls("remote.find") >= 2);
+    assert_eq!(c.pending().len(), 1);
+    {
+        let mut st = lk(&host);
+        st.tabs.insert("h3".into(), HostTab::default());
+        st.open_ids.insert("o-1".into(), "h3".into());
+    }
+    wait_for("the close", || lk(&host).closed == ["h3"]);
+}
+
+/// The link breaks under the close itself.
+#[test]
+fn a_close_the_link_broke_under_is_told_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host_with_o1();
+    let c = closes_at(dir.path(), &host);
+    c.start(Vec::new());
+    let slow = Timing {
+        poll_max: Duration::from_secs(1),
+        poll_min: Duration::from_secs(1),
+        ..fast()
+    };
+    let mut r = rig_kept(host, o1(Some("h3")), slow, true, Some(Arc::clone(&c)));
+    r.live_on();
+    // The worker waits for its next poll: the first call over the dead link is the close.
+    std::thread::sleep(Duration::from_millis(50)); // sync-ok: test code only
+    r.host.cut();
+    close(&mut r, &c);
+    wait_for("the close", || lk(&r.host).closed == ["h3"]);
+    wait_for("the end of the list", || c.pending().is_empty());
+}
+
+/// Seven tabs closed at once while the host was away go over one link.
+#[test]
+fn many_closes_for_one_machine_go_over_one_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = FakeHost::default();
+    {
+        let mut st = lk(&host);
+        for i in 0..7 {
+            st.tabs.insert(format!("h{i}"), HostTab::default());
+            st.open_ids.insert(format!("o-{i}"), format!("h{i}"));
+        }
+        st.tabs.insert("h-other".into(), HostTab::default());
+    }
+    let c = closes_at(dir.path(), &host);
+    for i in 0..7 {
+        c.add("mac", &format!("o-{i}"), true);
+    }
+    c.flush();
+    let again = closes_at(dir.path(), &host);
+    again.start(Vec::new());
+    wait_for("the end of the list", || {
+        again.pending().is_empty() && lk(&host).closed.len() == 7
+    });
+    assert_eq!(lk(&host).connects, 1);
+    assert!(
+        lk(&host).tabs.contains_key("h-other"),
+        "only what was closed"
+    );
+}
+
+/// A tab whose link reaches the machine lets the waiting closes go at once.
+#[test]
+fn a_link_that_reaches_the_machine_sends_the_waiting_closes_now() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host_with_o1();
+    lk(&host).refuse = true;
+    let c = Closes::new(
+        dir.path(),
+        Arc::new(FakeConnector {
+            host: host.clone(),
+            conns: AtomicU64::new(1000),
+        }),
+        remote_closes::Times {
+            first: Duration::from_secs(600),
+            ..remote_closes::Times::default()
+        },
+    );
+    c.start(Vec::new());
+    c.add("mac", "o-1", true);
+    c.free("o-1");
+    lk(&host).refuse = false;
+    let other = flare_term::remote_pty::RemoteLive::new(None, 0, Some("o-2".into()));
+    let r = rig_kept(host, other, fast(), true, Some(Arc::clone(&c)));
+    wait_for("the close", || lk(&r.host).closed == ["h3"]);
+    r.live_on();
+}
+
+/// An older host gives a tab id again after a restart: a late close by id could end another session, so none goes.
+#[test]
+fn an_older_host_is_never_told_late_by_tab_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host_with_o1();
+    lk(&host).no_find = true;
+    let c = closes_at(dir.path(), &host);
+    c.start(Vec::new());
+    c.add("mac", "o-1", true);
+    c.free("o-1");
+    wait_for("the end of the list", || c.pending().is_empty());
+    assert_eq!(host.calls("remote.close"), 0);
+}
+
+/// The host is asked without starting a Flare there.
+#[test]
+fn a_quiet_link_never_starts_a_flare_on_the_host() {
+    let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let ssh = v(&["ssh", "--", "pc", "cmd /c \"C:\\f.exe\" --serve-remote"]);
+    assert_eq!(
+        no_start_argv(&ssh, false),
+        v(&[
+            "ssh",
+            "--",
+            "pc",
+            "cmd /c \"C:\\f.exe\" --serve-remote --no-start"
+        ])
+    );
+    let own = v(&["flare", "--serve-remote"]);
+    assert_eq!(
+        no_start_argv(&own, true),
+        v(&["flare", "--serve-remote", "--no-start"])
+    );
 }

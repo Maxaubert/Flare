@@ -206,12 +206,16 @@ fn platform_base() -> PathBuf {
     flare_win::paths::local_app_data().unwrap_or_else(std::env::temp_dir)
 }
 
-/// The neighbour apps' models folder, `%LOCALAPPDATA%\` plus Prism Terminal's dictation folder (O14, Q9). Flare only reads it, to
-/// link in a model that matches the catalogue's size and SHA-256; nothing is written there.
-pub fn neighbour_root() -> PathBuf {
+/// The neighbour apps' model folders under `%LOCALAPPDATA%`, in the order they are asked: Prism Terminal's dictation
+/// folder (O14, Q9), then Flare Browser's speech folder. Both keep a model as `models\<id>.bin`. Flare only reads them,
+/// to link in a model that matches the catalogue's size and SHA-256; nothing is written there.
+pub fn neighbour_roots() -> Vec<PathBuf> {
     let base = std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from);
-    // Spelled in pieces so no Flare source holds the other product's name whole (tests/names.rs).
-    base.join(["Pri", "smDictation"].concat())
+    vec![
+        // Spelled in pieces so no Flare source holds the other product's name whole (tests/names.rs).
+        base.join(["Pri", "smDictation"].concat()),
+        base.join("FlareBrowser").join("speech"),
+    ]
 }
 
 /// A clock in milliseconds (epoch), injectable so progress and the memo are testable.
@@ -491,13 +495,16 @@ impl Store {
         self.inner.gpu_engine_dir()
     }
 
-    /// O14: for each model not installed here whose twin in `other_root` matches the catalogue's size
-    /// and SHA-256, hard-link it (a copy across volumes). Returns the ids reused. Never writes there.
-    pub fn reuse_models_from(&self, other_root: PathBuf) -> Receiver<Vec<String>> {
+    /// O14: for each model not installed here whose twin in one of `other_roots` matches the catalogue's size
+    /// and SHA-256, hard-link it (a copy across volumes). The first root with a good twin wins. Returns the ids
+    /// reused. Never writes there.
+    pub fn reuse_models_from(&self, other_roots: Vec<PathBuf>) -> Receiver<Vec<String>> {
         let (tx, rx) = channel();
         let inner = self.inner.clone();
         thread::spawn(move || {
-            let _ = tx.send(inner.reuse_now(&other_root));
+            // One after the other: a model linked from one root is installed when the next is asked.
+            let ids = other_roots.iter().flat_map(|r| inner.reuse_now(r));
+            let _ = tx.send(ids.collect());
         });
         rx
     }

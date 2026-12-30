@@ -464,9 +464,11 @@ pub enum CtlOp {
         viewer: Option<String>,
     },
     /// `remote.input`: intents the call's thread checked (rule 279), typed into the tab.
+    /// With `question` (its id and kind, rule 2111) only while the tab still shows that question.
     RemoteInput {
         tab: String,
         intents: Vec<flare_term::handle::RemoteIntent>,
+        question: Option<(String, String)>,
     },
     /// `remote.resize`: a clamped size; the remote viewer owns the tab's size from now (rule 282). `viewer` is the
     /// viewer's machine as its link named it, for the host's fitted view (rule 1211); None when the bridge said none.
@@ -3406,8 +3408,22 @@ impl AppDispatcher {
                 Ok(json!({"tab": tab, "detached": true}))
             }
             Method::RemoteInput => {
-                only_fields(params, &["tab", "intents"], "remote.input")?;
+                only_fields(params, &["tab", "intents", "question"], "remote.input")?;
                 let tab = remote_tab(params)?;
+                let question = match params.get("question") {
+                    None | Some(Value::Null) => None,
+                    Some(q) => {
+                        only_fields(q, &["id", "kind"], "the question of remote.input")?;
+                        let word = |k: &str| {
+                            q[k].as_str()
+                                .filter(|w| !w.is_empty() && w.len() <= 40)
+                                .map(str::to_string)
+                        };
+                        Some(word("id").zip(word("kind")).ok_or_else(|| {
+                            CtlError::new(code::BAD_PARAMS, "question needs its id and kind")
+                        })?)
+                    }
+                };
                 let intents = remote::parse_intents(params.get("intents"))?;
                 self.spend_surface(
                     format!("remote.input:{tab}"),
@@ -3427,7 +3443,11 @@ impl AppDispatcher {
                         }
                     })
                     .collect();
-                self.ask(CtlOp::RemoteInput { tab, intents })
+                self.ask(CtlOp::RemoteInput {
+                    tab,
+                    intents,
+                    question,
+                })
             }
             Method::RemoteResize => {
                 only_fields(params, &["tab", "cols", "rows"], "remote.resize")?;
@@ -7648,6 +7668,9 @@ mod tests {
             json!({"tab": "t1", "intents": [{"paste": "x".repeat(70 * 1024)}]}),
             json!({"intents": [{"text": "a"}]}),
             json!({"tab": "t1", "intents": [{"text": "a"}], "raw": "x"}),
+            json!({"tab": "t1", "intents": [{"text": "1"}], "question": "q1"}),
+            json!({"tab": "t1", "intents": [{"text": "1"}], "question": {"id": "q1"}}),
+            json!({"tab": "t1", "intents": [{"text": "1"}], "question": {"id": "q1", "kind": "choice", "x": 1}}),
         ] {
             assert_eq!(
                 code_of(d.call(&c, Method::RemoteInput, bad.clone())),

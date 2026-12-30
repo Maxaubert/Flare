@@ -46,7 +46,7 @@ import { CodeRun } from "code_ink.slint";
 import { FilesRow } from "files.slint";
 import { PlanRow } from "plan.slint";
 import { RemoteConvoLine, RemoteConvoView } from "remote_convo.slint";
-import { PreviewChip } from "devchip.slint";
+import { PreviewChip, ReconnectingChip } from "devchip.slint";
 import { PanelLauncher, LauncherRow } from "launcher.slint";
 import { UpdateChip, UpdateWindow, UpdateBridge, UpdateChipPreview, UpdateWindowPreview, StagedToast } from "update.slint";
 
@@ -673,6 +673,12 @@ export component AppWindow inherits Window {
     out property <length> preview-chip-w: preview-chip.width;
     out property <length> preview-chip-h: preview-chip.height;
     callback preview-chip-clicked();
+    // The tab in front lost its link to the computer it runs on: the "Reconnecting" chip shows.
+    in property <bool> reconnecting;
+    out property <length> reconnecting-x: reconnecting-chip.absolute-position.x;
+    out property <length> reconnecting-y: reconnecting-chip.absolute-position.y;
+    out property <length> reconnecting-w: reconnecting-chip.width;
+    out property <length> reconnecting-h: reconnecting-chip.height;
     // A remote tab's fitted conversation view (remote sessions PR 7): shown over the terminal while the other machine
     // sizes the live terminal; its lines and the machine's name; a click (or, in Rust, a key) takes the terminal back.
     in property <bool> rconvo-open;
@@ -1116,6 +1122,8 @@ export component AppWindow inherits Window {
     callback quick-account-add();
     // A logo's tooltip, which goes above it (rule 1590).
     callback quick-ai-tip(string, length, length, length, length, TipKind);
+    // A recent folder's tooltip on the start screen, which goes right of its row (rule 2085).
+    callback start-tip(string, length, length, length, length, TipKind);
     // The popover is open only while its card shows: a layout switch, a collapse or the switch going off closes it.
     property <bool> quick-pop-open: root.quick-open && root.side-mode && sb.quick-visible;
     out property <bool> quick-visible: root.side-mode && sb.quick-visible;
@@ -1468,6 +1476,8 @@ export component AppWindow inherits Window {
     out property <length> start-w: start-screen.width;
     out property <length> start-h: start-screen.height;
     out property <int> start-word-step: start-screen.word-step;
+    // The top of its New terminal row: the tests find the rows from it.
+    out property <length> start-new-y: start-screen.new-y;
     out property <length> menu-panel-x: menu.panel-x;
     out property <length> menu-panel-y: menu.panel-y;
     out property <length> menu-w: menu.panel-w;
@@ -2117,6 +2127,18 @@ export component AppWindow inherits Window {
                             tip(a, b, c, d, e, tk) => { root.tip-request(a, b, c, d, e, tk); }
                             clicked => { root.preview-chip-clicked(); }
                         }
+                        // The "Reconnecting" chip, in the same corner: left of the Preview chip, or under it where the
+                        // terminal is too narrow for both, and under the find bar, which covers the corner.
+                        reconnecting-chip := ReconnectingChip {
+                            property <bool> under-find: root.find-open && !(root.find-in-drawer && root.drawer-shown);
+                            property <bool> with-preview: root.preview-chip-label != "" && !self.under-find;
+                            property <length> beside: preview-chip.x - Px.snap(8px) - self.width;
+                            property <bool> fits: self.beside >= 10px;
+                            x: self.with-preview && self.fits ? self.beside
+                                : parent.width - self.width - (root.launcher-shown ? Px.snap(10px + 26px + 8px) : Px.snap(20px));
+                            y: Px.snap(self.under-find ? 48px : (self.with-preview && !self.fits ? 8px + 26px + 6px : 8px));
+                            shown: root.reconnecting;
+                        }
                         // The panel launcher, over the terminal's top right (rule 1384). Only its button and its open
                         // menu take the pointer.
                         launcher := PanelLauncher {
@@ -2429,7 +2451,7 @@ export component AppWindow inherits Window {
                         place-picked(p) => { root.place-picked(p); }
                         settings => { root.start-settings(); }
                         github => { root.start-github(); }
-                        tip(a, b, c, d, e, tk) => { root.tip-request(a, b, c, d, e, tk); }
+                        tip(a, b, c, d, e, tk) => { root.start-tip(a, b, c, d, e, tk); }
                     }
 
                     // Command help (M7 Task 43) and the find bar share the top right of the page by
