@@ -855,6 +855,7 @@ fn switched_after_a_reading(ago: i64) -> Fx {
         crate::auto_switch::Reading {
             five_hour: Some(34),
             weekly: Some(56),
+            ..Default::default()
         },
     ));
     let asked = |id: &str| {
@@ -978,6 +979,7 @@ fn with_limits(f: &Fx) -> Arc<crate::accounts::FakeIo> {
         crate::auto_switch::Reading {
             five_hour: Some(34),
             weekly: Some(56),
+            ..Default::default()
         },
     ));
     io.use_fails.lock().unwrap().push((

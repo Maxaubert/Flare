@@ -662,7 +662,10 @@ mod tests {
         };
         let on = auto_of(AccountsInfo::default());
         assert!(!on.off && on.tap);
-        assert_eq!(on.sub, "Moves Claude to another account at its limit.");
+        assert_eq!(
+            on.sub,
+            "Switches Claude at its limit. Stopped tabs continue."
+        );
         let off = auto_of(AccountsInfo {
             auto_off: true,
             ..AccountsInfo::default()

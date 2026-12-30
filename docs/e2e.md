@@ -240,6 +240,7 @@ Gated, each with its reason in `mac_gate.rs` (`flare-e2e --list` prints it):
 | Scenarios | Why |
 |---|---|
 | webPanel, webVideo, webNoRuntime, webEngineRestart, agentBrowser, agentCoveredClick, mcpBrowser, miniApp, diagram, mcpDiagram, pluginBrand, modsSample, pluginFill, devPreview, model, webLogins, webPageSize, webBotChecks (opt-in) | Mac port not written (phase 8): they drive the WebView2 controller; the Mac web panel is CEF, which runs only from the `Flare.app` bundle, and its scenarios are still to write |
+| remoteAnswer | Windows only: a test plugin's background page answers the form; on a Mac a plugin page is CEF, which runs only from the `Flare.app` bundle |
 | updateWindow, updateGuard, updateNotes, clickInstall | Mac port not written (phase 8): they drive Velopack's Windows install and swap; the Mac update is a whole-bundle swap |
 | dictation, dictationPage, dictationParakeet, dictateAnywhere, dictateTwoCopies | Mac port not written (phase 7): they drive the speech host processes, WASAPI and the Right Alt hook; Mac dictation is still to write |
 | dpiMatrix, monitorMove | Windows only: cmd.exe tabs through WM_DPICHANGED at the eight Windows scale steps and per-monitor moves; a Mac's backing scale is 1 or 2, per screen, and the runner has one 1x display |
@@ -424,6 +425,12 @@ line, text this file wrote). A's `agent.state` shows the tab working, then askin
 notification and B's none (rules 295, 1304); then A shows its own finished mark. A quits and starts again without the open:
 the restored tab attaches, B's status still says `done`, and after 4 s A shows no finished mark and no notification
 (rule 294).
+
+`remoteAnswer` (`tools/e2e/src/scenarios/remote.rs`, rule 2111, Windows only) runs the same two Flares with a test plugin
+on in A's profile (`input`, `tabs`, `sessions`; a background page). In A's remote tab the stand-in agent runs a script that
+draws a form of three questions and reports it through the built `flare-mcp` (build it too). The plugin answers it from
+`tabs.list` alone: one option, two ticks, typed words, Submit; the script prints what it got. Then a permission prompt has
+no digest, the plugin's answer to it is `unavailable`, and no key reaches the script.
 
 `remoteOpen` (`tools/e2e/src/scenarios/remote.rs`, remote sessions PR 5, Windows only for now) launches only A, with
 `machines.json` (machine `loop`) in its profile and `FLARE_E2E_REMOTE_COMMAND` set to `flare --serve-remote

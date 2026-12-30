@@ -17,6 +17,9 @@ use crate::quick_items::FRESH_FOR_S;
 use crate::usage_api::Failure;
 use crate::{AppWindow, QuickAccount};
 
+/// A tab and the number of prompts its hooks have reported: one turn of it.
+pub(super) type Turn = (String, u64);
+
 /// How long the account toast shows (rule 1667).
 pub(super) const ACCOUNT_TOAST_MS: u64 = 8_000;
 /// What a Claude tab that does not read the live login counts as being on, with the live switch on (rules 1662 and
@@ -144,6 +147,12 @@ impl AppCtl {
         };
         let e = hub.borrow_mut().on_msg(m);
         self.accounts_effect(e);
+        self.auto_switch_notes();
+        // The readings the automatic switch waited for, or the switch itself: with every tab stopped nothing else wakes
+        // the window to go on with it.
+        if self.auto_poll {
+            self.claude_step();
+        }
     }
 
     pub(super) fn accounts_effect(&mut self, e: Effect) {
@@ -208,7 +217,32 @@ impl AppCtl {
         if moved && let Some(r) = crate::claude_relay::running() {
             r.switched();
         }
-        self.account_switched("claude");
+        let relay = (self.accounts.as_ref()).is_some_and(|h| h.borrow().relay_on());
+        // Not moved by a switch by itself: another Flare on this computer made `to` live first.
+        let by_itself = auto && from != to;
+        // The tabs that stopped at the limit go on only after a switch by itself.
+        let go = if by_itself {
+            // With the relay a tab takes the new login only after its settle time.
+            let after = if relay {
+                crate::accounts_page::READINGS_WAIT_S
+            } else {
+                crate::auto_msg::AFTER_SWITCH_S
+            };
+            let stopped = self.limit_tabs.len();
+            let go = self.limit_tabs_go_on(to, after);
+            auto_switch_crumb("switched", &[("tabs", go), ("stopped", stopped)]);
+            self.account_follows("claude");
+            go
+        } else {
+            self.account_switched("claude");
+            0
+        };
+        if moved || by_itself {
+            self.limit_refused.clear();
+            self.limit_turns = (self.session_ids())
+                .map(|id| (id.to_string(), self.hub.prompt_hooks(id)))
+                .collect();
+        }
         self.account_moves_switch(to);
         if quiet || from == to {
             return;
@@ -220,9 +254,13 @@ impl AppCtl {
             let h = hub.borrow();
             (h.claude_name(from), h.claude_name(to))
         };
-        let relay = hub.borrow().relay_on();
         let text = if auto {
-            format!("Limit reached on {was}. Switched to {now}.")
+            let tail = match go {
+                0 => String::new(),
+                1 => " 1 tab goes on by itself.".to_string(),
+                n => format!(" {n} tabs go on by themselves."),
+            };
+            format!("Limit reached on {was}. Switched to {now}.{tail}")
         } else if relay {
             let secs = crate::claude_relay::SETTLE.as_secs();
             format!("Switched to {now}. Tabs follow in {secs} s.")
@@ -276,31 +314,53 @@ impl AppCtl {
         if !hub.borrow().live_mode() {
             return;
         }
-        // A tab that follows the live login and whose turn just stopped at the rate limit (Claude's own `rate_limit`
-        // StopFailure, after its retries): a limit seen, and the usage is asked again now (rule 1733). A tab counts
-        // once per stop: one still stopped from before is not seen again.
-        let limited: HashSet<String> = self
-            .model
-            .state
-            .tabs
-            .iter()
-            .filter(|t| {
-                self.hub.failed_kind(&t.id) == Some("rate_limit") && self.tab_on_live_login(&t.id)
-            })
-            .map(|t| t.id.clone())
-            .collect();
-        let new_limit = limited.iter().any(|t| !self.limit_tabs.contains(t));
-        self.limit_tabs = limited;
-        if new_limit {
-            hub.borrow_mut().limit_seen();
-            self.quick.api.poke();
-        }
         let on = flare_settings::agent_prefs::auto_switch_on(&self.deps.prefs);
         // The hub is not held across the redraw `auto_poll_step` may run.
         let several = several_claude(&hub.borrow());
-        self.auto_poll_step(on && several);
-        // The relay fallback's usage headers (rule 1731), only while it runs.
         let relay = hub.borrow().relay_on();
+        self.auto_poll_step(on && several);
+        // A tab that follows the live login and whose turn just stopped at the rate limit (Claude's own `rate_limit`
+        // StopFailure, after its retries): a limit seen, and the usage is asked again now (rule 1733). A turn counts
+        // once: one still stopped from before is not seen again. The sessions other computers opened here run on this
+        // login too.
+        let limited: HashSet<Turn> = self
+            .session_ids()
+            .filter(|id| {
+                self.hub.failed_kind(id) == Some("rate_limit") && self.tab_on_live_login(id)
+            })
+            .map(|id| (id.to_string(), self.hub.prompt_hooks(id)))
+            .collect();
+        // Whether a usage reading may come soon enough to judge a refused call.
+        let mut ask = false;
+        let fresh: Vec<Turn> = limited.difference(&self.limit_tabs).cloned().collect();
+        if !fresh.is_empty() {
+            self.quick.api.poke();
+            ask = (self.quick.api.next_in()).is_some_and(|s| s < crate::auto_switch::JUDGE_S);
+            let why = match (several, on) {
+                (false, _) => "one-account",
+                (true, false) => "off",
+                (true, true) => "limit",
+            };
+            auto_switch_crumb(why, &[("tabs", fresh.len()), ("stopped", limited.len())]);
+        }
+        for turn in fresh {
+            // With the relay a new turn too can end on the old login, until its settle time is over.
+            let ours = !relay && !self.limit_turns.contains(&turn);
+            let fable = self.tab_on_fable(&turn.0);
+            if hub.borrow_mut().limit_seen(fable, ours, ask) {
+                self.limit_refused.insert(turn);
+            }
+        }
+        self.limit_tabs = limited;
+        // Every tab that was refused is in use again, or closed: what it was refused switches nothing later.
+        if !relay && !self.limit_refused.is_empty() {
+            let still = &self.limit_tabs;
+            self.limit_refused.retain(|t| still.contains(t));
+            if self.limit_refused.is_empty() {
+                hub.borrow_mut().limit_gone();
+            }
+        }
+        // The relay fallback's usage headers (rule 1731), only while it runs.
         for seen in relay
             .then(crate::claude_relay::take_seen)
             .unwrap_or_default()
@@ -308,13 +368,18 @@ impl AppCtl {
             let mut h = hub.borrow_mut();
             let (five, week) = seen.percents();
             if five.is_some() || week.is_some() {
-                h.usage_seen(crate::auto_switch::Reading {
-                    five_hour: five,
-                    weekly: week,
-                });
+                h.usage_seen(
+                    crate::auto_switch::Reading {
+                        five_hour: five,
+                        weekly: week,
+                        fable: None,
+                    },
+                    // One call's own numbers judge no other call that was refused.
+                    None,
+                );
             }
             if seen.at_limit() {
-                h.limit_seen();
+                h.limit_seen(false, false, false);
             }
         }
         let e = {
@@ -325,6 +390,22 @@ impl AppCtl {
         if !matches!(e, Effect::Nothing) {
             self.accounts_effect(e);
         }
+        self.auto_switch_notes();
+    }
+
+    /// Why the automatic switch did or did nothing goes to the log: one fixed word each.
+    fn auto_switch_notes(&mut self) {
+        let notes = (self.accounts.as_ref()).map(|h| h.borrow_mut().take_auto_notes());
+        for why in notes.unwrap_or_default() {
+            auto_switch_crumb(why, &[]);
+        }
+    }
+
+    /// The tabs of this window and the sessions other computers opened here.
+    fn session_ids(&self) -> impl Iterator<Item = &str> {
+        let hidden = self.model.hidden().iter().map(|h| h.tab.id.as_str());
+        let tabs = self.model.state.tabs.iter().map(|t| t.id.as_str());
+        tabs.chain(hidden)
     }
 
     /// The usage call runs while switching by itself is on, whatever the quick view shows (rule 1733): with no relay it
@@ -342,7 +423,18 @@ impl AppCtl {
 
     /// A Claude tab whose calls go out on this PC's live login (rule 1733): one that runs here and reads the live login.
     fn tab_on_live_login(&self, id: &str) -> bool {
-        self.tab_runs_here(id) && self.tab_follows_live(id)
+        self.session_runs_here(id) && self.tab_follows_live(id)
+    }
+
+    /// [`AppCtl::tab_runs_here`], or a session another computer opened here: its Claude runs on this computer too.
+    pub(super) fn session_runs_here(&self, id: &str) -> bool {
+        self.tab_runs_here(id) || (self.model.is_hidden(id) && !self.tab_in_wsl(id))
+    }
+
+    fn tab_in_wsl(&self, id: &str) -> bool {
+        self.handle_of(id)
+            .and_then(|h| h.shell_id())
+            .is_some_and(|s| s.to_ascii_lowercase().starts_with("wsl"))
     }
 
     /// A local shell tab (never another machine's), not in WSL (its Claude reads the Linux home).
@@ -353,11 +445,7 @@ impl AppCtl {
             .tabs
             .iter()
             .any(|t| t.id == id && t.kind == TabKind::Shell && t.remote.is_none());
-        let wsl = self
-            .handle_of(id)
-            .and_then(|h| h.shell_id())
-            .is_some_and(|s| s.to_ascii_lowercase().starts_with("wsl"));
-        local && !wsl && !self.hub.is_remote(id)
+        local && !self.tab_in_wsl(id) && !self.hub.is_remote(id)
     }
 
     /// Whether tab `id` reads the live login (rules 1662 and 1734): it follows a switch by itself and is never ended and
@@ -397,13 +485,21 @@ impl AppCtl {
     /// 1410); until its answer, what was last read of it shows when that is at most 5 minutes old, else the dash: the
     /// card has no age to say (the popover's list of accounts has an older one, dim). A pick in the quick view also
     /// moves the open Claude tabs (rule 1544, `quick_account_picked`).
+    ///
+    /// No tab that stopped at the old account's limit goes on after it: only a switch by itself does that.
     pub(super) fn account_switched(&mut self, ai: &str) {
+        if AgentKind::parse(ai) == Some(AgentKind::Claude) {
+            self.auto_msg.limits.cancel_all("account");
+        }
+        self.account_follows(ai);
+    }
+
+    /// The window's side of [`AppCtl::account_switched`] alone.
+    fn account_follows(&mut self, ai: &str) {
         self.accounts_to_host();
         if let Some(kind) = AgentKind::parse(ai) {
             let left = match kind {
                 AgentKind::Claude => {
-                    // The stopped tabs waited for the old account's limit.
-                    self.auto_msg.limits.cancel_all("account");
                     let failed = self.quick.api_last.and_then(Result::err).map(|(f, _)| f);
                     Some((self.quick.api.held(), failed))
                 }
@@ -1291,6 +1387,17 @@ impl AppCtl {
         let e = hub.borrow_mut().add(ai.as_str());
         self.accounts_effect(e);
     }
+}
+
+/// One line in the log about the automatic switch: a fixed word and counts, never a name, an email or an account's id.
+fn auto_switch_crumb(outcome: &'static str, counts: &[(&str, usize)]) {
+    let mut fields = vec![("outcome", crate::diag_ctl::txt(outcome))];
+    fields.extend(
+        counts
+            .iter()
+            .map(|(k, n)| (*k, serde_json::Value::from(*n))),
+    );
+    crate::diag_ctl::crumb("account-auto-switch", &fields);
 }
 
 #[cfg(test)]

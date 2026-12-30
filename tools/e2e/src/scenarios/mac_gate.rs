@@ -9,6 +9,7 @@ pub fn reason(name: &str) -> Option<&'static str> {
 }
 
 const WEB: &str = "Mac port not written (phase 8): these drive the WebView2 controller (its child window, virtual host and controller probes); the Mac web panel is CEF, which runs only from the Flare.app bundle, and its scenarios are still to write";
+const PLUGIN_PAGE: &str = "Windows only: a test plugin's background page answers the form; on a Mac a plugin page is CEF, which runs only from the Flare.app bundle";
 const UPDATE: &str = "Mac port not written (phase 8): these drive Velopack's Windows install and swap; the Mac update is a whole-bundle swap, and its scenarios are still to write";
 const DICTATION: &str = "Mac port not written (phase 7): these drive the Windows speech host processes, the WASAPI seam and the Right Alt keyboard hook; Mac dictation and its scenarios are still to write";
 const DPI: &str = "Windows only: drives cmd.exe tabs through WM_DPICHANGED at the eight Windows scale steps (100 to 300 percent) and per-monitor moves; a Mac has no cmd, its backing scale is 1 or 2 and changes only with the screen, and the runner has one 1x display (a Mac launch at another scale is Slint's override, rule 1114)";
@@ -37,6 +38,7 @@ pub const GATED: &[(&str, &str)] = &[
     ("webLogins", WEB),
     ("webPageSize", WEB),
     ("webBotChecks", WEB),
+    ("remoteAnswer", PLUGIN_PAGE),
     ("updateWindow", UPDATE),
     ("updateGuard", UPDATE),
     ("updateNotes", UPDATE),

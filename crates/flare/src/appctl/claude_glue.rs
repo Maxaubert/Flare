@@ -37,7 +37,8 @@ impl AppCtl {
     /// Claude's screen in this local tab shows something an Enter would answer: a question or permission box, a Remote
     /// Control screen (rule 1799), or the account dialog (an old prompt box can still stand above that one, rule 1623);
     /// or Flare itself types there (rule 1800). Read whatever the mark says, a working tab included: dictation and a
-    /// plugin's message ask here right before they type (rule 1798). A remote tab has the host's mark.
+    /// plugin's message ask here right before they type (rule 1798). A remote tab has the host's mark here; dictation
+    /// reads its mirrored screen too (`dictation_tabs`).
     pub(crate) fn claude_asks_on_screen(&self, id: &str) -> bool {
         if self.hub.is_remote(id) {
             return false;
@@ -58,9 +59,14 @@ impl AppCtl {
     }
 
     /// [`AppCtl::claude_facts`] with what only a line of Flare's own needs: the whole screen asks nothing, and no
-    /// account move has the tab. Read only for such a line, since it reads the screen again.
-    fn line_facts(&self, id: &str) -> TabFacts {
-        let mut f = self.claude_facts(id);
+    /// account move has the tab. Read only for such a line, since it reads the screen again. A session another computer
+    /// opened here takes only the line after a usage limit; the keys typed on that computer count as typed here.
+    fn line_facts(&self, id: &str, line: FixedLine) -> TabFacts {
+        let mut f = if line == FixedLine::Continue && self.model.is_hidden(id) {
+            self.claude_facts_of(id)
+        } else {
+            self.claude_facts(id)
+        };
         if f.claude_here() {
             f.held = self.account_moves.has(id);
             f.asks_nothing = !self.claude_screen_asks(id);
@@ -71,7 +77,7 @@ impl AppCtl {
     /// Flare types `line` into the idle Claude of this tab by itself (rule 2's exception for the automatic messages):
     /// true when the job started. Nothing is typed yet then; `Runner::take_lines_done` says what became of it.
     pub(super) fn claude_say(&mut self, tab: &str, line: FixedLine) -> bool {
-        let f = self.line_facts(tab);
+        let f = self.line_facts(tab, line);
         let now = self.now();
         let acts = self.claude_run.say(&f, line, now);
         let started = !acts.is_empty();
@@ -102,7 +108,7 @@ impl AppCtl {
 
     /// [`AppCtl::claude_facts`] for a tab of this window, a hidden session included (rule 1581: a `remote.compact`
     /// acts on one). A remote tab of this window (a viewer's) has the host's facts instead: [`AppCtl::remote_facts`].
-    fn claude_facts_of(&self, id: &str) -> TabFacts {
+    pub(super) fn claude_facts_of(&self, id: &str) -> TabFacts {
         let shell_here = |t: &flare_tabs::tabs::Tab| {
             t.id == id && t.kind == TabKind::Shell && t.remote.is_none()
         };
@@ -579,15 +585,21 @@ impl AppCtl {
         let mut run = std::mem::take(&mut self.claude_run);
         // A hidden session's Compact (rule 1581) is stepped with its own facts; every other job with a strip tab's.
         let compacting = run.compact_tabs();
-        let lines = run.line_tabs();
+        let lines: Vec<(String, FixedLine)> = run
+            .line_tabs()
+            .into_iter()
+            .filter_map(|id| Some((id.clone(), run.line_of(&id)?)))
+            .collect();
         let acts = run.step(now, &|id| {
-            Some(if lines.iter().any(|l| l == id) {
-                self.line_facts(id)
-            } else if compacting.iter().any(|c| c == id) {
-                self.claude_facts_of(id)
-            } else {
-                self.claude_facts(id)
-            })
+            Some(
+                if let Some((_, line)) = lines.iter().find(|(l, _)| l == id) {
+                    self.line_facts(id, *line)
+                } else if compacting.iter().any(|c| c == id) {
+                    self.claude_facts_of(id)
+                } else {
+                    self.claude_facts(id)
+                },
+            )
         });
         self.claude_run = run;
         self.claude_acts(acts);

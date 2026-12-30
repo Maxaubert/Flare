@@ -263,6 +263,11 @@ by `a_drop_never_reaches_another_tab_that_came_to_the_front` and `a_file_for_ano
 Amended 2026-12-25 (issue #355): a drop on the title row or on the open sidebar is never typed: it opens a tab (rule
 128). Held by `a_drop_on_the_title_row_opens_a_tab_in_every_state`.
 156. **Mouse reports are bytes, not typing, and Shift gives the selection back.** A program that asked for the mouse gets press, release, motion and wheel; a right click still opens the menu; no report marks the tab typed. Shift+wheel on the main screen moves Flare's view instead of a report (rule 1710). Native: `mouse_report.rs`, `TermHandle::write_report`, tests `a_program_that_owns_the_mouse_gets_press_release_and_motion`, `write_report_is_not_typing`. Source: xterm `MouseStateService`; rule 9.
+Since 2026-12-29: While the view is scrolled back, a report names the row of the program's own screen. A row of the
+history is Flare's: no hover or press goes to the program from it, and a drag there selects. A press that the program
+got is always released there. Held by `a_report_from_a_scrolled_view_names_the_programs_own_row`,
+`a_row_of_the_history_is_flares_while_a_program_owns_the_mouse` and
+`a_wheel_report_from_a_scrolled_view_names_the_programs_row`.
 157. **A link click opens http(s) or an allowlisted path and a right click opens nothing; every path is opened through `open_term_path(base, text, ..)`, never by an absolute path from the UI; scans cover the viewport and no pass holds the UI.** Native: `link_target.rs`, `link_scan.rs`, `scan_plan.rs`, tests `any_other_button_opens_nothing`, `a_burst_of_scrollback_is_not_scanned`, `the_count_job_walks_in_slices_and_counts_in_reading_order`. Source: rules 14, 15, 16, 134; two-apps #95.
 Amended 2026-12-25: `click_action` and `is_web_url` still decide first whether a click opens a web address, and which
 one (rule 15). Only then does rule 1866 choose the system browser or the tab's browser panel.
@@ -442,6 +447,10 @@ Native: `crates/flare-dictation/src/{hotkey,keyfeed,keyhook,service}.rs`, `crate
 `ctrl_win_with_shift_already_held_or_added_says_a_modifier_and_never_dictates`,
 `ctrl_win_with_an_extra_modifier_from_the_hook_starts_nothing_and_logs_the_kind` and
 `a_window_press_cancelled_by_an_extra_key_or_modifier_logs_its_kind_only`. Source: Max on his Mac (2026-11-11).
+Since 2026-12-29: Words held for a remote tab are placed by the host's word for its agent, only while its link is up,
+as one paste with no Enter. A send that presses Enter never goes by that word, because it can be seconds old. Held by
+`words_for_an_asking_remote_claude_are_placed_after_the_answer` and
+`a_send_with_an_enter_never_goes_by_the_hosts_word`.
 
 ## Surfaces: the control channel (stage 2)
 
@@ -765,6 +774,14 @@ the toast's close button, a refused delivery, switching off, and quitting. Quitt
 path before the window closes, joined with a blank line, with a 500 ms bound on the clipboard
 (`cancel_quit_and_switch_off_copy_every_held_text_once`, `dictation_ctl.rs`). Other words still waiting when the app quits
 are not covered: the process is ending.
+Since 2026-12-29: This holds for remote tabs too. With no link the words are copied at once ("Not connected. Words
+copied."). Typing taken together with a size or a redraw that the link broke under is sent after the reconnect. A
+paste that the link gives up is told to the window, which copies the dictated words with a toast. A call that the link
+broke under is never sent twice. Held by `words_for_a_tab_with_no_link_are_copied_and_the_note_says_so`,
+`a_paste_taken_with_a_size_the_link_breaks_under_is_sent_after`,
+`a_paste_taken_with_a_redraw_the_link_breaks_under_is_sent_after`, `a_refused_paste_is_sent_again_or_told`,
+`a_paste_kept_too_long_is_told_while_the_link_is_still_down`, `words_the_link_could_not_send_are_copied` and
+`placed_words_the_link_could_not_send_are_copied`.
 
 ## Agent claims and background work
 
@@ -3807,6 +3824,10 @@ before the view returns. Native: `tab_host.rs` (`viewer_typed`, `note_viewer_typ
 Note 2026-11-19 (rules 1302, 1303): only a hidden session can be sized by a viewer now, and it is never in the host's
 front, so the host's own fitted view (rules 1211, 1212) can no longer stand; its two window flow tests were removed with
 that, and the code goes in the remote-on-opener plan's PR 3 (rule 1309).
+Since 2026-12-29: A call that the link broke under, or that the host refused, ends its take. Nothing after it is sent,
+because it can be the rest of a cut text or its Enter. A refusal for the rate is tried again first. Held by
+`nothing_goes_after_the_call_the_link_broke_under_and_its_pastes_are_told` and
+`nothing_goes_after_a_refused_call_of_the_same_take`.
 
 1213. **A remote tab's Preview chip opens through an ssh tunnel, its folder joins the recent folders with its machine,
 its snapshot keeps the host's colours, and a dropped folder is copied whole.** Owner approved 2026-11-13. (1) A remote
@@ -4252,7 +4273,8 @@ exit for a closed tab, the refresh saved the smaller strip and the session-end f
 (proven from `diag.jsonl`, 2026-11-14). Now the session-end window sets a process-wide mark on `WM_QUERYENDSESSION`
 and clears it on a cancelled `WM_ENDSESSION` (`wParam == 0`). A shell that ends while the mark is set, or with exit
 code `0x40010004`, closes no tab: the controller holds the tabs (`session_hold`), saves and writes the strip as it
-stands once, and no refresh saves the tabs again for the rest of the run. Unlike `ended` the hold leaves the quit's
+stands once, and no refresh saves the tabs again until 2 minutes have passed with no session ending (another app
+refused the shutdown); then the hold is released and the tabs are saved again (2026-12-29). Unlike `ended` the hold leaves the quit's
 own end of life armed. A refresh also saves nothing while the mark is set. A person's own exit (code 0 or any
 other) outside a session end still closes the tab. macOS: Flare answers the quit at a log out at once and ends
 before the system ends its shells, so the order is not known to bite there; the shared controller code still reads
@@ -4260,8 +4282,8 @@ before the system ends its shells, so the order is not known to bite there; the 
 when a log out is cancelled, so the mark runs out by itself). Native: `flare_win::session_end::{session_ending,
 DBG_TERMINATE_PROCESS}`, `AppCtl::hold_for_session_end`, the guarded `HostEvent::Exited` arm and `refresh`. Held by
 `shells_the_session_end_kills_keep_every_tab_in_tabs_json`, `a_plain_exit_while_the_session_ends_keeps_the_list`,
-`a_plain_exit_outside_a_session_end_closes_the_tab_and_saves_the_smaller_list`, `exit_closes_the_tab_without_asking`
-and `query_end_session_is_never_a_veto`. Source: diag.jsonl of the 2026-11-14 restart.
+`a_plain_exit_outside_a_session_end_closes_the_tab_and_saves_the_smaller_list`, `exit_closes_the_tab_without_asking`,
+`a_cancelled_shutdown_leaves_nothing_false` and `query_end_session_is_never_a_veto`. Source: diag.jsonl of the 2026-11-14 restart.
 
 ## Machine pairing (2026-11-14)
 
@@ -5342,7 +5364,8 @@ Ctrl+Shift+T does the same for a closed Claude tab with no session named (rule 1
 `claude` with the current-folder search off, and zsh, bash and fish get the marker in `FLARE_RESUME_ID` and run plain
 `claude` (rule 1133); no text of the marker reaches a command line. The hub treats it as a Claude start
 (`agent_of_resume`), holds no session for it until the hooks name one, and, like a resume, counts the tab as touched,
-so its first paint is not new work (rule 38). Native: `flare_tabs::restore::{SavedTab::session, plan_restore_with,
+so its first paint is not new work (rule 38). A session goes with its agent, but `tabs.json` keeps both for 2 minutes
+when nothing says that the person ended it (rule 2092). Native: `flare_tabs::restore::{SavedTab::session, plan_restore_with,
 SESSION_NEW}`, `TabModel::set_session`, `AppCtl::session_to_save`, `flare_agent::resume::claude_session_used`,
 `sessions.rs` `ClaudeSessionLookup::used`. Held by `the_session_key_round_trips_and_old_files_still_read`,
 `a_tab_resumes_its_own_used_session_and_an_unused_one_comes_back_blank`,
@@ -5551,6 +5574,9 @@ input as UTF-8). Elsewhere it is one raw byte, as a legacy program reads it, and
 The viewer's decode_typing reads the form its own machine's encoder writes. Held by
 `the_default_report_past_column_94_is_utf8_for_conpty_and_one_byte_elsewhere` (mouse_report.rs and wheel.rs),
 `a_mouse_report_decodes_to_a_mouse_intent` and `every_mouse_report_round_trips_through_the_encoder`.
+Since 2026-12-29: The host drops a press outside its own grid with no error and counts what it typed. The tab then
+sends its size again, never the press. A refused size keeps the link. Held by
+`a_press_the_host_dropped_sends_this_tabs_size_again` and `a_refused_size_after_a_dropped_press_keeps_the_link`.
 
 1324. **A pulse on screen leaves evidence in the diagnostics log: a row or the frame's geometry that flips and back
 is logged.** Max, 2026-11-20, a screenshot of Claude Code's status line: "the shell flickering is not fixed these
@@ -8542,7 +8568,9 @@ conversations cross accounts from then on (rule 1602), also where an older Flare
 was saved and could not be resumed (Claude ended before anything was typed in its tab, or said "No conversation found with session ID", it never showed within the
 restore's grace, or its file was not found) stays in `tabs.json` with the tab, at the bare shell and under a Claude that
 has named none, also once the person ended that one; a session a Claude names, or another agent, takes its place. A
-Claude the person ended in a tab with no failed resume leaves no session, as before. Claude's words matter only when a key
+Claude the person ended in a tab with no failed resume leaves no session, as before. One that left with no sign of the
+person stays saved for 2 minutes (rule 2092). A Codex or agy that left such a tab is saved in place of the kept session
+for that time. Claude's words matter only when a key
 was typed during the resume: should they change, the session goes with the Claude in that case. A kept session that another
 tab is in goes from the first one: one conversation is never resumed in two tabs. A folder under `accounts/<ai>/` that no
 account is listed for is deleted once no tab's shell names it: those found at start, and the place of a deleted one a
@@ -8915,11 +8943,12 @@ the owner is not certain nothing is touched. Logs carry an
 
 1666. **"Switch account at the limit" (Settings > Accounts, off by default).** At 100% of the 5-hour or weekly window of
 the account in use (the usage API's reading, or the relay's `anthropic-ratelimit-unified-*` headers with the relay
-fallback; what it reads by default is rule 1733), or a call refused for the limit, the first signed-in account in the table's order under 100% on both is made live; one whose use cannot
-be read is tried last; none with room: "All accounts are at their limit." once. At least 5 minutes between two such
-switches. For this switch the others' use is read every 10 minutes with their own parked logins, only while it is on. No
-thresholds and no reorder list (Max, 2026-12-16). Held by `auto_switch.rs`'s tests,
-`at_the_limit_the_next_account_with_room_takes_over` and `with_no_room_anywhere_it_says_so_once`.
+fallback; what it reads by default is rule 1733), or a call refused for the limit, the first signed-in account in the
+table's order under 100% on both is made live; one whose use cannot be read is tried last; none with room: "All accounts
+are at their limit." once. At least 5 minutes between two such switches. For this switch the others' use is read every
+10 minutes with their own parked logins, only while it is on. No thresholds and no reorder list (Max, 2026-12-16). Held
+by `auto_switch.rs`'s tests, `at_the_limit_the_next_account_with_room_takes_over` and
+`with_no_room_anywhere_it_says_so_once`.
 Amended 2026-12-25 (audit 475-51): A clock that steps back never holds the reads of the other accounts, the 5 minutes
 between two switches or the wait after a switch for longer than their own time. Held by
 `a_clock_that_steps_back_holds_nothing_for_longer_than_its_interval`.
@@ -8936,16 +8965,26 @@ whoever asked, so the account is tried last; the popover keeps the older reading
 `a_use_reads_as_the_automatic_switch_reads_it`, `the_debug_of_a_use_or_a_failure_holds_no_token` (`account_limits.rs`)
 and `a_failed_try_takes_an_old_reading_from_the_automatic_switch` (`accounts_page.rs`).
 Amended 2026-12-25 (rule 1862): The account switch goes before an automatic message. Nothing is typed while a live
-switch runs or waits, or while the other accounts are being read (`switch_pending`), and any change of the Claude
-account ends every wait. Once a reading after the reset shows room, the refused call from before it is forgotten
-(`limit_over`), so it never switches the account later. Held by `the_account_switch_goes_first_and_cancels_the_wait` and
-`a_continued_stop_never_switches_the_account_later`.
+switch runs or waits, or while the other accounts are being read (`switch_pending`), and a change of the Claude account
+by hand ends every wait. After a switch by itself the stopped tabs go on (rule 1862). Once a reading after the reset
+shows room, the refused call from before it is forgotten (`limit_over`), so it never switches the account later. Held by
+`the_account_switch_goes_first_and_cancels_the_wait` and `a_continued_stop_never_switches_the_account_later`.
+Amended 2026-12-30: An account that the automatic switch left at its limit counts as spent until a reading shows room,
+until its known reset, or for 5 hours when the reset is not known. So an account that cannot be read is no way back. A
+tab stopped on Fable needs an account with room for Fable; Fable's limit alone, with no such tab stopped, switches
+nothing. When another Flare on the computer made the new account live first, the switch counts as this Flare's own, and
+what the old account was refused is forgotten. Held by `an_account_left_at_its_limit_is_no_way_back_before_its_reset`,
+`two_refused_accounts_are_not_switched_back_and_forth`, `a_fable_stop_looks_for_room_for_fable` and
+`a_switch_that_another_flare_made_first_leaves_the_old_limit_behind`.
 
 1667. **The switch toast and the credit.** After a pick: "Switched to <account>. Tabs follow on their next message."
-(rule 1730; "Tabs follow in 35 s." with the relay fallback) with Undo (back to the account before); after a switch by itself: "Limit reached on <account>. Switched to <account2>." with Undo; the
-StagedToast look and spot (mockup B1, `docs/mockups/2026-12-16-live-switch/index.html`), gone after 8 s. Settings >
-About says "Live account switching is based on Hats by Filip Sushko (github.com/zyuzka/hats), MIT licence."; `NOTICE`
-holds the licence. Held by `a_live_switch_never_ends_a_relay_tab_and_moves_an_old_one_once` and
+(rule 1730; "Tabs follow in 35 s." with the relay fallback) with Undo (back to the account before); after a switch by
+itself: "Limit reached on <account>. Switched to <account2>." with Undo, and when stopped tabs go on it ends with "1 tab
+goes on by itself." or "2 tabs go on by themselves."; the StagedToast look and spot (mockup B1,
+`docs/mockups/2026-12-16-live-switch/index.html`), gone after 8 s. Settings > About says "Live account switching is
+based on Hats by Filip Sushko (github.com/zyuzka/hats), MIT licence."; `NOTICE` holds the licence. Held by
+`after_the_account_switch_the_stopped_tab_goes_on_once`,
+`a_live_switch_never_ends_a_relay_tab_and_moves_an_old_one_once` and
 `about_is_the_card_the_version_pill_and_the_slint_badge`.
 
 1668. **A live login is parked only under its real owner (review, 2026-12-16).** A switch finds the owner of the live
@@ -9448,14 +9487,15 @@ clock as now)." Add to Held by: `a_clock_that_steps_back_never_holds_the_watch`.
 
 1733. **Switching by itself reads the usage call, a tab's `rate_limit` stop and a spent status line, not the relay's
 headers.** While "Switch account at the limit" is on (with two or more Claude accounts) the OAuth usage call runs every
-2 minutes whatever the quick view shows, and its reading is the account in use's. A Claude tab that reads the live
-login and whose turn stops with Claude's `rate_limit` StopFailure (after Claude's own retries) is a call refused for
-the limit, once per stop: a tab still stopped after a switch never counts for the new account. A status line at 100%
-only asks the usage call again (its numbers are that tab's last call's, maybe the old login's). Lost against the relay:
-the per-call `anthropic-ratelimit-unified-*` reading, so a limit is normally seen within 2 minutes (longer while the
-usage call backs off, and a reading in the 45 s after a switch is dropped) or at the first refused turn, and a 429
-that Claude's retries hide. Only local, non-WSL tabs that read the live login count (a remote machine's or WSL's
-Claude is on another login). Held by `without_the_relay_the_usage_call_switches_at_the_limit`,
+2 minutes whatever the quick view shows, and its reading is the account in use's. A Claude tab that reads the live login
+and whose turn stops with Claude's `rate_limit` StopFailure (after Claude's own retries) is a call refused for the
+limit, once per stop: a tab still stopped after a switch never counts for the new account. A status line at 100% only
+asks the usage call again (its numbers are that tab's last call's, maybe the old login's). Lost against the relay: the
+per-call `anthropic-ratelimit-unified-*` reading, so a limit is normally seen within 2 minutes (longer while the usage
+call backs off, and a reading in the 45 s after a switch is dropped) or at the first refused turn, and a 429 that
+Claude's retries hide. Only non-WSL tabs whose Claude runs on this computer and reads the live login count, the sessions
+that another computer opened here too (WSL's Claude is on another login). A tab that shows a session of another computer
+is that computer's. Held by `without_the_relay_the_usage_call_switches_at_the_limit`,
 `a_rate_limit_stop_switches_by_itself_once`, `switching_by_itself_keeps_the_usage_call_running` and
 `the_usage_calls_answer_at_the_limit_switches_by_itself`.
 Amended 2026-12-25 (rule 1862): The usage call also runs, whatever the quick view shows, while "Continue after a usage
@@ -9463,6 +9503,13 @@ limit" is on and a stopped tab needs a reading: until its reset time is known (3
 reset until a reading proves room. Between the two this feature asks nothing. The pace, the 60 s floor and the back-off
 are those of rule 1410. `PRIVACY.md` says so. Held by `no_reading_is_asked_for_between_the_stop_and_the_reset` and
 `a_limited_claude_is_continued_after_the_reset`.
+Amended 2026-12-30: A refused call can be a short limit of the server, so the usage is asked again at once and that
+reading decides: room in both limits means no switch. A usage call that began before the stop does not judge it. With no
+reading in 70 s, or a failed one, the refused call counts as the limit. The log gets `account-auto-switch` with one
+fixed word and counts, never a name, an email or an account's id. Held by
+`a_refused_call_is_judged_by_the_reading_after_it`, `a_short_limit_of_the_server_switches_nothing`,
+`a_reading_asked_for_before_the_stop_does_not_judge_it`, `an_idle_window_switches_by_its_timer_when_no_reading_comes`
+and `a_fable_stop_is_not_lost_to_a_reading_that_lags`.
 
 1734. **A tab moves the old way only when it does not read the live login.** By default a Claude tab with no
 `CLAUDE_CONFIG_DIR` and no relay address of its own follows a switch and is never ended; one with a Claude folder, or
@@ -9895,6 +9942,10 @@ held for the same tab. Held by `held_words_wait_again_when_the_box_cannot_be_rea
 `a_late_answer_of_an_ended_delivery_never_touches_the_next_one` (`held.rs`),
 `a_cancel_stops_a_delivery_that_is_out_and_its_late_answer_leaves_newer_words_alone` and
 `held_words_wait_while_claudes_box_cannot_be_read_or_codex_still_works` (`dictation_ctl.rs`).
+Since 2026-12-29: Words held for a remote tab wait while its link is down and are copied when its session ends. When
+the host names no agent they are copied, and the note does not say that the agent ended. Held by
+`held_words_wait_for_the_link_of_a_remote_tab`, `held_words_are_copied_when_the_remote_session_ends` and
+`a_host_that_names_no_agent_gets_nothing_typed_and_the_words_are_copied`.
 
 1651. **Dictation types into an agent only through its measured prompt reader.** Claude keeps its own box check (a timed
 Enter when no box can be read, as before); Codex and agy are typed into only when `read_prompt` with their `AgentPrompt`
@@ -9928,6 +9979,10 @@ session is not known, or an agent dictation does not know) gets nothing pasted i
 ("Question still open. Words copied."). Held by `dictation_sees_a_question_on_claudes_screen_before_the_mark_does`
 (`ui_tests/agent_flows/stage7_flows.rs`) and `an_asking_claude_with_no_session_copies_the_words_and_types_nothing`
 (`dictation_ctl.rs`). Source: the open note in the review of PR #414, closed while merging it, 2026-12-20.
+Since 2026-12-29: A remote tab keeps the host's mark, but dictation reads its mirrored screen too, because the host's
+word is late. This raises no mark (rule 289). Held by
+`a_question_on_a_remote_screen_holds_the_words_before_the_mark_says_so` and
+`words_for_the_second_of_two_remote_questions_are_held`.
 
 1800. **Nothing else types into a tab while Flare types its own command there.** A Remote Control job past waiting, and a
 Compact or an End that has typed its word, own the tab until they are done (`AppCtl::flare_types_in`). Before this, a
@@ -10639,6 +10694,14 @@ and is tried again. What must not be forgotten:
       Slint's exact version, and the cast is read again at every Slint update.
     - femtovg wrote its viewport buffer with `create_buffer_init`, which panics in a frame that loses the device
       (`third_party/femtovg/FLARE-PATCH.md`, change 3).
+    - A device can go in the middle of a frame, where the look before the frame cannot see it. So Flare uses a patched
+      wgpu-core (`third_party/wgpu-core/FLARE-PATCH.md`) with two changes. An upload is often the first call to meet the
+      loss, and wgpu-core 30.0.1 unwraps there (`PendingWrites::activate`); the copy reports the loss, the upload does
+      nothing and the device-lost callback starts the recovery. Any other error still panics. wgpu may also see the loss
+      just before Slint asks for the frame's buffer. It said "validation error" then, at which Slint ends its event
+      loop; on Windows the copy says "lost", so Slint skips the frame. Not on macOS, which has no recovery. The copy
+      must have the version that `wgpu` takes: when cargo says that the patch is not used, both faults are back. Held by
+      `crates/flare-render/tests/wgpu_device_loss.rs`.
 Held by `gpu_recovery::tests`, `a_lost_gpu_device_leaves_the_last_frame_to_be_drawn_on_the_next_one`,
 `a_region_stays_mapped_for_a_lost_device_of_the_cpu_adapter` and `no_ring_is_made_on_a_device_the_renderer_let_go`
 (`device_region.rs`),
@@ -11119,22 +11182,25 @@ none. Source: owner, 2026-12-25.
 ## Automatic messages (2026-12-25)
 
 1860. **A line that Flare types by itself goes only into the Claude it is for, at rest, between two looks at the
-processes.** `Runner::say` starts it only where `TabFacts::takes_line` holds: a local tab of this window; Claude there
-in a session known now, never the last one of a Claude that left; not working; no question, permission box, account
-dialog or Remote Control screen; no other job of Flare's and no account move; the shell not at its prompt; the prompt
-box on the screen and empty; no key typed for 10 s (`QUIET_MS`); and the last answer of the process poll says Claude. It
-is never queued and never sends Escape. The words are typed only after a new answer of the poll (asked by name, 5 s at
-most) says Claude again, with the same session and the same counts of typed events and prompts; any change ends it with
-nothing written (`NotTyped`). The Enter needs one more new answer that says Claude, the same session, exactly one typed
-event since (Flare's own words) and a box that shows exactly the line, 5 s at most; if not, no Enter is sent and the
-words stay in the box for the person (`GaveUp`). A key of the person ends the line from the moment it goes to the shell,
-not from its echo: `claude_facts_of` adds the typed events not drained yet (`TermHandle::typed_waiting`). WSL tabs never
-pass, since the poll cannot see Claude there. Held by `a_line_is_typed_only_after_a_fresh_look_that_says_claude`,
-`a_line_goes_nowhere_while_claude_works_asks_or_has_no_box`, `a_line_never_joins_a_draft`,
-`a_key_in_the_last_ten_seconds_holds_a_line_back`, `a_key_typed_during_the_look_ends_the_job_with_nothing_written`,
+processes.** `Runner::say` starts it only where `TabFacts::takes_line` holds: a local tab of this window, or, for the
+line after an account switch only, a session that another computer opened here (keys typed on that computer count as
+typed here); Claude there in a session known now, never the last one of a Claude that left; not working; no question,
+permission box, account dialog or Remote Control screen; no other job of Flare's and no account move; the shell not at
+its prompt; the prompt box on the screen and empty; no key typed for 10 s (`QUIET_MS`); and the last answer of the
+process poll says Claude. It is never queued and never sends Escape. The words are typed only after a new answer of the
+poll (asked by name, 5 s at most) says Claude again, with the same session and the same counts of typed events and
+prompts; any change ends it with nothing written (`NotTyped`). The Enter needs one more new answer that says Claude, the
+same session, exactly one typed event since (Flare's own words) and a box that shows exactly the line, 5 s at most; if
+not, no Enter is sent and the words stay in the box for the person (`GaveUp`). A key of the person ends the line from
+the moment it goes to the shell, not from its echo: `claude_facts_of` adds the typed events not drained yet
+(`TermHandle::typed_waiting`). WSL tabs never pass, since the poll cannot see Claude there. Held by
+`a_line_is_typed_only_after_a_fresh_look_that_says_claude`, `a_line_goes_nowhere_while_claude_works_asks_or_has_no_box`,
+`a_line_never_joins_a_draft`, `a_key_in_the_last_ten_seconds_holds_a_line_back`,
+`a_key_typed_during_the_look_ends_the_job_with_nothing_written`,
 `a_key_that_is_not_drawn_yet_stops_the_enter_of_flares_own_line`, `another_session_or_agent_gets_no_text_and_no_enter`,
 `the_enter_waits_for_the_exact_line_and_a_second_look`, `a_line_that_wrapped_in_a_narrow_box_still_reads_the_same`,
 `a_look_that_never_answers_types_nothing`, `a_hidden_or_remote_tab_gets_no_line`,
+`a_session_of_another_computer_switches_and_goes_on_too`, `a_key_from_the_other_computer_stops_the_line`,
 `typing_prompts_and_looks_are_counted_and_go_with_the_tab`, `no_look_is_asked_for_in_a_wsl_tab`,
 `a_line_of_flares_own_is_typed_between_two_looks_and_holds_the_others_off` and
 `a_line_of_flares_own_never_reaches_the_shell_claude_left`. Not held by a test: Claude's vim NORMAL mode, which shows
@@ -11149,6 +11215,9 @@ Each switch writes and reads only its own key. Held by `both_automatic_messages_
 `each_automatic_message_switch_turns_on_only_its_own_message`,
 `the_page_is_the_quick_view_then_notifications_then_sleep` and `the_automatic_messages_are_found_by_what_they_do`.
 Source: owner, 2026-12-25.
+Amended 2026-12-30: 'Switch account at the limit' (Settings > Accounts, off by default) is a clear yes too: after a
+switch by itself the stopped tabs get the line of rule 1862, also with 'Continue after a usage limit' off. Its sub text
+says so: 'Switches Claude at its limit. Stopped tabs continue.'
 1862. **"Continue after a usage limit" types one fixed line into the Claude that stopped, after a proved reset.** A stop
 is Claude's own `rate_limit` StopFailure in a local, non-WSL Claude tab of this window, in a known session, on the
 account in use. That word can also mean a short limit of the server, so a usage reading made after the stop must show
@@ -11159,18 +11228,28 @@ a readable use that rounds to under 100. A limit missing from the checked readin
 it proves nothing. A later reset moves the wait. The typing is rule 1860's alone. One stop gets one line at most: a line
 that was not typed is tried again after 60 s, one whose words are in the box without the Enter is not. The wait ends for
 good with a new prompt, a key typed while the prompt box was on the screen (a key on Claude's own limit menu does not
-count, and Flare never answers that menu), another session, a change of the Claude account, the switch going off, or
-"Cancel continue" (rule 1720). It is dropped when no reset time is known in 30 minutes, 1 hour after the proof, or 24
-hours after the reset. A stop from before the switch went on, or from before Flare started, is never continued. **At
-most 3 automatic messages in a row go into a tab**, both kinds counted together, then none until something else is typed
-there. The tab's tooltip says what it waits for, or that messages are paused. A wait never holds the 50 ms timer (rule
-153): its own timer, `auto.messages`, looks at least once a minute, and the round after which nothing waits clears it.
-The log gets the tab and one fixed word. Held by the tests of `auto_msg.rs` and `auto_msg_tests.rs`
+count, and Flare never answers that menu), another session, a change of the Claude account by hand, the switch going
+off, or "Cancel continue" (rule 1720). It is dropped when no reset time is known in 30 minutes, 1 hour after the proof,
+or 24 hours after the reset. A stop from before the switch went on, or from before Flare started, is never continued.
+**At most 3 automatic messages in a row go into a tab**, both kinds counted together, then none until something else is
+typed there. The tab's tooltip says what it waits for, or that messages are paused. A wait never holds the 50 ms timer
+(rule 153): its own timer, `auto.messages`, looks at least once a minute, and the round after which nothing waits clears
+it. The log gets the tab and one fixed word. Held by the tests of `auto_msg.rs` and `auto_msg_tests.rs`
 (`a_limited_claude_is_continued_after_the_reset`, `a_reading_that_proves_no_room_keeps_the_tab_waiting`,
 `three_in_a_row_then_none_until_someone_types`, `the_timer_stops_in_the_round_that_ends_the_wait` among them) and
 `only_two_readable_limits_under_100_are_room` (`usage_api.rs`). Not measured: what Claude draws after a real usage
 limit, and which hooks it sends then; with no empty prompt box nothing is typed. Not covered: a Fable limit that cannot
 be read holds no line back. Source: owner, 2026-12-25.
+Amended 2026-12-30: After Flare itself switched the account at the limit, each tab that stopped before the switch and
+was not used since gets the line 10 s after it (45 s with the relay fallback), with no reset and without this setting.
+So does a turn that began before the switch and stops within 45 s after it. One stop still gets one line, whichever of
+the two comes first, and the 3 in a row hold. A switch by hand or an Undo continues nothing. A tab on Fable does not go
+on when the new account has no Fable left. A session that another computer opened here goes on after a switch only,
+never for a reset. Held by `after_the_account_switch_the_stopped_tab_goes_on_once`,
+`a_switch_by_hand_or_an_undo_continues_nothing`, `after_the_account_switch_a_draft_or_a_question_gets_nothing`,
+`a_tab_that_shows_another_computers_session_is_left_alone`,
+`a_fable_tab_stays_stopped_when_the_new_account_has_no_fable_left` and
+`a_switch_that_another_flare_made_first_continues_the_tabs_here`.
 1863. **"Tell the agent about its pull request" types one fixed line into the one idle Claude on the branch, once for
 each event.** The news comes from the GitHub call of rule 1532 and from what `pr_news::Ledger` has not told: failed
 checks (not a draft's) and a merge conflict once per head commit, and a review or comment newer than the last one told.
@@ -12373,7 +12452,7 @@ dialog included), with the host's word for its state. That word can be behind, s
 `busy` there. The Enter waits 1200 ms, since the words show only after a trip there and back. A machine that does not
 answer is `unavailable`, checked again before the Enter. `session.read` gives such a tab's live screen rows as `screen`,
 only while Claude runs there (never a shell's rows or the history), since its transcript is on the other machine.
-`tabs.answer` stays for tabs of this machine only: no hook reports the prompt here. Held by
+`tabs.answer` for such a tab: rule 2111. Held by
 `a_message_goes_to_a_remote_claude` (`mods_tests/plugin_answer.rs`) and `sessions_and_reads_are_shaped_and_capped`
 (`relay.rs`). Source: Max, 2026-12-27.
 
@@ -12432,6 +12511,10 @@ click or a right-click just after "Open here" went to a window that was already 
 card, list and the area behind follow `open`, not what is still drawn. Held by
 `a_window_that_fades_out_lets_every_press_through` (`ui_tests/folder_window.rs`) and the Mac end to end test, which
 right-clicks the new tab at once.
+2085. **A recent folder's tooltip on the start screen is right of its row.** It stood below the row, over the next
+folder (the owner, 2026-12-28). `StartScreen.tip` goes through `start-tip`, which asks for `TipSide::Right`, as a sidebar
+row's does. In a window with no room there it goes left, and below only when neither side has room. Held by
+`a_recent_folders_tip_is_right_of_its_row` (`appctl/tests/tip_tests.rs`).
 
 ## Checked fixes from the Mac audits, 2026-12-28
 
@@ -12470,8 +12553,10 @@ answer, so the next pass reads again; only a file that is new in the list is sta
 2065. **A `.git` file, `commondir` or `HEAD` never sends the git marks to the network.** `find_repo` checks the git
 folder and the common folder with `local_folder` and the volume check (rule 1915) before it reads them; any two
 leading slashes, mixed too, name a server. A `HEAD` ref is followed only when it starts with `refs/` and holds no
-`..`. Held by `a_worktree_whose_git_folder_is_on_a_network_volume_runs_no_git`, `unc_and_verbatim_paths_are_skipped`
-and `a_head_that_names_a_path_is_not_followed` (`git_watch.rs`). Source: issue #478, 2026-12-28.
+`..`. A `commondir` that is there and cannot be read (bytes that are no text) means no repo: git would still follow
+it. Held by `a_worktree_whose_git_folder_is_on_a_network_volume_runs_no_git`, `unc_and_verbatim_paths_are_skipped`,
+`a_commondir_that_cannot_be_read_is_no_repo` and `a_head_that_names_a_path_is_not_followed` (`git_watch.rs`).
+Source: issue #478, 2026-12-28, and a security review, 2026-12-30.
 
 2066. **Windows: what a git or gh run leaves behind ends with the program, before its pipes are read.** Otherwise a
 leftover that holds the pipes keeps the marks worker waiting. Held by
@@ -12569,6 +12654,104 @@ remote tab that resumes on its host or is brought back drop what is typed before
 open with a question, and a key from before it was on the screen must not answer it. Held by
 `typing_never_waits_for_a_tab_that_starts_an_agent`.
 
+2200. **A window whose scale changes and whose pixels do not keeps its layout inside the window.** Slint 1.18.1 takes the
+new scale and keeps the old logical size until a new size comes, and none has to come (a maximised window, a screen that
+wakes at another scale). With the software renderer the next frame at a larger scale ends the app. So
+`scale_guard::follow` tells the main window and the dictation widget their size at the new scale before Slint hears of
+the event, also when the GPU does not draw them. It sets the layout only: a `Resized` of Slint also sizes the
+surface, which can wait for the graphics card without end (rule 2034). In the main window it comes after the saved size is set again. It does
+nothing when `SLINT_SCALE_FACTOR` is set, since Slint does not follow the system then. Held by
+`a_window_whose_scale_alone_changes_is_drawn_at_its_size`. `slint_alone_keeps_the_old_layout` shows the fault in Slint:
+when it fails after an update of Slint, the guard may go.
+2092. **An agent that left with no sign of the person stays saved for 2 minutes.** At a restart Windows ends the
+console programs seconds before it tells Flare (4.8 s in the log of 2026-12-29), and the save in between forgot the
+tab's session. A Claude, Codex or agy that leaves a local tab or a hidden session stays in `tabs.json` with its
+session for 2 minutes, and for as long as the session is ending; the tab itself shows no agent. When its shell ended
+with the session too, in either order, there is no time limit. It is dropped at once when another agent is in the tab,
+the tab closes, or another tab is in that session or keeps it (rule 1609). A sent line, Ctrl+C or Ctrl+D at most 30 s
+before the end means the person ended it, and nothing is kept; a new turn, or any report of its hooks 2 s or more
+after the key, takes that sign back. Once the session's end has begun (the hold stands or the OS says so) no key is
+such a sign: the quit never takes out what the hold saved. An agent seen again with nothing typed since keeps its
+session (a look had missed it). The log says `session-kept` or `session-forgotten` with the reason and the session's
+shape, never its id. Native: `appctl/left_glue.rs`, `TabModel::agent_left`, `AgentHub::ended_by_key`,
+`TermHandle::end_keys`. Held by `a_claude_the_session_end_took_first_comes_back`,
+`a_prompt_sent_just_before_is_no_end`, `a_late_report_does_not_hide_the_persons_end`,
+`an_answer_that_ends_after_the_key_takes_the_sign_back`, `a_key_before_the_hold_takes_no_agent_out`,
+`a_shell_that_ended_with_its_claude_keeps_it_in_either_order`, `a_slow_end_loses_nothing`,
+`a_hidden_session_keeps_its_claude_too`, `what_the_person_ended_stays_ended`, `codex_and_agy_come_back_too`,
+`codex_comes_back_also_over_a_kept_session`, `a_session_another_tab_is_in_is_not_kept`,
+`a_look_that_missed_claude_loses_no_session`, `a_claude_started_again_by_hand_is_saved` (`appctl`
+`keep_session_tests.rs`), `an_agent_that_left_is_saved_until_something_takes_its_place`,
+`an_agent_that_left_and_a_kept_session_never_mix` (`flare-tabs`) and `only_a_line_and_the_end_keys_count_as_an_end`
+(`flare-term`).
+
+## A closed remote tab always ends its session, 2026-12-28
+
+2078. **A close its host did not hear is written down and told later.** Max, 2026-12-28: seven remote agent tabs were
+closed on one PC while the other had just restarted and could not be reached. The link tried once, with a tab id the
+restart had made void, and gave up, so six agents ran on there with no tab on any screen. Now a person's close of a
+remote tab is kept in `remote-closes.json` (beside `tabs.json`) before the link hears of it, and leaves it only when the
+host said that the session is gone. The session is looked up by its open id (`remote.find`, rule 1307), never by a saved
+tab id, and "not there" counts only from `remote.find`, which waits for the host's saved tabs. One worker for all of
+them tries at once when any tab's link reaches the machine, else after 10 s and then twice as long each time, 10 minutes
+at most, and after a restart of this Flare. It never starts a Flare on the host (`--no-start`). Kept 90 days, 500 at
+most. The quit, a broken link and a `tabs.json` that is empty or unreadable write no close, so none of them ends a
+session (rule 288), and a session whose tab is open here is never closed. A host without `remote.find` is told only by
+the tab's own link: it gives tab ids again. No change of the protocol. Native: `crates/flare/src/remote_closes.rs`,
+`remote_link.rs` (`Worker::close_there`, `SshConnector::link`), `appctl/remote_glue.rs` (`note_remote_close`). Held by
+`remote_link::tests` (`a_tab_closed_while_its_host_was_away_ends_there_once_it_is_back` and the ones after it),
+`remote_closes::tests` and `a_closed_remote_tab_is_remembered_and_the_quit_remembers_none`.
+2079. **A speech model another of the owner's apps has is linked, never downloaded twice.** On each switch-on
+`neighbour_roots` gives the folders to ask, in order: Prism's, then Flare Browser's (`FlareBrowser\speech`). They are
+asked one after the other on one worker, a twin with the wrong bytes does not stop the search, and nothing is written in
+them. Held by `reuse_asks_every_neighbour_and_goes_on_after_a_bad_twin` and
+`the_neighbours_are_two_folders_beside_flares_own` (`crates/flare-dictation/tests/store.rs`). Source: the owner,
+2026-12-28.
+2111. **A question on a linked machine is answered from here, a permission prompt never.** The host adds the question of
+each hidden session to `remote.status` as `asks`, what its own `tabs.list` gives (id, kind, words, options, multi), since
+the hooks run there. The viewer reads it again from known fields only, cleaned and capped, its options whole or not at all
+(`pending_question::from_host`). The digest, the plan and every key's result are read off this window's own copy of the
+screen, so a host's word that is a poll behind gives no digest and nothing is pressed. Every check of a local answer stays,
+with a trip's time added: 2 s quiet, about 3.6 s for a key's result, 17 s in all (under the bridge's 20 s a call). A page
+comes over the link in pieces, so a page counts as wrong, or as
+left, only on 4 looks in a row (about 0.5 s). A question whose key was surely not typed, or that got only keys that stay
+on its page, may be answered again; one whose last key has an unknown fate may not. The link
+must be live and not silent before each key, and a key never waits for a link that comes back: it goes as
+`Errand::Answer`, one `remote.input` with the question's id and kind, dropped after 2 s. The host types it only while its
+own pending question and its screen still show that question (the "Submit answers" page counts, though it has no hint of
+keys: `the_forms_submit_page_still_waits`), so a late digit never lands on a permission prompt. The
+answer is told only once the host typed it. `unavailable`, with no digest listed: a permission prompt there, and a host whose older Flare sends
+no `asks`. Held by `a_form_on_a_linked_machine_is_answered_page_by_page`,
+`an_answer_to_a_linked_machine_is_refused_when_it_cannot_be_checked` (`mods_tests/plugin_answer.rs`),
+`a_hosts_question_is_read_again_from_known_fields_only` (`pending_question.rs`) and
+`remote_status_says_the_windows_own_marks_as_words` (`remote_flows.rs`), `an_answer_key_is_sent_once_or_not_at_all`
+(`remote_link_tests.rs`) and the e2e scenario `remoteAnswer`. Source: Max, 2026-12-29.
+2093. **A remote tab whose link is gone says "Reconnecting" in its top right corner.** The chip shows for the tab in
+front once its link was live and has been down or connecting again for 1 s (`RECONNECTING_AFTER_MS`), and goes as soon
+as the link is live again. Not for a first connect, an ended session, a local tab, under the resume skeleton, or for a
+machine that does not respond (its red line, rule 1613, is the one sign). The time counts for every remote tab, so one
+that broke behind the front tab shows the chip at once when picked. Late clicks stay dropped (rule 1317). Native:
+`AppCtl::sync_reconnecting` (`appctl/remote_glue.rs`), `RemoteLive::lives`. Held by the tests in
+`ui_tests/agent_flows/reconnecting.rs`; the skeleton case has no test.
+
+2094. **A remote link wakes the window when it goes live, when it breaks and when it ends, and never at each try.**
+Without the wake of the end a chip that shows would stay. Native: `Worker::wake_window` (`remote_link.rs`). Held by
+`the_window_is_woken_as_the_link_breaks_returns_and_ends`.
+
+2095. **The Reconnecting chip is a sign, not a control.** It has no touch area and no tooltip, so a click on it goes
+to the terminal under it. It stands left of the Preview chip, on a second row where the terminal is too narrow for
+both, and under the terminal's open find bar. Its ring is `MarkRing` on the mark clock (rules 165 and 1528): still
+with reduced motion, stopped while minimised, no frame while hidden. Its word is a polite live region that is always
+there. Native: `ReconnectingChip` (`ui/devchip.slint`). Held by the Reconnecting tests in `ui_tests/chip.rs` and
+`the_ring_runs_on_the_mark_clock_and_costs_nothing_without_the_chip`.
+## A crash ends once, 2026-12-30
+
+2201. **After a panic of the UI thread the process ends without a second crash.** `main` runs the window inside
+`or_end`, which ends the process with code 101 after the unwind, so nothing that the thread still holds is dropped while
+Windows ends the process. `PipeServer` joins nothing once the process is ending, because Windows has stopped its thread
+already and the join would panic. Held by `a_panic_ends_the_process_without_dropping_what_the_thread_holds`
+(`crates/flare/src/main.rs`) and `a_server_still_held_when_the_process_ends_does_not_crash_it` (`crates/flare-win`).
+Source: a crash after a driver reset, 2026-12-29.
 ## What is left of each account's weekly limit, 2026-12-29
 
 2210. **The account menu and Settings > Accounts show what is left of the weekly limit, and never the 5-hour one.** The

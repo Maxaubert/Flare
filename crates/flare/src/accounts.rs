@@ -2463,7 +2463,12 @@ impl AccountsIo for FakeIo {
         let used = AccountUse::Claude(Report {
             five_hour: limit(r.five_hour, 3_600),
             weekly: limit(r.weekly, 3 * 86_400),
-            models: None,
+            models: r.fable.map(|p| {
+                vec![crate::usage_feed::ModelLimit {
+                    name: "Fable".into(),
+                    limit: limit(Some(p), 3 * 86_400),
+                }]
+            }),
         });
         if ai != "codex" {
             return Ok(used);

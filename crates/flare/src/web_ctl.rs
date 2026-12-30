@@ -799,6 +799,9 @@ pub struct WebCtl {
     scale: f32,
     /// Added to the agent's clock: a test moves time on without waiting.
     clock_skew: u64,
+    /// The clock stands at this time (tests).
+    #[cfg(test)]
+    clock_held: Option<u64>,
     /// The web kinds of the diagnostics log and their gate (rule 247).
     web_diag: WebDiag,
     /// Ends the process's web engine at `close_all` and says how long its shutdown took, if it was up (rule 1964:
@@ -1182,6 +1185,8 @@ impl WebCtl {
             motion: Rc::new(crate::e2e::animations_enabled),
             scale: 1.0,
             clock_skew: 0,
+            #[cfg(test)]
+            clock_held: None,
             web_diag: WebDiag::new(crate::diag_ctl::agent_sink()),
             end_engine: end_engine_timed,
             arrows: arrows::Arrows::default(),
@@ -2670,6 +2675,10 @@ impl WebCtl {
     // ---- the agent (stage 4) ---------------------------------------------------------------------------
 
     fn now_ms(&self) -> u64 {
+        #[cfg(test)]
+        if let Some(at) = self.clock_held {
+            return at.saturating_add(self.clock_skew);
+        }
         u64::try_from(self.keys.clock.elapsed().as_millis())
             .unwrap_or(u64::MAX)
             .saturating_add(self.clock_skew)
@@ -2679,6 +2688,12 @@ impl WebCtl {
     #[cfg(test)]
     pub fn skip_clock(&mut self, ms: u64) {
         self.clock_skew += ms;
+    }
+
+    /// Stops the agent's clock: from here only `skip_clock` moves it, so a slow PC sees the same picture as a fast one.
+    #[cfg(test)]
+    pub fn hold_clock(&mut self) {
+        self.clock_held = Some(self.now_ms().saturating_sub(self.clock_skew));
     }
 
     /// Who is using the tab's page, in words (`web.state`): while an agent call runs on it and for a moment after.

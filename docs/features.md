@@ -8,10 +8,14 @@ are added as milestones land.
 - **A lost GPU device is replaced while Flare runs (2026-12-23, #380, rule 1824, Windows).** A graphics driver update or
   reset no longer ends Flare: the window keeps its last picture for about a second and draws on. While Windows has no
   adapter at all the sessions run on and the picture stands still.
+- **Also in the middle of a frame (2026-12-30, rules 1824 and 2201, Windows).** Flare is built to keep its window, tabs
+  and shells when the graphics driver resets while a frame is drawn. After a crash it ends once, not twice.
 - **A graphics card that stops answering no longer fills the memory (2026-12-27, #495, rule 2034, Windows).** Flare sends
   it no new frame until it answers. The picture stands still meanwhile, and the sessions run on.
 - **The window can be resized while a phone's picture moves (2026-12-23, #380, rule 1826).** Such a resize could
   end Flare, also with a healthy graphics driver. On macOS it was read in the source only, and not run on a Mac.
+- **A change of the screen's scale never ends Flare (2026-12-29, rule 2200).** A window that keeps its size in pixels
+  is told its size at the new scale. Without it the software renderer could end the app.
 - **GPU by default, software as the fallback.** Flare starts on Slint's `femtovg-wgpu` renderer
   and paints the terminal grid on the GPU through a shelf-packed glyph atlas. When the GPU cannot
   start (RDP, a VM, WARP only), Flare falls back to the CPU painter and logs
@@ -858,6 +862,7 @@ tag `v<version>` with no in-place replacement (D15), and the placeholder icon (D
   each checked by size and SHA-256 before use. The NVIDIA GPU pack is a separate download you choose. A download
   starts only on a press of Download or Enable, never in a test. On each switch-on Flare links the models Prism already has from
   `%LOCALAPPDATA%\PrismDictation` when one is missing and matches by size and SHA-256 (checked the same way; O14, Q9).
+  Since 2026-12-28 it looks in Flare Browser's folder too (`%LOCALAPPDATA%\FlareBrowser\speech\models`), after Prism's.
   The page refreshes when one was linked. An overridden store root (`FLARE_DICTATION_ROOT`) links nothing, so an isolated
   profile never takes the user's models. Held by `the_first_switch_on_reuses_the_neighbours_models_and_never_while_off`.
   An uninstalled model is tombstoned (`removed/<id>` in the store root) so the next switch-on does not link it back; asking
@@ -3038,6 +3043,9 @@ Three fixes to a remote tab's link when it is slow or drops, owner approved 2026
   `typing_over_the_cap_while_the_link_is_down_is_dropped_and_the_tab_says_so`,
   `typing_kept_for_a_host_tab_that_is_gone_is_typed_nowhere` and
   `the_kept_typing_keeps_order_and_drops_old_and_over_the_cap_with_no_hole` (all `remote_link::tests`).
+- **A lost link shows (2026-12-29).** When the connection of the remote tab in front has been gone for a second, a
+  small "Reconnecting" chip shows at the top right of the terminal until it is back. Keys typed meanwhile are kept and
+  sent later, clicks are not (rules 2093 to 2095).
 - **Not yet.** Typing in a `remote.input` call that the link broke under is not sent again (the host may have typed it
   already). Against a host older than this change, a lost open can still leave a second tab.
 
@@ -3337,7 +3345,8 @@ started it remotely." Spec: `docs/superpowers/specs/2026-11-19-remote-session-on
   progress hears `unavailable`: "this session shows on <opener>; its panels cannot show there yet".
 - **"Hide here only" is gone** on the opener (Max, 2026-11-19).
 - **No list on the host** (Max, 2026-11-19): Settings > Machines shows only the machines. A hidden session whose
-  opener never comes back runs until the host's Flare quits, saved and restored hidden until then. Held by
+  opener never comes back runs until the host's Flare quits, saved and restored hidden until then. A tab closed on the
+  opener is no such case: a host that could not be reached then is told when it is back (rule 2078). Held by
   `ui_tests::agent_flows::remote_flows`, `flare_tabs::model::hidden_tests`, `flare_tabs::restore::tests` (the hidden
   ones), `tab_host::tests::a_hidden_session_is_remote_sized_from_birth_and_keeps_its_size`,
   `ui_tests::term::flow::the_opener_asks_before_closing_an_idle_remote_claude_tab` and the e2e `remoteUi`.
@@ -4066,6 +4075,10 @@ drop the relay"): tabs follow the live file alone, so Remote Control works; rese
   the OAuth usage call (kept running every 2 minutes while the switch is on, also with the quick view closed), a tab's
   `rate_limit` stop (Claude's StopFailure hook, after its retries), and a status line at 100% (it only asks the usage
   call again). With the relay fallback, also the relay's headers.
+- **Stopped tabs go on (2026-12-30).** After such a switch each tab that stopped at the limit goes on by itself: Flare
+  types "Continue where you left off." there after 10 seconds, also in the sessions that another computer opened here.
+  Never over a draft, a question or a menu, and not after a switch by hand. The toast says how many tabs go on. A short
+  limit of the server switches nothing when the usage shows room.
 - **Credit.** `NOTICE`, the README's Credits and a line on Settings > About.
 
 ## Game mode: a plugin's top-bar tint, labelled top-bar buttons and limits on the tabs' programs, 2026-12-16
@@ -4584,6 +4597,13 @@ Rules 1989 to 2025. Spec: `docs/superpowers/specs`, the design round of 2026-12-
 - Type or paste text into a new or restored terminal tab at once: what you type before the shell is ready goes to it,
   in order. A tab that starts an agent does not keep it.
 
+- After a restart of the PC every Claude, Codex and Antigravity tab goes on with its conversation, also when Windows ends
+  the agent some seconds before it tells Flare. An agent that you ended yourself stays ended.
+- A question of an agent in a tab on another computer: words you dictate while it is open wait and go into the prompt
+  after your answer, as in a local tab. When they cannot be sent they are copied and a note says so.
+- The mouse picks the right row of a program also while the view is scrolled back.
+- Session bridge: a question of a Claude session on a linked computer can be answered too (one option, several, a typed
+  answer, Submit). Both computers need this version. A permission prompt there is still answered in its tab.
 ## What is left of each account's weekly limit, 2026-12-29
 
 User doc: `docs/quick-view.md`.

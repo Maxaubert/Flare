@@ -850,6 +850,7 @@ fn with_accounts(f: &Fx) -> (crate::accounts_page::Hub, Arc<crate::accounts::Fak
         crate::auto_switch::Reading {
             five_hour: Some(100),
             weekly: Some(26),
+            fable: None,
         },
     ));
     let post: Post = {
@@ -1089,6 +1090,7 @@ fn screenshots_of_what_is_left_on_the_accounts_page() {
                         crate::auto_switch::Reading {
                             five_hour: Some(10),
                             weekly: Some(100),
+                            fable: None,
                         },
                     ));
                 }

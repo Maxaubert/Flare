@@ -5,7 +5,7 @@
 use crate::auto_switch::{self, LIMIT_PCT};
 use crate::quick_items::{FRESH_FOR_S, NONE, limit_parts, tone, uptime_text};
 use crate::usage_api::Failure;
-use crate::usage_feed::{AgentKind, AiUsage, NamedLimit, Report, Window};
+use crate::usage_feed::{AgentKind, AiUsage, FABLE, NamedLimit, Report, Window};
 
 /// One account's use, as its AI gives it.
 #[derive(Clone, Debug, PartialEq)]
@@ -44,6 +44,13 @@ impl AccountUse {
         auto_switch::Reading {
             five_hour: percent(Window::FiveHour),
             weekly: percent(Window::Weekly),
+            fable: match self {
+                AccountUse::Claude(r) => (r.models.iter().flatten())
+                    .find(|m| m.id() == FABLE)
+                    .and_then(|m| m.limit)
+                    .map(|l| l.used.round().clamp(0.0, 100.0) as u8),
+                AccountUse::Codex(_) => None,
+            },
         }
     }
 }
@@ -312,6 +319,16 @@ mod tests {
         assert!(r.spent());
         let r = claude(99.4, Some(0.4)).reading();
         assert_eq!((r.five_hour, r.weekly), (Some(99), Some(0)));
+        assert_eq!(r.fable, None, "the account names no such limit");
+        let AccountUse::Claude(mut with) = claude(20.0, Some(20.0)) else {
+            unreachable!("made above");
+        };
+        with.models = Some(vec![crate::usage_feed::ModelLimit {
+            name: "Fable".into(),
+            limit: with.weekly.map(|l| Limit { used: 99.6, ..l }),
+        }]);
+        let r = AccountUse::Claude(with).reading();
+        assert!(!r.spent() && r.fable_spent());
         let codex = AccountUse::Codex(AiUsage {
             limits: vec![
                 NamedLimit::pct(Some("spark"), Window::FiveHour, "5-hour", 100.0, None),
