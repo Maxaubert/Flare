@@ -6,7 +6,7 @@
 //! a [`FarDesk`] that lives as long as the sheet, and another worker looks at the picked session of this computer once
 //! more before its tab opens (`check_open`). A session a tab holds is never opened a second time: Enter goes to that tab.
 //! Any other opens through the path of Ctrl+Shift+T (`open_resuming`), so its id is checked by `valid_resume` as every
-//! resume is. What was said in a session is on the window only while the sheet is open, and no
+//! resume is. What was said in a session is on the window only while the sheet is open, or its rows in the sidebar, and no
 //! probe, crumb or log line has a word of it.
 
 use std::path::Path;
@@ -33,6 +33,9 @@ use crate::session_search::{
 /// close: a new one would build every row again under the pointer (rule 1299).
 pub(super) struct SearchUi {
     sheet: Sheet,
+    /// The rows stand in the sidebar under Find a tab (`side_find_glue`), not in the sheet: whether the find box's mark
+    /// is on one of them.
+    pub(super) side: Option<bool>,
     rows: Rc<VecModel<SessionSearchRow>>,
     /// The linked computers. Their links stay up from one keystroke to the next and end with the sheet.
     far: Vec<Asked>,
@@ -41,6 +44,18 @@ pub(super) struct SearchUi {
 impl SearchUi {
     fn waiting(&self) -> bool {
         self.far.iter().any(|f| f.state == Far::Waiting)
+    }
+
+    pub(super) fn session_count(&self) -> usize {
+        self.sheet.rows().len()
+    }
+
+    pub(super) fn session_at(&self) -> Option<usize> {
+        self.sheet.at()
+    }
+
+    pub(super) fn go_to(&mut self, at: usize) {
+        self.sheet.pick(at);
     }
 
     fn foot(&self) -> Foot {
@@ -103,14 +118,19 @@ impl AppCtl {
         let dialog_up = self.app().is_some_and(|a| {
             a.get_dialog_open() || a.get_pask_open() || a.get_rfolder_open() || a.get_wtree_open()
         });
-        if self.ssearch.is_some() || self.ask.is_some() || self.update_up() || dialog_up {
+        if self.search_sheet_up() || self.ask.is_some() || self.update_up() || dialog_up {
             return;
+        }
+        // One search at a time: the sidebar's goes.
+        if self.side_search_on() {
+            self.find_cleared();
         }
         self.close_menu_quietly();
         self.clear_tip();
         self.term.hide_thumb();
         let mut ui = SearchUi {
             sheet: Sheet::default(),
+            side: None,
             rows: Rc::new(VecModel::default()),
             far: self.search_far(),
         };
@@ -124,6 +144,29 @@ impl AppCtl {
         self.search_begin(ask);
         // To the sheet's field: it is open. A web page that holds the keys gives them back.
         self.focus_terminal();
+    }
+
+    /// The sheet is over the window.
+    pub(super) fn search_sheet_up(&self) -> bool {
+        self.ssearch.as_ref().is_some_and(|ui| ui.side.is_none())
+    }
+
+    /// The search for `words` with its rows in the sidebar. The find box keeps the keys.
+    pub(super) fn begin_side_search(&mut self, words: &str) {
+        let mut ui = SearchUi {
+            sheet: Sheet::default(),
+            side: Some(true),
+            rows: Rc::new(VecModel::default()),
+            far: self.search_far(),
+        };
+        let Some(ask) = ui.sheet.edit(words) else {
+            return;
+        };
+        if let Some(app) = self.app() {
+            app.set_ssearch_rows(ModelRc::from(Rc::clone(&ui.rows)));
+        }
+        self.ssearch = Some(ui);
+        self.search_begin(ask);
     }
 
     /// The linked computers to ask, each on a line of its own; nothing is asked yet.
@@ -167,7 +210,8 @@ impl AppCtl {
         let (Some(app), Some(ui)) = (self.app(), &self.ssearch) else {
             return;
         };
-        let at = ui.sheet.at().and_then(|i| i32::try_from(i).ok());
+        let at = (ui.side != Some(false)).then(|| ui.sheet.at()).flatten();
+        let at = at.and_then(|i| i32::try_from(i).ok());
         app.set_ssearch_at(at.unwrap_or(-1));
         let foot = ui.foot();
         app.set_ssearch_heading(ui.sheet.heading().into());
@@ -229,7 +273,11 @@ impl AppCtl {
             f.ask(FarAsk::Sessions(want.clone()));
         }
         self.push_ssearch();
-        self.focus_terminal();
+        if self.side_search_on() {
+            self.find_keys();
+        } else {
+            self.focus_terminal();
+        }
     }
 
     /// A linked computer's answer; it comes back when it is not one of the sheet's.
@@ -324,6 +372,13 @@ impl AppCtl {
     pub(super) fn session_search_pick(&mut self, i: i32) {
         let Ok(i) = usize::try_from(i) else { return };
         if self.ssearch.as_mut().is_some_and(|ui| ui.sheet.pick(i)) {
+            if self.side_search_on() {
+                if let Some(ui) = self.ssearch.as_mut() {
+                    ui.side = Some(true);
+                }
+                // A session that does not open says why on its row, and the box has the keys.
+                self.find_keys();
+            }
             self.push_ssearch();
             self.session_search_open();
         }
@@ -339,12 +394,13 @@ impl AppCtl {
 
     /// The sheet goes: its search stops (the state's drop), and nothing it showed stays on the window. False when none
     /// was open. The caller gives the keys on, and only after this: an open sheet would take them back.
-    fn drop_session_search(&mut self) -> bool {
+    pub(super) fn drop_session_search(&mut self) -> bool {
         if self.ssearch.take().is_none() {
             return false;
         }
         if let Some(app) = self.app() {
             app.set_ssearch_open(false);
+            app.set_side_old_open(false);
             app.set_ssearch_query("".into());
             app.set_ssearch_rows(ModelRc::default());
             app.set_ssearch_at(-1);
@@ -488,6 +544,9 @@ impl AppCtl {
                 self.show_refused(at);
             }
             return;
+        }
+        if self.side_search_on() {
+            self.find_cleared();
         }
         self.drop_session_search();
         // Nothing changed since the line above.

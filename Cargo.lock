@@ -2069,6 +2069,7 @@ version = "0.1.0"
 dependencies = [
  "flare-agent",
  "flare-base",
+ "libc",
  "serde_json",
  "tempfile",
  "windows-sys 0.61.2",
@@ -2378,6 +2379,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "rustls",
  "serde_json",
+ "sha2 0.10.9",
  "webview2-com",
  "windows",
  "windows-sys 0.61.2",
@@ -7507,8 +7509,6 @@ dependencies = [
 [[package]]
 name = "wgpu-core"
 version = "30.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "14c018fce9b6270aa203c2fdd56f3cce996713534bd757e4ea58c8560b121f14"
 dependencies = [
  "arrayvec",
  "bit-set 0.10.0",

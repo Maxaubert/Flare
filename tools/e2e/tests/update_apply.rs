@@ -368,6 +368,20 @@ fn send(profile: &Path, word: &str) {
     );
 }
 
+/// The download is done: it waits, nothing is installed and the app still runs (rule 2029). Then the restart.
+fn restart_when_ready(inst: &Path, profile: &Path, app: &Child) {
+    assert!(
+        until(Duration::from_secs(120), || state(profile)
+            .is_some_and(|s| s["phase"] == "ready")),
+        "the download never got ready: {:?}",
+        state(profile)
+    );
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(app.exited().is_none(), "it restarted by itself");
+    assert_eq!(installed_version(inst).as_deref(), Some("0.0.1"));
+    send(profile, "install");
+}
+
 /// `(pid, command line)` of every `Flare.exe` whose command line holds `profile`.
 fn flares_for(profile: &Path) -> Vec<(u32, String)> {
     let script = "Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'Flare.exe' } | ForEach-Object { '{0}|{1}' -f $_.ProcessId, $_.CommandLine }";
@@ -614,6 +628,7 @@ fn an_offered_update_is_installed_and_the_app_restarts_on_its_profile() {
     assert!(until(Duration::from_secs(10), || state(&profile)
         .is_some_and(|s| s["open"] == true)));
     send(&profile, "install");
+    restart_when_ready(&inst, &profile, &app);
 
     let new_pid = assert_restarted(&inst, &profile, old_pid);
     assert_ne!(new_pid, old_pid);
@@ -728,6 +743,7 @@ fn cancel_leaves_nothing_and_a_second_install_still_works() {
 
     // The busy flag cleared: a second install runs to the end.
     send(&profile, "install");
+    restart_when_ready(&inst, &profile, &app);
     assert_restarted(&inst, &profile, old_pid);
 
     // The server served the feed and the one package, only to 127.0.0.1.

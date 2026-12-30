@@ -67,6 +67,8 @@ pub mod shell_restart;
 pub mod side_places;
 pub mod single_instance;
 #[cfg(windows)]
+pub mod size_again;
+#[cfg(windows)]
 pub mod still_picture;
 #[cfg(windows)]
 pub mod sysmenu;

@@ -71,6 +71,26 @@ pub const FOLDER_FILES_MAX: usize = 5000;
 /// The most folders one dropped folder holds, itself included, and how deep they go below it.
 pub const FOLDER_DIRS_MAX: usize = 5000;
 pub const FOLDER_DEPTH_MAX: usize = 64;
+/// The browser calls of one hidden tab's agent the host keeps at a time, taken by the viewer or not. One more is `busy`.
+pub const WEB_CALLS_MAX: usize = 4;
+/// The most bytes of one picture part of a `remote.web.answer`: a part that is on its way holds up the typing on a slow
+/// line, so it is a quarter of a file's chunk.
+pub const WEB_PART: usize = 64 * 1024;
+/// The most bytes of the first part, the answer without its picture (a look's list, a script's result).
+pub const WEB_FIRST_MAX: usize = 2 * 1024 * 1024;
+/// The most bytes of all parts of one answer. The largest picture (8 MB) is 10.7 MB as base64.
+pub const WEB_ANSWER_MAX: usize = 12 * 1024 * 1024;
+/// The most parts of one answer: the first, and a picture that fills the rest.
+pub const WEB_PARTS_MAX: u64 = 1 + (WEB_ANSWER_MAX / WEB_PART) as u64;
+/// The most bytes of the params of one call the host hands on, so a `remote.web.take` stays far under the 16 MB line.
+pub const WEB_PARAMS_MAX: usize = 256 * 1024;
+/// How long a call waits for the viewer to take it.
+pub const WEB_PICKUP: std::time::Duration = std::time::Duration::from_secs(8);
+/// What a call leaves of its method's own time on the channel, so its end is the host's answer with a reason.
+pub const WEB_MARGIN: std::time::Duration = std::time::Duration::from_secs(5);
+/// The longest id of a call, in bytes.
+pub const WEB_ID_MAX: usize = 64;
+
 /// The longest `under` of a `remote.put` (the folder below the tab's upload folder a file or folder goes in), in bytes.
 pub const UNDER_MAX: usize = 4096;
 

@@ -38,7 +38,7 @@ pub struct Machine {
     /// The SSH host key pinned when this machine was paired (its base64 field): pairing again finds the machine by it,
     /// never by a name the other computer says (rule 1259).
     pub host_key: Option<String>,
-    /// The machine's own `.local` name, saved when it was paired (`Maxs-Mac-Mini.local`): where it is looked for when
+    /// The machine's own `.local` name, saved when it was paired (`Sams-Mac-Mini.local`): where it is looked for when
     /// its saved address no longer answers (rule 1373, `machine_follow`). None for a machine paired before this.
     pub hostname: Option<String>,
     /// The name it came with, kept while it has a name typed in Flare (2026-12-26): it is still looked for by it, and an
@@ -90,7 +90,7 @@ pub fn argv_word(s: &str) -> bool {
 }
 
 /// A user name that goes to ssh as one argv item (`-l <user>`): a Windows account may have a space in its name
-/// ("Max Aubert"), so a space inside is fine; never empty, never read as an option, no space at either end, no
+/// ("Ada Smith"), so a space inside is fine; never empty, never read as an option, no space at either end, no
 /// control character, no quote of either kind, and no `%` or `${` (ssh may expand them) (rule 1258).
 pub fn user_word(s: &str) -> bool {
     !s.is_empty()
@@ -677,8 +677,8 @@ mod tests {
     #[test]
     fn the_computers_that_reach_this_one_read_back_and_a_strange_key_is_left_out() {
         let mac = Incoming {
-            id: "max-s-mac-mini".into(),
-            name: "Max's Mac mini".into(),
+            id: "sam-s-mac-mini".into(),
+            name: "Sam's Mac mini".into(),
             kind: Some(Os::Mac),
             address: "192.0.2.120".into(),
             version: "0.4.2".into(),
@@ -712,7 +712,7 @@ mod tests {
     /// left out. The pinned host key is kept with the machine (rule 1259), and one that is no plain base64 is refused.
     #[test]
     fn a_user_with_a_space_is_one_user_and_a_strange_one_is_left_out() {
-        for ok in ["max", "Max Aubert", "J. O Neil", "user@corp", "DOMAIN\\max"] {
+        for ok in ["max", "Ada Smith", "J. O Neil", "user@corp", "DOMAIN\\max"] {
             assert!(user_word(ok), "{ok:?}");
         }
         for bad in [
@@ -733,14 +733,14 @@ mod tests {
             id: "pc".into(),
             name: "PC".into(),
             ssh: "192.0.2.139".into(),
-            user: Some("Max Aubert".into()),
+            user: Some("Ada Smith".into()),
             flare: "flare".into(),
             host_key: Some("AAAAC3NzaC1lZDI1NTE5AAAAIA+/=".into()),
             ..Default::default()
         };
         let text = machines_json(std::slice::from_ref(&pc));
         assert_eq!(parse_machines(&text), vec![pc]);
-        assert!(parse_machines(&text.replace("Max Aubert", "-oX")).is_empty());
+        assert!(parse_machines(&text.replace("Ada Smith", "-oX")).is_empty());
         assert!(parse_machines(&text.replace("AAAAC3NzaC1lZDI1NTE5AAAAIA+/=", "AA AA")).is_empty());
     }
 
@@ -767,7 +767,7 @@ mod tests {
     #[test]
     fn a_new_machines_id_is_a_plain_word_from_its_name_and_never_one_taken() {
         assert_eq!(machine_id("Mac Mini", &[]), "mac-mini");
-        assert_eq!(machine_id("  Max's PC!! ", &[]), "max-s-pc");
+        assert_eq!(machine_id("  Sam's PC!! ", &[]), "sam-s-pc");
         assert_eq!(machine_id("---", &[]), "machine");
         assert_eq!(machine_id("Ærlig", &[]), "rlig");
         let taken = vec!["mac-mini".to_string(), "mac-mini-2".to_string()];

@@ -41,6 +41,8 @@ A stall is a line that says the app was slow, and the lines around it say where.
 - **`main-lag`**: the UI thread's 50 ms heartbeat arrived 100 ms or more late. The line carries the
   work items that were running or ended inside the lag (`inflight`). A work item that ended inside
   the lag is named `done`, so a single long call is easy to spot.
+  With nothing in flight, read `in` (the library the thread was in: `d3d12.dll` or the driver is drawing, `flare.exe`
+  is Flare itself), `cpu` (near `ms`: it worked; near 0: it waited) and `late` (the whole PC was late, not Flare).
 - **`ui-stack`**: the UI thread missed two seconds of heartbeats. It names the work items running then,
   and a sampled stack when the sampler is on.
 - **`frame-slow`**: one frame (update and paint) took 200 ms or more. It carries the last five crumbs.
@@ -64,7 +66,7 @@ a field can never overwrite those four.
 | `session` | a session opens (app, version, runtime, graphics backend, windows, pid, verbose, cpus, ram, `e2e` under test) | `session.rs` |
 | `quit` | the app is quitting; always the last line of a session | `session.rs` |
 | `session-end` | the session closed; the queue is flushed at once | `session.rs` |
-| `main-lag` | the UI heartbeat was 100 ms or more late | `stall.rs` |
+| `main-lag` | the UI heartbeat was 100 ms or more late; `in`, `stack`, `cpu` and `late` say where the time went (rule 2045) | `stall.rs` |
 | `ui-stack` | the UI thread missed 2 s of heartbeats | `stall.rs` |
 | `frame-slow` | a frame ran 200 ms or more, with the last 5 crumbs | `stall.rs` |
 | `work-slow`, `work-error` | a timed work item over 500 ms, or a sync one over 100 ms; or one that failed | `stall.rs` |
@@ -116,6 +118,8 @@ kept in a ring of 50 and written as `k = crumb` with a field `a`:
 | `kill-stuck` | `pid`, `ms` | the kill path |
 | `memory` | `appMb`, `gpuMb`, `childrenMb`, `workingSetMb` | `MemWatch`, every 5 min |
 | `first-run` | `version` | the Velopack first-run hook |
+| `click-dead` | `area` (`top`, `sidebar`, `panel`, `settings`, `overlay`, `edge`), `x`, `y`, `n` (which try on that spot), `lost` (the handler that was dropped because the app was busy) | the window, for a left click after which no handler ran (rule 2046). A click on empty space or into a text field gives one too: look for `n` above 1 or a `lost` |
+| `resume-failed` | `tab`, `why` (`not-found`, `no-screen`, `ended-early`), `ms` since the shell started | AppCtl, when a resumed Claude was gone at once (rule 2047) |
 | `path-click` | `how` (`click`, `menu-open`, `menu-reveal`), `route` (`panel`, `opened`, `revealed`, `missing`, `refused`), `ext`, `ms` | TermUi, once per file link click or menu Open (owner, 2026-11-13: a click that opened nothing left no trace) |
 | `open-failed` | `via` (`file`, `folder`, `reveal`), `ext`, `err` (the opener's own fixed text, at most 80 characters) | `WinOpeners`, when Windows refused the open |
 | `gpu-lost` | `reason` (Windows' code, `0x887A0005` and the like, or `refused` when a working device refused the window's surface), `generation` | `gpu_recovery.rs`, when the GPU device is gone (rule 1824) |

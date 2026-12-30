@@ -1,5 +1,7 @@
 // Settings > Accounts (rules 1533 to 1541; approved mockup docs/mockups/2026-12-13-settings-accounts.html, the one
-// table): avatar | Account (the email, and a read-only "In use" tag on the account in use) | AI | Plan | Status | ⋯.
+// table): avatar | Account (the email, and a read-only "In use" tag on the account in use) | AI | Plan | Weekly limit |
+// Status | ⋯. The Weekly limit is docs/mockups/2026-12-29-account-week-left.html, Settings A: a bar, "74% left" and under
+// it "Resets Sat 14:00".
 // The page never picks the account in use (Max, 2026-12-13): only the quick view switches.
 //
 // The rows are SetRow data (types.slint): `label` the email (or "New account"), `value` the plan, `note` the AI's
@@ -7,22 +9,25 @@
 // words, `sub` "Checked N min ago", `button-title` the status button's words ("Sign in", "Sign in again", ""), `on` in
 // use, `code` the default avatar's letter, `art` the account's own picture (none: the default avatar), `testing` the
 // inline "Remove <email>?" is open, `placeholder` its words and `num-text` its red button's, `sub-tip` the line under the
-// row (rules 1600 and 1606), `off` no account of the AI is left (rule 1601).
+// row (rules 1600 and 1606), `off` no account of the AI is left (rule 1601), `week` what is left of its weekly limit.
 
 import { Theme, Px, Motion, SettingsShape, SettingsInk, AccountInk } from "../theme.slint";
-import { SetRow } from "types.slint";
+import { SetRow, SetWeek } from "types.slint";
 import { AiLogos } from "../quick_view.slint";
 import { AccountAvatar } from "../account_avatar.slint";
 import { SetReveal } from "reveal.slint";
 
-// The columns' left edges as parts of the row's width, shared by the heading and the rows.
+// The columns' left edges in a row `w` wide, shared by the heading and the rows: parts of the width, and in a small
+// window (`narrow`) fixed columns from the right, the AI as its logo alone, so the email keeps what is left.
 global AccountCols {
     out property <length> pad: 14px;
     out property <length> name-x: 14px + 26px + 12px;
-    out property <float> ai: 0.40;
-    out property <float> plan: 0.53;
-    out property <float> status: 0.66;
     out property <length> menu-w: 40px;
+    pure public function narrow(w: length) -> bool { return w < 640px; }
+    pure public function status(w: length) -> length { return self.narrow(w) ? w - 140px : Px.snap(w * 0.78); }
+    pure public function limit(w: length) -> length { return self.narrow(w) ? w - 246px : Px.snap(w * 0.54); }
+    pure public function plan(w: length) -> length { return self.narrow(w) ? w - 312px : Px.snap(w * 0.435); }
+    pure public function ai(w: length) -> length { return self.narrow(w) ? w - 338px : Px.snap(w * 0.305); }
 }
 
 // A status: the dot with its soft halo (it breathes slowly for Signed in unless animations are off), or a small grey
@@ -88,6 +93,64 @@ export component AccountStatus inherits Rectangle {
     }
 }
 
+// What is left of an account's weekly limit: the bar and "74% left", and under them "Resets Sat 14:00"; an empty bar and
+// a dash until the first answer, in the same places; or only words when there is no number.
+component AccountWeek inherits Rectangle {
+    in property <SetWeek> week;
+    in property <string> of;
+    property <color> ink: root.week.dim ? Theme.dim : root.week.tone == 2 ? Theme.danger : root.week.tone == 1 ? SettingsInk.warn : Theme.text;
+    property <color> fill: root.week.dim ? Theme.dim : root.week.tone == 2 ? Theme.danger : root.week.tone == 1 ? SettingsInk.warn : Theme.text-soft;
+    // "100% left" fits; the bars of all rows end at the same place.
+    property <length> words-w: 58px;
+    property <bool> two: root.week.sub != "";
+    property <length> line-y: root.two ? Px.snap(root.height / 2 - 17px) : Px.snap((root.height - 18px) / 2);
+    accessible-role: text;
+    accessible-label: "Weekly limit of " + root.of + ": " + root.week.spoken;
+    if root.week.meter: Rectangle {
+        x: 0px;
+        y: Px.snap(root.line-y + 6.5px);
+        width: root.width - root.words-w - 6px;
+        height: 5px;
+        border-radius: 2.5px;
+        background: Theme.text.with-alpha(0.14);
+        // With none left a stub in the danger ink stays; 1 percent still shows.
+        if root.week.left >= 0: Rectangle {
+            x: 0px;
+            width: max(parent.height, parent.width * root.week.left / 100);
+            height: parent.height;
+            border-radius: 2.5px;
+            background: root.fill;
+        }
+    }
+    Text {
+        x: root.week.meter ? root.width - root.words-w : 0px;
+        y: root.line-y;
+        width: root.week.meter ? root.words-w : root.width;
+        height: 18px;
+        text: root.week.text;
+        color: root.ink;
+        font-family: Theme.font-ui;
+        font-size: 12.5px;
+        horizontal-alignment: root.week.meter ? right : left;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+    if root.two: Text {
+        x: 0px;
+        y: root.line-y + 18px;
+        width: root.width;
+        height: 14px;
+        text: root.week.sub;
+        color: Theme.dim;
+        font-family: Theme.font-ui;
+        font-size: 11px;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+}
+
 component AccountHeadText inherits Text {
     font-family: Theme.font-ui;
     font-size: 11.5px;
@@ -97,13 +160,14 @@ component AccountHeadText inherits Text {
     overflow: elide;
 }
 
-// The heading line: Account, AI, Plan, Status (the avatar's and the menu's columns have none).
+// The heading line: Account, AI, Plan, Weekly limit, Status (the avatar's and the menu's columns have none).
 export component SetAccountHead inherits Rectangle {
     in property <bool> first;
-    AccountHeadText { x: AccountCols.name-x; width: root.width * AccountCols.ai - AccountCols.name-x - 8px; height: root.height; text: "Account"; }
-    AccountHeadText { x: root.width * AccountCols.ai; width: root.width * (AccountCols.plan - AccountCols.ai) - 8px; height: root.height; text: "AI"; }
-    AccountHeadText { x: root.width * AccountCols.plan; width: root.width * (AccountCols.status - AccountCols.plan) - 8px; height: root.height; text: "Plan"; }
-    AccountHeadText { x: root.width * AccountCols.status; width: root.width * (1 - AccountCols.status) - AccountCols.menu-w; height: root.height; text: "Status"; }
+    AccountHeadText { x: AccountCols.name-x; width: AccountCols.ai(root.width) - AccountCols.name-x - 8px; height: root.height; text: "Account"; }
+    AccountHeadText { x: AccountCols.ai(root.width); width: AccountCols.plan(root.width) - AccountCols.ai(root.width) - 8px; height: root.height; text: "AI"; }
+    AccountHeadText { x: AccountCols.plan(root.width); width: AccountCols.limit(root.width) - AccountCols.plan(root.width) - 8px; height: root.height; text: "Plan"; }
+    AccountHeadText { x: AccountCols.limit(root.width); width: AccountCols.status(root.width) - AccountCols.limit(root.width) - 8px; height: root.height; text: "Weekly limit"; }
+    AccountHeadText { x: AccountCols.status(root.width); width: root.width - AccountCols.status(root.width) - AccountCols.menu-w; height: root.height; text: "Status"; }
 }
 
 // A small button in a row: the status's "Sign in" and the question's Cancel and Remove.
@@ -157,6 +221,23 @@ component AccountButton inherits Rectangle {
     }
 }
 
+// "In use": the read-only tag of the account in use.
+component InUseTag inherits Rectangle {
+    height: 16px;
+    width: tag.preferred-width + 10px;
+    border-radius: 4px;
+    border-width: Px.hair();
+    border-color: AccountInk.tag-edge;
+    tag := Text {
+        text: "In use";
+        font-family: Theme.font-ui;
+        font-size: 10.5px;
+        color: Theme.dim;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
 // One account. A press on the avatar opens the file picker (rule 1541); the status's button signs in; the ⋯ opens its
 // menu. With the inline question open, the row asks "Remove <email>?" with Cancel and Remove in place of its columns.
 export component SetAccountRow inherits Rectangle {
@@ -172,6 +253,10 @@ export component SetAccountRow inherits Rectangle {
     property <bool> noted: root.data.sub-tip != "" && !root.asking;
     property <length> main-h: root.noted ? root.height - 18px : root.height;
     property <bool> avatar-by-key;
+    property <bool> narrow: AccountCols.narrow(root.width);
+    property <length> name-w: AccountCols.ai(root.width) - AccountCols.name-x - 8px;
+    // The tag goes under the email when the two do not fit side by side, so the email is not cut for it.
+    property <bool> tag-under: root.data.on && !root.asking && (root.narrow || email-size.preferred-width + 8px + tag-size.width > root.name-w);
 
     background: row-ta.has-hover || root.menu-open ? Theme.hover : transparent;
     row-ta := TouchArea { }
@@ -229,11 +314,19 @@ export component SetAccountRow inherits Rectangle {
             border-color: SettingsInk.focus-edge;
         }
     }
+    email-size := Text {
+        visible: false;
+        text: root.data.label;
+        font-family: Theme.font-ui;
+        font-size: 13px;
+        accessible-role: AccessibleRole.none;
+    }
+    tag-size := InUseTag { visible: false; }
     if !root.asking: HorizontalLayout {
         x: AccountCols.name-x;
-        width: root.width * AccountCols.ai - AccountCols.name-x - 8px;
-        y: 0px;
-        height: root.main-h;
+        width: root.name-w;
+        y: root.tag-under ? Px.snap(root.main-h / 2 - 18px) : 0px;
+        height: root.tag-under ? 18px : root.main-h;
         spacing: 8px;
         alignment: start;
         Text {
@@ -244,30 +337,26 @@ export component SetAccountRow inherits Rectangle {
             vertical-alignment: center;
             overflow: elide;
         }
-        if root.data.on: VerticalLayout {
+        if root.data.on && !root.tag-under: VerticalLayout {
             alignment: center;
-            Rectangle {
-                height: 16px;
-                width: tag.preferred-width + 10px;
-                border-radius: 4px;
-                border-width: Px.hair();
-                border-color: AccountInk.tag-edge;
-                tag := Text {
-                    text: "In use";
-                    font-family: Theme.font-ui;
-                    font-size: 10.5px;
-                    color: Theme.dim;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-            }
+            InUseTag { }
         }
     }
+    if root.tag-under: InUseTag {
+        x: AccountCols.name-x;
+        y: Px.snap(root.main-h / 2 + 2px);
+    }
     if !root.asking: Rectangle {
-        x: root.width * AccountCols.ai;
-        width: root.width * (AccountCols.plan - AccountCols.ai) - 8px;
+        x: AccountCols.ai(root.width);
+        width: AccountCols.plan(root.width) - AccountCols.ai(root.width) - 8px;
         y: 0px;
         height: root.main-h;
+        // The logo alone says its AI's name to a screen reader.
+        if root.narrow: Rectangle {
+            width: 14px;
+            accessible-role: image;
+            accessible-label: root.data.note;
+        }
         Path {
             x: 0px;
             y: (parent.height - 12px) / 2;
@@ -278,7 +367,7 @@ export component SetAccountRow inherits Rectangle {
             commands: AiLogos.path(root.data.vendor == "codex" ? 1 : root.data.vendor == "agy" ? 2 : 0);
             fill: AiLogos.fill(root.data.vendor == "codex" ? 1 : root.data.vendor == "agy" ? 2 : 0);
         }
-        Text {
+        if !root.narrow: Text {
             x: 18px;
             width: parent.width - 18px;
             text: root.data.note;
@@ -290,8 +379,8 @@ export component SetAccountRow inherits Rectangle {
         }
     }
     if !root.asking: Text {
-        x: root.width * AccountCols.plan;
-        width: root.width * (AccountCols.status - AccountCols.plan) - 8px;
+        x: AccountCols.plan(root.width);
+        width: AccountCols.limit(root.width) - AccountCols.plan(root.width) - 8px;
         y: 0px;
         height: root.main-h;
         text: root.data.value;
@@ -301,16 +390,28 @@ export component SetAccountRow inherits Rectangle {
         vertical-alignment: center;
         overflow: elide;
     }
-    if !root.asking: Rectangle {
-        x: root.width * AccountCols.status;
-        width: root.width * (1 - AccountCols.status) - AccountCols.menu-w;
+    if !root.asking && !root.none: AccountWeek {
+        x: AccountCols.limit(root.width);
+        width: AccountCols.status(root.width) - AccountCols.limit(root.width) - 16px;
         y: 0px;
         height: root.main-h;
+        week: root.data.week;
+        of: root.data.label;
+    }
+    if !root.asking: Rectangle {
+        x: AccountCols.status(root.width);
+        width: root.width - AccountCols.status(root.width) - AccountCols.menu-w;
+        y: 0px;
+        height: root.main-h;
+        // The button goes beside the words, or under them where the column has no room for both.
+        property <bool> under: !root.none && button-size.preferred-width + 16px + 6px + status.preferred-width-of-text - 4px > self.width;
         status := AccountStatus {
             visible: !root.none;
             x: -4px;
-            y: root.two ? Px.snap(parent.height / 2 - 16px) : Px.snap((parent.height - 16px) / 2);
-            width: root.data.button-title != "" ? self.preferred-width-of-text : parent.width + 4px;
+            y: root.two ? Px.snap(parent.height / 2 - 16px)
+                : under-button ? Px.snap(parent.height / 2 - 20px) : Px.snap((parent.height - 16px) / 2);
+            property <bool> under-button: root.data.button-title != "" && parent.under;
+            width: root.data.button-title != "" ? min(self.preferred-width-of-text, parent.width + 4px) : parent.width + 4px;
             state: root.data.state;
             text: root.data.badge;
             property <length> preferred-width-of-text: 20px + words.preferred-width;
@@ -321,6 +422,13 @@ export component SetAccountRow inherits Rectangle {
             font-family: Theme.font-ui;
             font-size: 12.5px;
             font-weight: 500;
+        }
+        button-size := Text {
+            visible: false;
+            text: root.data.button-title;
+            font-family: Theme.font-ui;
+            font-size: 11.5px;
+            accessible-role: AccessibleRole.none;
         }
         if root.two: Text {
             x: 0px;
@@ -335,8 +443,8 @@ export component SetAccountRow inherits Rectangle {
             overflow: elide;
         }
         if root.data.button-title != "": AccountButton {
-            x: root.none ? 0px : Px.snap(status.x + status.width + 6px);
-            y: Px.snap((parent.height - self.height) / 2);
+            x: root.none || parent.under ? 0px : Px.snap(status.x + status.width + 6px);
+            y: parent.under ? Px.snap(parent.height / 2) : Px.snap((parent.height - self.height) / 2);
             text: root.data.button-title;
             clicked => { root.pressed("sign-in"); }
         }

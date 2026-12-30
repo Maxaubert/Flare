@@ -3,6 +3,7 @@
 mod account_limits;
 mod account_moves;
 mod account_settings;
+mod account_week;
 mod accounts;
 mod accounts_page;
 mod agent_hub;
@@ -27,6 +28,7 @@ mod cli_claude;
 mod cli_install;
 mod cli_open;
 mod cli_sessions;
+mod click_watch;
 mod clip_flow;
 mod code_rows;
 mod codex_usage;
@@ -60,6 +62,8 @@ mod git_marks;
 mod git_review;
 mod git_watch;
 #[cfg(windows)]
+mod gpu_pace;
+#[cfg(windows)]
 mod gpu_recovery;
 #[cfg(any(windows, target_os = "macos"))]
 mod gpu_resize;
@@ -68,6 +72,7 @@ mod help_ctl;
 mod hidden_start;
 mod host;
 mod host_os;
+mod host_tunnels;
 mod host_wake;
 mod ime;
 mod keymap;
@@ -115,6 +120,7 @@ mod pulse_watch;
 mod quick_drag;
 mod quick_items;
 mod quiet_context;
+mod remote_closes;
 mod remote_control;
 mod remote_convo;
 mod remote_files;
@@ -125,8 +131,10 @@ mod remote_silence;
 mod remote_status;
 mod remote_timing;
 mod remote_tunnel;
+mod remote_web;
 mod remote_wheel;
 mod review_notes;
+mod scale_guard;
 mod scrollbar;
 mod serve_remote;
 mod session_list;
@@ -449,7 +457,7 @@ fn main() {
         show_fatal("Flare cannot start", &e.to_string(), !args.start_hidden);
         std::process::exit(3);
     }
-    if let Err(e) = window::run_window(outcome, start, &args, instance) {
+    if let Err(e) = or_end(|| window::run_window(outcome, start, &args, instance)) {
         attach_parent_console();
         show_fatal("Flare cannot start", &e.to_string(), !args.start_hidden);
         std::process::exit(1);
@@ -492,16 +500,29 @@ fn software_args(argv: &[String], args: &config::Args, raised: bool) -> Vec<Stri
 /// flushed and the instance lock is released. On the GPU renderer the DXGI/DirectComposition
 /// teardown that runs while the process exits rewrote the exit code to 2170 (the DXGI facility), so
 /// the process ends itself and skips that teardown.
-fn end_process_clean() {
+fn end_process_clean() -> ! {
+    end_process(0)
+}
+
+/// On Windows with no teardown at all: no destructor of a thread's own data and no library's own ending runs.
+fn end_process(code: i32) -> ! {
     #[cfg(windows)]
     {
         use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
         // SAFETY: the pseudo-handle of this process is always valid and nothing is left to run.
         unsafe {
-            TerminateProcess(GetCurrentProcess(), 0);
+            TerminateProcess(GetCurrentProcess(), code as u32);
         }
     }
-    std::process::exit(0);
+    std::process::exit(code);
+}
+
+/// What `run` gives. When it panics the process ends here, with the exit code of a panic: the hook has written the panic
+/// to the log and the stack is unwound. Left to the runtime, Windows would stop every other thread first and then drop
+/// what this thread still holds (the tabs, the hand-off server). That joined a thread that was gone, panicked again and
+/// ended in an access violation (2026-12-29).
+fn or_end<T>(run: impl FnOnce() -> T) -> T {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or_else(|_| end_process(101))
 }
 
 /// How long a second launch waits for the first instance to take its folders. It also covers a
@@ -682,7 +703,7 @@ mod fatal_tests {
         for start in [
             "match startup::launch(&profile",
             "match backend::select_backend_with(",
-            "= window::run_window(",
+            "or_end(|| window::run_window(",
         ] {
             let arm = &src[src.find(start).expect(start)..];
             let arm = &arm[..arm.find("std::process::exit(1)").expect(start)];
@@ -692,7 +713,7 @@ mod fatal_tests {
         // The two arms that run while this process holds the instance lock let go of it before the box blocks.
         let backend = &src[src.find("match backend::select_backend_with(").unwrap()..];
         let backend = &backend[..backend.find("std::process::exit(1)").unwrap()];
-        let before_window = &src[..src.find("= window::run_window(").unwrap()];
+        let before_window = &src[..src.find("or_end(|| window::run_window(").unwrap()];
         let conpty = &before_window[before_window.rfind("verify_bundled()").unwrap()..];
         let conpty = &conpty[..conpty.find("std::process::exit(3)").unwrap()];
         assert!(conpty.contains("!args.start_hidden"));
@@ -740,5 +761,51 @@ mod software_restart_tests {
         let again = parse_args(&super::software_args(&argv, &args, false), None).unwrap();
         assert!(again.sample);
         assert_eq!(again.renderer, RendererChoice::Software);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod panic_end_tests {
+    /// After a panic nothing that the thread still holds is dropped while Windows ends the process: such a drop crashed
+    /// Flare on 2026-12-29. This test starts itself again as the process that panics.
+    #[test]
+    fn a_panic_ends_the_process_without_dropping_what_the_thread_holds() {
+        const CHILD: &str = "FLARE_TEST_PANIC_CHILD";
+        struct Held;
+        impl Drop for Held {
+            fn drop(&mut self) {
+                eprintln!("dropped at the end");
+            }
+        }
+        thread_local!(static HELD: std::cell::RefCell<Option<Held>> = const { std::cell::RefCell::new(None) });
+        assert_eq!(super::or_end(|| 3), 3);
+        if let Ok(way) = std::env::var(CHILD) {
+            HELD.with(|h| *h.borrow_mut() = Some(Held));
+            if way == "plain" {
+                panic!("a fault (test)");
+            }
+            super::or_end(|| panic!("a fault (test)"));
+        }
+        let name =
+            "panic_end_tests::a_panic_ends_the_process_without_dropping_what_the_thread_holds";
+        // The plain way is the check of this test itself: without `or_end` the drop is seen.
+        for (way, dropped) in [("plain", true), ("or_end", false)] {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([name, "--exact", "--nocapture"])
+                .env(CHILD, way)
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(101), "{way}: {said}");
+            assert!(
+                said.contains("a fault (test)"),
+                "the panic is still told: {said}"
+            );
+            assert_eq!(
+                said.contains("dropped at the end"),
+                dropped,
+                "{way}: {said}"
+            );
+        }
     }
 }

@@ -257,14 +257,29 @@ fn text_now(path: &Path) -> std::io::Result<Option<String>> {
     }
 }
 
+/// Writes `text` to `path`. Off Windows a new file is made for this user alone, so nobody else can read it even before
+/// the text is all there.
+fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut how = std::fs::OpenOptions::new(); // sync-ok: the hook runs on a worker or at uninstall
+    how.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        how.mode(0o600);
+    }
+    how.open(path)?.write_all(text.as_bytes()) // sync-ok: the hook runs on a worker or at uninstall
+}
+
 /// Like [`write_atomic`], but when `read` is `Some(before)`, only if the file still holds `before` (`None` inside:
 /// it did not exist) just before the rename. False: it changed, and nothing was written.
 fn write_if(path: &Path, text: &str, read: Option<&Option<String>>) -> std::io::Result<bool> {
     let tmp = path.with_extension("json.flare-tmp");
-    std::fs::write(&tmp, text)?; // sync-ok: the hook runs on a worker or at uninstall
+    write_private(&tmp, text)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
+        // A temp file an earlier run left keeps the mode it had.
         std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?; // sync-ok: the hook runs on a worker or at uninstall
     }
     if let Some(before) = read
@@ -461,6 +476,19 @@ pub fn state_file(profile: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Issue 478: the temp file is private from the moment it is made, not only after the later chmod.
+    #[cfg(unix)]
+    #[test]
+    fn a_new_temp_file_is_private_from_the_start() {
+        use std::os::unix::fs::PermissionsExt;
+        let h = Home::new("private");
+        let f = h.dir.join("new.json.flare-tmp");
+        write_private(&f, "{}").unwrap();
+        let mode = std::fs::metadata(&f).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "{mode:o}");
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "{}");
+    }
 
     struct Home {
         dir: PathBuf,

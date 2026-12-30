@@ -1066,13 +1066,13 @@ mod tests {
         }
         assert!(rect("tab:3").is_err(), "there are three tabs");
 
-        // A row the find box hides has no card, and the next one moves up under its 4 px gap.
+        // A row the find box hides has no card, and the next one takes its place.
         let mut rows = rows_of_app(&f);
         rows[1].kept = false;
         f.h.comp
             .set_tab_rows(slint::ModelRc::new(slint::VecModel::from(rows)));
         assert!(rect("tab:1").is_err());
-        assert_eq!(css(&rect("tab:2").unwrap()), [8.0, 140.0, 204.0, 46.0]);
+        assert_eq!(css(&rect("tab:2").unwrap()), [8.0, 136.0, 204.0, 46.0]);
 
         // Collapsed there is no card and no New tab button, until the sidebar slides out.
         f.h.comp.set_sidebar_collapsed(true);

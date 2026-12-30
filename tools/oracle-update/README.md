@@ -19,7 +19,6 @@ Flare is wrong, unless the case is marked (see below).
 | `crates/flare-update/tests/fixtures/version.json` | `newerVersion` (cut from `src/main/update.ts`, types stripped) | Task 4 |
 | `.../notes.json` | `parseReleaseNotes`: 39 named PT test cases (`name` = the PT title), 17 edge bodies, seeded bodies, 450 in all | Task 5 |
 | `.../groups.json` | `groupReleaseNotes` on the first 150 note bodies, and `classifyEntry` on 40 titles | Task 6 |
-| `.../flow.json` | `updateFlow` on 200 seeded action sequences, the state after every step | Task 7 |
 | `.../preview.json` | `previewVersion`, `wantsPreview`, `SAMPLE_NOTES` and its parse, `runPreviewInstall` traces | Task 4 |
 | `crates/flare-diag/tests/fixtures/summary.json` | `capString`, `summariseValue`, `summariseArgs`, `errorFields`, `cleanFields` | Task 17 |
 | `.../gate.json` | `createDiagGate(10000, 10)` on 60 seeded sequences | Task 17 |
@@ -34,7 +33,6 @@ Flare is wrong, unless the case is marked (see below).
 - Summary inputs and outputs: `{"undefined": true}`, `{"number": "NaN"|"Infinity"}`, `{"bigint": "123"}`,
   `{"fn": true}`, `{"symbol": "s"}`, `{"$bytes": n}`, `{"$arraybuffer": n}`, and
   `{"$error": {"message", "stack"?}}` (no `stack` key means the error has none).
-- Flow actions: `progress` carries `"NaN"` or `"Infinity"` as strings where the number is not finite.
 - `reader` goldens: `args` are the exact arguments, `--dir reader/<name>` first. The folders are
   `reader/<name>/diag.jsonl` because `diag.mjs` reads a folder, not a file.
 

@@ -14,13 +14,14 @@ pub fn only_owner(owners: &[u32], pid: u32) -> bool {
     !owners.is_empty() && owners.iter().all(|o| *o == pid)
 }
 
-/// The listener table of one address family as the system gives it (`TCP_TABLE_OWNER_PID_LISTENER`): the bytes of the
-/// table, or None when it cannot be read.
+/// A TCP table of one address family as the system gives it (`what`: its listeners or its connections): the bytes of
+/// the table, or None when it cannot be read.
 #[cfg(windows)]
-fn listener_table(family: u16) -> Option<Vec<u8>> {
-    use windows_sys::Win32::NetworkManagement::IpHelper::{
-        GetExtendedTcpTable, TCP_TABLE_OWNER_PID_LISTENER,
-    };
+fn tcp_table(
+    family: u16,
+    what: windows_sys::Win32::NetworkManagement::IpHelper::TCP_TABLE_CLASS,
+) -> Option<Vec<u8>> {
+    use windows_sys::Win32::NetworkManagement::IpHelper::GetExtendedTcpTable;
 
     let mut size: u32 = 0;
     // SAFETY: a null table with size 0 only asks for the size needed.
@@ -30,7 +31,7 @@ fn listener_table(family: u16) -> Option<Vec<u8>> {
             &mut size,
             0,
             u32::from(family),
-            TCP_TABLE_OWNER_PID_LISTENER,
+            what,
             0,
         );
     }
@@ -48,7 +49,7 @@ fn listener_table(family: u16) -> Option<Vec<u8>> {
                 &mut len,
                 0,
                 u32::from(family),
-                TCP_TABLE_OWNER_PID_LISTENER,
+                what,
                 0,
             )
         };
@@ -65,11 +66,11 @@ fn listener_table(family: u16) -> Option<Vec<u8>> {
 #[cfg(windows)]
 fn read_listeners(family: u16, port: u16) -> Option<Vec<u32>> {
     use windows_sys::Win32::NetworkManagement::IpHelper::{
-        MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_OWNER_PID,
+        MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_OWNER_PID, TCP_TABLE_OWNER_PID_LISTENER,
     };
     use windows_sys::Win32::Networking::WinSock::AF_INET6;
 
-    let buf = listener_table(family)?;
+    let buf = tcp_table(family, TCP_TABLE_OWNER_PID_LISTENER)?;
     if buf.len() < 4 {
         return None;
     }
@@ -223,6 +224,78 @@ fn process_rows() -> Option<Vec<ProcRow>> {
         r.2 = creation_time(r.0);
     }
     Some(rows)
+}
+
+/// One process: its number and when it started, since a number is used again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Process {
+    pid: u32,
+    born: u64,
+}
+
+impl Process {
+    /// The process that has the number now. None when it is gone or Windows does not say when it started (another
+    /// user's, a system's): it is then never trusted.
+    #[cfg(windows)]
+    pub fn now(pid: u32) -> Option<Self> {
+        Some(creation_time(pid))
+            .filter(|born| *born != 0)
+            .map(|born| Self { pid, born })
+    }
+
+    #[cfg(not(windows))]
+    pub fn now(pid: u32) -> Option<Self> {
+        let rows = process_rows()?;
+        let born = rows.iter().find(|r| r.0 == pid)?.2;
+        (born != 0).then_some(Self { pid, born })
+    }
+
+    /// Whether this process is below `root` (or is it), both still the ones they were. Every process is looked at: a
+    /// worker's call.
+    pub fn is_below(self, root: Self) -> bool {
+        process_rows().is_some_and(|rows| {
+            let same = |p: Self| rows.iter().any(|r| r.0 == p.pid && r.2 == p.born);
+            same(self) && same(root) && descendants(&rows, root.pid).contains(&self.pid)
+        })
+    }
+}
+
+/// The process that holds the end `from` of the IPv4 connection from `from` to `to`, both on this PC. Both addresses
+/// must match: the other end of the same connection is in the table too. None when there is none, or when the table
+/// cannot be read.
+#[cfg(windows)]
+pub fn connection_owner(from: std::net::SocketAddrV4, to: std::net::SocketAddrV4) -> Option<u32> {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        MIB_TCPROW_OWNER_PID, TCP_TABLE_OWNER_PID_CONNECTIONS,
+    };
+    use windows_sys::Win32::Networking::WinSock::AF_INET;
+
+    let buf = tcp_table(AF_INET, TCP_TABLE_OWNER_PID_CONNECTIONS)?;
+    let size = std::mem::size_of::<MIB_TCPROW_OWNER_PID>();
+    let count = u32::from_le_bytes(buf.get(..4)?.try_into().ok()?) as usize;
+    let end = |addr: u32, port: u32| {
+        // Both are in network byte order, the port in the low 16 bits.
+        std::net::SocketAddrV4::new(
+            std::net::Ipv4Addr::from(addr.to_ne_bytes()),
+            u16::from_be((port & 0xffff) as u16),
+        )
+    };
+    buf[4..]
+        .chunks_exact(size)
+        .take(count)
+        // SAFETY: each chunk is one whole row; the read needs no alignment.
+        .map(|c| unsafe { std::ptr::read_unaligned(c.as_ptr().cast::<MIB_TCPROW_OWNER_PID>()) })
+        .find(|r| {
+            end(r.dwLocalAddr, r.dwLocalPort) == from && end(r.dwRemoteAddr, r.dwRemotePort) == to
+        })
+        .map(|r| r.dwOwningPid)
+        .filter(|pid| *pid != 0)
+}
+
+/// macOS: not read yet, so nobody is known and nobody is trusted.
+#[cfg(not(windows))]
+pub fn connection_owner(_from: std::net::SocketAddrV4, _to: std::net::SocketAddrV4) -> Option<u32> {
+    None
 }
 
 /// What the TCP table says of one port, held against a tab's process tree.
@@ -497,6 +570,46 @@ mod tests {
         assert_eq!(listener_pids(port), vec![std::process::id()]);
         drop(l);
         assert!(listener_pids(port).is_empty());
+    }
+
+    /// Each end of a connection names its own process, and an end that is not there names none.
+    #[cfg(windows)]
+    #[test]
+    fn the_end_of_a_connection_names_the_process_that_holds_it() {
+        use std::net::{SocketAddr, TcpStream};
+        let v4 = |a: std::io::Result<SocketAddr>| match a.unwrap() {
+            SocketAddr::V4(a) => a,
+            SocketAddr::V6(_) => unreachable!(),
+        };
+        let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+        let here = v4(l.local_addr());
+        // Another process connects; both ends are on this PC, so a lookup by one port alone could name this one.
+        let to = here.port();
+        let script = format!(
+            "$c = [Net.Sockets.TcpClient]::new('127.0.0.1', {to}); [Console]::In.ReadLine()"
+        );
+        let mut child = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", &script])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("powershell");
+        let (s, _) = l.accept().expect("accept");
+        let there = v4(s.peer_addr());
+        assert_eq!(connection_owner(there, here), Some(child.id()));
+        assert_eq!(connection_owner(here, there), Some(std::process::id()));
+        let me = Process::now(std::process::id()).unwrap();
+        let it = Process::now(child.id()).unwrap();
+        assert!(it.is_below(me) && it.is_below(it) && !me.is_below(it));
+        let older = Process {
+            born: me.born - 1,
+            ..me
+        };
+        assert!(!it.is_below(older), "the number is used again");
+        drop(child.stdin.take());
+        let _ = child.wait();
+        let mine = TcpStream::connect(here).unwrap();
+        assert_eq!(connection_owner(v4(mine.local_addr()), there), None);
     }
 
     #[test]

@@ -9,7 +9,7 @@
 
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use flare_surfaces::app::AppSpec;
 use flare_surfaces::page_look::PageAsk;
@@ -17,6 +17,8 @@ pub use flare_surfaces::slot::{Slot, ViewKind};
 use flare_surfaces::web::{PhysRect, site_of};
 #[cfg(doc)]
 use flare_surfaces::web::{permission_word, process_reason_word, process_word, web_error_name};
+
+use crate::remote::{Computer, RemoteBrowser};
 
 /// Where events go: the window's `UiMsg` queue. Called on the UI thread, from inside the message
 /// loop's dispatch of a WebView2 callback, so it must only queue.
@@ -312,11 +314,15 @@ pub fn browser_ended(why: &str) -> bool {
 /// the view sends through a [`ViewSink`] that holds it, so an event the browser still delivers for a view that is gone
 /// (a late `Loaded`, a late process failure) never reaches the slot's next view (rule 1787).
 #[derive(Clone, Debug)]
-pub struct ViewLife(Arc<AtomicBool>);
+pub struct ViewLife(Arc<AtomicU8>);
+
+const ENDED: u8 = 0;
+const ALIVE: u8 = 1;
+const RESTING: u8 = 2;
 
 impl Default for ViewLife {
     fn default() -> Self {
-        Self(Arc::new(AtomicBool::new(true)))
+        Self(Arc::new(AtomicU8::new(ALIVE)))
     }
 }
 
@@ -327,11 +333,32 @@ impl ViewLife {
 
     /// The view is closed or replaced: nothing it says from now on is heard.
     pub fn end(&self) {
-        self.0.store(false, Ordering::Release);
+        self.0.store(ENDED, Ordering::Release);
+    }
+
+    /// The view waits behind another one of its slot (a linked computer's page behind a public one): nothing it says is
+    /// heard until [`ViewLife::wake`].
+    pub fn rest(&self) {
+        self.turn(ALIVE, RESTING);
+    }
+
+    /// A resting view is the slot's again. An ended one stays ended.
+    pub fn wake(&self) {
+        self.turn(RESTING, ALIVE);
+    }
+
+    fn turn(&self, from: u8, to: u8) {
+        let _ = self
+            .0
+            .compare_exchange(from, to, Ordering::AcqRel, Ordering::Acquire);
     }
 
     pub fn alive(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+        self.0.load(Ordering::Acquire) == ALIVE
+    }
+
+    pub fn resting(&self) -> bool {
+        self.0.load(Ordering::Acquire) == RESTING
     }
 }
 
@@ -365,6 +392,11 @@ impl ViewSink {
     /// The view this sink speaks for is still the slot's (always true for a sink tied to no view).
     pub fn alive(&self) -> bool {
         self.life.as_ref().is_none_or(ViewLife::alive)
+    }
+
+    /// The view this sink speaks for waits behind another one of its slot.
+    pub fn resting(&self) -> bool {
+        self.life.as_ref().is_some_and(ViewLife::resting)
     }
 
     /// Sends the event `make` builds from the view's owner (the event's `tab`). Nothing is sent for a view that ended.
@@ -611,6 +643,8 @@ pub struct ControllerProbe {
     pub private: bool,
     /// The browser offers to save passwords and fills them in, and fills in forms (the web panel only).
     pub autofill: bool,
+    /// The page makes no sound now (a linked computer's page while it is hidden).
+    pub muted: bool,
     /// The pop-ups over the page (a tab's web panel only), the one on top last.
     pub popups: Vec<PopupProbe>,
 }
@@ -725,6 +759,23 @@ pub trait WebBackend {
     /// and no view is made. Every mod's and plugin's view is sealed as its kind says
     /// ([`crate::seal::plugin_seal`]). A view the slot already has (of anything else) is closed first.
     fn open_view(&mut self, slot: &Slot, app: AppSpec, bounds: PhysRect, visible: bool);
+    /// Makes the tab's view in the browsers of one linked computer (the web panel of a remote tab), never in the
+    /// person's own. Every page of the view stays in them: one that goes from the computer's own pages to a public site
+    /// or back is opened in the other of the two ([`crate::remote`]), which says `Ready` again. A view the tab already
+    /// has of anything else is closed first. A host that cannot do this answers `Failed`.
+    fn open_remote(
+        &mut self,
+        tab: &str,
+        remote: &RemoteBrowser,
+        url: &str,
+        bounds: PhysRect,
+        visible: bool,
+    );
+    /// The linked computer whose browser the tab's page really runs in, as the host knows it (None: the person's own,
+    /// a mini-app's or a plugin's, or no page). Ask it before an action of that computer's agent.
+    fn computer_of(&self, _tab: &str) -> Option<Computer> {
+        None
+    }
     fn navigate(&mut self, tab: &str, url: &str);
     fn go(&mut self, tab: &str, nav: Nav);
     fn set_bounds(&mut self, tab: &str, bounds: PhysRect) {
@@ -799,7 +850,8 @@ pub trait WebBackend {
     /// The e2e only: sets the browser's own zoom of the tab's page (what Ctrl+wheel in the panel does).
     fn set_zoom(&mut self, tab: &str, factor: f64);
     /// Runs a script in the page; answered by `WebEvent::Script`. Flare's own scripts only, never text from a caller:
-    /// the e2e, a plugin's approved fill, and reading the selection for the quiet context.
+    /// the e2e, a plugin's approved fill, and reading the selection for the quiet context. It counts as a click of the
+    /// person, save in a linked computer's page, which answers nothing when it goes away meanwhile.
     fn run_script(&mut self, tab: &str, id: u64, js: &str);
     /// The e2e only: the controller's own numbers.
     fn probe(&self, tab: &str) -> Option<ControllerProbe> {

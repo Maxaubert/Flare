@@ -350,6 +350,8 @@ pub mod toast {
     pub const TOO_LONG: &str = "Too long to join. Copied.";
     /// agy's vim NORMAL mode cannot be seen (spec 5.4): a pick of an agy tab is copied.
     pub const AGY_GATE: &str = "Can't type into agy yet. Copied.";
+    /// Words for a tab on another machine whose link is not up: copied at once.
+    pub const NO_LINK: &str = "Not connected. Words copied.";
     /// A tab name longer than this is cut with an ellipsis in a toast, so the toast stays short.
     pub const NAME_MAX: usize = 24;
     /// "Sent to X" stays this long; another quiet toast `QUIET_MS`, a warning `WARN_MS` (the in-tab toast's times).
@@ -725,6 +727,7 @@ mod tests {
             (toast::TIMEOUT.into(), ""),
             (toast::TOO_LONG.into(), ""),
             (toast::AGY_GATE.into(), ""),
+            (toast::NO_LINK.into(), ""),
         ];
         for why in [Why::Closed, Why::Ended, Why::Refused] {
             all.push((toast::copied(why, "api - backend").0, "api - backend"));

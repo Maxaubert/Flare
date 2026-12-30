@@ -1,36 +1,34 @@
-//! M9 Task 30: UpdateCtl, the update flow into the window.
+//! M9 Task 30: UpdateCtl, the update flow into the window (issue #502: the button, the window's stages, the restart).
 //!
 //! Everything with a rule lives in `flare_update` (the reducer, the copy, the notes parser, the
-//! engine); this file only moves data between that model and the `AppWindow` the chip, the notice
-//! and the window draw from. The chip and the window are Props only, like Prism Terminal's: the
-//! controller pushes one [`UpdateView`] after every change of the flow and binds the five callbacks
-//! the window reports. The release notes are plain strings all the way (`Text`, never markup).
+//! engine); this file only moves data between that model and the `AppWindow` the button, the toast
+//! and the window draw from. The controller pushes one [`UpdateView`] after every change of the flow
+//! and binds the callbacks the window reports. The release notes are plain strings all the way
+//! (`Text`, never markup).
 //!
-//! Source: `PT/core/renderer/lib/useUpdateFlow.ts`, `PT/src/renderer/src/App.tsx` (the install
-//! guard and the hide/return around the close question).
+//! What a restart installs is kept in a small file in the profile ([`Pending`]), so the next start can say what
+//! it runs now and what is new in it.
 #![allow(dead_code)] // the engine glue (Task 32) is the caller of `PostEvents` and `std_spawn`
 
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use flare_update::copy::{
-    can_abort, cancel_enabled, cancel_label, cancel_tip, chip_aria, chip_label, pct_text,
-    status_line, window_sub, window_title,
-};
+use flare_update::copy;
 use flare_update::engine::{Engine, Events, Fld};
-use flare_update::flow::{Action, Flow, reduce};
-use flare_update::geom::{NOTICE_MS, notes_max_h};
-use flare_update::groups::group_release_notes;
-use flare_update::notes::{more_line, parse_release_notes};
-use flare_update::types::{Offer, Phase};
-use slint::{ComponentHandle, ModelRc, SharedString, TimerMode, VecModel};
+use flare_update::flow::{Action, Flow, News, reduce};
+use flare_update::geom::{TOAST_MS, notes_max_h};
+use flare_update::groups::{ReleaseKind, group_release_notes};
+use flare_update::notes::{more_line, parse_release_notes, split_summary};
+use flare_update::types::{Fail, Offer, Outcome, Phase};
+use flare_update::version::newer_version;
+use slint::{ComponentHandle, ModelRc, TimerMode, VecModel};
 
 use crate::appctl::{Post, UiMsg};
-use crate::{AppWindow, NoteSection};
+use crate::{AppWindow, NoteRow};
 
 /// A job for a worker thread.
 pub type Job = Box<dyn FnOnce() + Send>;
@@ -41,78 +39,181 @@ pub type Answer = Box<dyn FnOnce(bool)>;
 /// The host's close question for an install.
 pub type AskInstall = Rc<dyn Fn(Answer)>;
 
-/// Everything the Slint side shows, pure, built from the flow and the running version.
+/// What is new in a version, ready to draw. `kind` is the icon: 0 new, 1 faster, 2 fixed, 3 under the hood.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct NotesView {
+    /// The release's own line, "" when it has none.
+    pub summary: String,
+    pub counts: Vec<(i32, String)>,
+    pub rows: Vec<(i32, String)>,
+    pub empty_note: String,
+    pub more: String,
+}
+
+fn notes_view(body: &str) -> NotesView {
+    let (summary, body) = split_summary(body);
+    let notes = parse_release_notes(Some(&body));
+    let mut v = NotesView {
+        summary: summary.unwrap_or_default(),
+        ..NotesView::default()
+    };
+    if notes.empty {
+        v.empty_note = notes.entries.first().cloned().unwrap_or_default();
+        return v;
+    }
+    if notes.more > 0 {
+        v.more = more_line(notes.more);
+    }
+    for section in group_release_notes(&notes) {
+        let (kind, word) = match section.kind {
+            ReleaseKind::Features => (0, "new"),
+            ReleaseKind::Improvements => (1, "faster"),
+            ReleaseKind::Fixes => (2, "fixed"),
+            ReleaseKind::Internal => (3, ""),
+        };
+        // With lines left out, a count of what is shown would be wrong.
+        if !word.is_empty() && notes.more == 0 {
+            v.counts
+                .push((kind, format!("{} {word}", section.entries.len())));
+        }
+        v.rows
+            .extend(section.entries.into_iter().map(|e| (kind, e)));
+    }
+    v
+}
+
+/// Everything the window draws of the update.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct UpdateView {
     pub chip_shown: bool,
     pub chip_label: String,
-    pub chip_aria: String,
-    pub chip_busy: bool,
-    /// The flow's notice, ONLY while the window is not up (else empty).
-    pub notice: String,
+    /// The words the title bar's chip takes its width from.
+    pub chip_widest: String,
+    /// 0 to 100 while a download runs, -1 otherwise.
+    pub chip_pct: i32,
+    pub chip_bad: bool,
+    /// The toast after an update, "" for none, and its button.
+    pub toast: String,
+    pub toast_button: String,
     pub open: bool,
+    /// The window's stage (`update.slint`): 0 on offer, 1 downloading, 2 checking, 3 ready, 4 restarting, 5 failed,
+    /// 6 what's new after an update.
+    pub stage: i32,
     pub title: String,
     pub sub: String,
-    pub sections: Vec<(String, Vec<String>)>,
-    pub empty_note: String,
-    pub more: String,
+    pub notes: NotesView,
+    pub from: String,
     pub status: String,
+    pub amount: String,
     pub pct: u8,
-    pub pct_text: String,
-    pub running: bool,
-    pub active: bool,
-    pub cancel_label: String,
-    pub cancel_enabled: bool,
-    pub cancel_tip: String,
-    pub install_enabled: bool,
+    pub left: String,
+    pub left_enabled: bool,
+    pub main: String,
 }
 
-/// The view of a flow. `active` is the progress block's visibility: a run, or an ending said in the window.
+/// The view of a flow.
 pub fn view_of(flow: &Flow, current: &str) -> UpdateView {
-    let Some(info) = &flow.info else {
-        return UpdateView::default();
+    let mut view = UpdateView {
+        left_enabled: true,
+        chip_pct: -1,
+        ..UpdateView::default()
     };
-    let v = info.version.as_str();
-    let running = flow.phase != Phase::Idle;
-    let notes = parse_release_notes(Some(&info.notes));
-    let sections = group_release_notes(&notes)
-        .into_iter()
-        .map(|s| (s.heading.to_string(), s.entries))
-        .collect();
-    let notice = flow.notice.as_deref();
-    UpdateView {
-        chip_shown: true,
-        chip_label: chip_label(v),
-        chip_aria: chip_aria(v),
-        chip_busy: running,
-        notice: if flow.open {
-            String::new()
+    if let Some(v) = &flow.missed {
+        view.toast = copy::not_installed_line(v);
+    } else if let Some(news) = flow.news.as_ref().filter(|_| flow.news_toast) {
+        view.toast = copy::now_line(&news.version);
+        view.toast_button = copy::WHATS_NEW.into();
+    }
+    if let Some(info) = &flow.info {
+        view.chip_shown = true;
+        view.chip_label = copy::button_label(&info.version, flow.phase, flow.pct);
+        // One width for the whole download, "Checking" included.
+        view.chip_widest = copy::button_label(
+            &info.version,
+            if flow.loading() {
+                Phase::Downloading
+            } else {
+                flow.phase
+            },
+            100,
+        );
+        view.chip_pct = if flow.loading() {
+            i32::from(flow.pct)
         } else {
-            notice.unwrap_or("").to_string()
-        },
-        open: flow.open,
-        title: window_title(v, running),
-        sub: window_sub(current),
-        sections,
-        empty_note: if notes.empty {
-            notes.entries.first().cloned().unwrap_or_default()
-        } else {
-            String::new()
-        },
-        more: if notes.more > 0 {
-            more_line(notes.more)
-        } else {
-            String::new()
-        },
-        status: status_line(flow.phase, info.mock, flow.aborting, notice),
-        pct: flow.pct,
-        pct_text: pct_text(flow.pct),
-        running,
-        active: running || notice.is_some(),
-        cancel_label: cancel_label(running, notice).to_string(),
-        cancel_enabled: cancel_enabled(running, can_abort(flow.phase, flow.aborting)),
-        cancel_tip: cancel_tip(running, flow.phase, flow.aborting).to_string(),
-        install_enabled: !running,
+            -1
+        };
+        view.chip_bad = matches!(flow.phase, Phase::Failed(f) if f != Fail::Preview);
+    }
+    if let Some(news) = flow.news.as_ref().filter(|_| flow.news_open) {
+        view.open = true;
+        view.stage = 6;
+        view.title = copy::title(&news.version, Phase::Idle, false);
+        view.notes = notes_view(&news.notes);
+        view.sub = view.notes.summary.clone();
+        view.main = copy::OK.into();
+        return view;
+    }
+    let Some(info) = &flow.info else {
+        return view;
+    };
+    view.open = flow.open;
+    view.title = copy::title(&info.version, flow.phase, flow.aborting);
+    view.sub = copy::sub(current, flow.phase);
+    view.pct = flow.pct;
+    let (stage, left, main) = match flow.phase {
+        Phase::Idle => (0, copy::LATER, copy::DOWNLOAD),
+        Phase::Downloading => (1, copy::CANCEL, ""),
+        Phase::Checking => (2, copy::CANCEL, ""),
+        Phase::Ready => (3, copy::LATER, copy::RESTART),
+        Phase::Restarting => (4, "", ""),
+        Phase::Failed(_) => (5, copy::CLOSE, copy::TRY_AGAIN),
+    };
+    view.stage = stage;
+    view.left = left.into();
+    view.main = main.into();
+    view.left_enabled = !flow.aborting;
+    view.notes = notes_view(&info.notes);
+    match flow.phase {
+        Phase::Idle => {
+            view.sub = view.notes.summary.clone();
+            view.from = copy::from_line(current, info.size);
+        }
+        Phase::Downloading => {
+            view.status = "Downloading".into();
+            view.amount = copy::amount(flow.pct, info.size);
+        }
+        Phase::Checking => view.status = "Checking".into(),
+        _ => {}
+    }
+    view
+}
+
+/// What a restart is about to install: written beside the profile's other files before the updater gets the package, and
+/// read once by the next start.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pending {
+    pub version: String,
+    pub notes: String,
+}
+
+/// The file in the profile folder that holds a [`Pending`].
+pub const PENDING_FILE: &str = "update-pending.json";
+
+impl Pending {
+    fn write(&self, path: &Path) {
+        let doc = serde_json::json!({ "version": self.version, "notes": self.notes });
+        write_atomic(path, &doc.to_string());
+    }
+
+    /// Reads the file and removes it: what it says is said once.
+    fn take(path: &Path) -> Option<Pending> {
+        let text = std::fs::read_to_string(path).ok()?; // sync-ok: runs on a worker thread
+        let _ = std::fs::remove_file(path); // sync-ok: runs on a worker thread
+        let doc: serde_json::Value = serde_json::from_str(&text).ok()?;
+        Some(Pending {
+            version: doc["version"].as_str().filter(|v| !v.is_empty())?.into(),
+            notes: doc["notes"].as_str().unwrap_or_default().into(),
+        })
     }
 }
 
@@ -121,10 +222,14 @@ pub fn view_of(flow: &Flow, current: &str) -> UpdateView {
 pub enum UpdateMsg {
     Offer(Offer),
     Progress(u8),
-    Settled(bool),
+    Downloaded(Outcome),
+    /// The restart did not happen.
+    NotRestarted(Fail),
+    /// The last run left this to be installed by a restart.
+    Pending(Pending),
     PreviewRequested,
     QuitIn(u64),
-    NoticeTimeout,
+    ToastOver,
 }
 
 /// What the controller needs from the outside.
@@ -132,7 +237,7 @@ pub struct UpdateDeps {
     pub engine: Arc<Engine>,
     pub post: Post,
     pub current_version: String,
-    /// The host's close question, asked before an install starts. Answers `true` (go ahead) at
+    /// The host's close question, asked before the restart. Answers `true` (go ahead) at
     /// once when no agent is at work, else later through the dialog.
     pub ask_install: AskInstall,
     /// Pre-answers the close question; called by the engine's worker once the installer is started.
@@ -141,6 +246,8 @@ pub struct UpdateDeps {
     pub spawn: Spawn,
     /// Under `--e2e`: where `update-state.json`, `update-calls.json` and `update-command` live.
     pub e2e_dir: Option<PathBuf>,
+    /// The profile folder, for [`PENDING_FILE`]; `None` keeps nothing.
+    pub profile: Option<PathBuf>,
     /// The end of life: flush, kill the shells, wait, exit.
     pub quit: Rc<dyn Fn()>,
 }
@@ -201,9 +308,12 @@ pub struct UpdateCtl {
     deps: UpdateDeps,
     flow: Flow,
     view: UpdateView,
-    sections: Rc<VecModel<NoteSection>>,
-    notice_timer: slint::Timer,
-    notice_on: bool,
+    counts: Rc<VecModel<NoteRow>>,
+    rows: Rc<VecModel<NoteRow>>,
+    toast_timer: slint::Timer,
+    toast_on: bool,
+    /// "What's new" while it steps aside for a question.
+    aside: Option<News>,
     quit_timer: slint::Timer,
     cmd_timer: slint::Timer,
     /// Counts the e2e state writes; a worker skips its write when a later one exists.
@@ -212,10 +322,13 @@ pub struct UpdateCtl {
 }
 
 impl UpdateCtl {
-    /// Binds the five callbacks, hands the window its notes model and pushes the empty view.
+    /// Binds the callbacks, hands the window its notes models, pushes the empty view and looks for what the last run
+    /// left to say.
     pub fn new(app: &AppWindow, deps: UpdateDeps) -> Rc<RefCell<UpdateCtl>> {
-        let sections: Rc<VecModel<NoteSection>> = Rc::new(VecModel::default());
-        app.set_update_sections(ModelRc::from(sections.clone()));
+        let counts: Rc<VecModel<NoteRow>> = Rc::new(VecModel::default());
+        let rows: Rc<VecModel<NoteRow>> = Rc::new(VecModel::default());
+        app.set_update_counts(ModelRc::from(counts.clone()));
+        app.set_update_rows(ModelRc::from(rows.clone()));
         let e2e = deps.e2e_dir.is_some();
         let rc = Rc::new(RefCell::new(UpdateCtl {
             weak: app.as_weak(),
@@ -223,9 +336,11 @@ impl UpdateCtl {
             deps,
             flow: Flow::default(),
             view: UpdateView::default(),
-            sections,
-            notice_timer: slint::Timer::default(),
-            notice_on: false,
+            counts,
+            rows,
+            toast_timer: slint::Timer::default(),
+            toast_on: false,
+            aside: None,
             quit_timer: slint::Timer::default(),
             cmd_timer: slint::Timer::default(),
             write_seq: Arc::new(AtomicU64::new(0)),
@@ -240,22 +355,24 @@ impl UpdateCtl {
                         && let Ok(mut $c) = rc.try_borrow_mut()
                     {
                         crate::diag_ctl::timed(stringify!($on), || $body)
+                    } else {
+                        crate::diag_ctl::lost(stringify!($on));
                     }
                 });
             }};
         }
         bind!(on_update_chip_clicked, |c| c.chip_clicked());
-        bind!(on_update_install, |c| c.install_pressed());
-        bind!(on_update_cancel, |c| c.cancel_pressed());
-        bind!(on_update_abort, |c| c.cancel_pressed());
-        bind!(on_update_notice_dismissed, |c| c
-            .on_msg(UpdateMsg::NoticeTimeout));
+        bind!(on_update_main, |c| c.main_pressed());
+        bind!(on_update_left, |c| c.left_pressed());
+        bind!(on_update_close, |c| c.close());
+        bind!(on_update_notice_clicked, |c| c.apply(Action::ShowNews));
         {
             let mut c = rc.borrow_mut();
             if e2e {
                 c.start_command_poll();
             }
             c.push();
+            c.look_for_pending();
         }
         rc
     }
@@ -265,7 +382,23 @@ impl UpdateCtl {
         match m {
             UpdateMsg::Offer(o) => self.apply(Action::Available(o)),
             UpdateMsg::Progress(p) => self.apply(Action::Progress(f64::from(p))),
-            UpdateMsg::Settled(ok) => self.apply(Action::Settled { ok }),
+            UpdateMsg::Downloaded(end) => self.apply(Action::Downloaded(end)),
+            UpdateMsg::NotRestarted(f) => self.apply(Action::NotRestarted(f)),
+            UpdateMsg::Pending(p) => {
+                // The version that runs says whether the restart installed it.
+                let a = if newer_version(&p.version, &self.deps.current_version) {
+                    Action::Missed(p.version)
+                } else if newer_version(&self.deps.current_version, &p.version) {
+                    // A newer version came another way: this restart has nothing left to say.
+                    return;
+                } else {
+                    Action::Updated(News {
+                        version: p.version,
+                        notes: p.notes,
+                    })
+                };
+                self.apply(a);
+            }
             UpdateMsg::PreviewRequested => self.deps.engine.preview_if_none(),
             UpdateMsg::QuitIn(ms) => {
                 let quit = Rc::clone(&self.deps.quit);
@@ -275,59 +408,33 @@ impl UpdateCtl {
                     move || quit(),
                 );
             }
-            UpdateMsg::NoticeTimeout => self.apply(Action::Dismiss),
+            UpdateMsg::ToastOver => self.apply(Action::ToastOver),
         }
     }
 
-    /// A click on the chip opens the window. It never installs.
+    /// A click on the button opens the window. It never downloads and never restarts.
     pub fn chip_clicked(&mut self) {
         self.update_crumb("update-open");
         self.apply(Action::Open);
     }
 
-    /// Install was pressed. The host's close question comes first: an install is the one thing
-    /// that quits the app under a working agent.
-    pub fn install_pressed(&mut self) {
-        if self.flow.info.is_none() || self.flow.phase != Phase::Idle {
+    /// The window's main button: Download, Restart to update, Try again, or OK under what's new.
+    pub fn main_pressed(&mut self) {
+        if self.flow.news_open {
+            self.close();
             return;
         }
-        let inline = Rc::new(Cell::new(true));
-        let answer: Rc<Cell<Option<bool>>> = Rc::new(Cell::new(None));
-        let me = self.me.clone();
-        let ask = Rc::clone(&self.deps.ask_install);
-        {
-            let inline = Rc::clone(&inline);
-            let answer = Rc::clone(&answer);
-            ask(Box::new(move |go| {
-                if inline.get() {
-                    // Answered at once, while `install_pressed` still holds the controller.
-                    answer.set(Some(go));
-                    return;
-                }
-                if let Some(rc) = me.upgrade()
-                    && let Ok(mut c) = rc.try_borrow_mut()
-                {
-                    if go {
-                        c.begin_install();
-                    } else {
-                        c.show_again();
-                    }
-                }
-            }));
-        }
-        inline.set(false);
-        match answer.get() {
-            Some(true) => self.begin_install(),
-            Some(false) => {}
-            // The question is up: the update window steps aside until it is answered.
-            None => self.hide(),
+        match self.flow.phase {
+            Phase::Idle | Phase::Failed(_) => self.begin_download(),
+            Phase::Ready => self.restart_pressed(),
+            Phase::Downloading | Phase::Checking | Phase::Restarting => {}
         }
     }
 
-    /// Cancel: backs out while idle; while a download runs it stops the download.
-    pub fn cancel_pressed(&mut self) {
-        if self.flow.phase == Phase::Idle {
-            self.apply(Action::Cancel);
+    /// The window's other button: Later and Close put the window away, Cancel stops the download.
+    pub fn left_pressed(&mut self) {
+        if self.flow.news_open || !self.flow.loading() {
+            self.close();
             return;
         }
         let was = self.flow.aborting;
@@ -337,12 +444,57 @@ impl UpdateCtl {
         }
     }
 
-    /// The host puts the window away (the close question is up); the install carries on.
-    pub fn hide(&mut self) {
-        self.apply(Action::Hide);
+    /// Escape, a press outside, or a question that takes the window's place: the window goes and a download goes on.
+    /// While Flare restarts the window stays.
+    pub fn close(&mut self) {
+        if self.flow.phase != Phase::Restarting || self.flow.news_open {
+            self.apply(Action::Close);
+        }
     }
 
-    /// `update-open` / `update-install`: the offered version and whether it is a preview.
+    /// Restart to update was pressed. The host's close question comes first: the restart is the one step that quits the
+    /// app under a working agent (rule 2029).
+    fn restart_pressed(&mut self) {
+        let inline = Rc::new(Cell::new(true));
+        let answer: Rc<Cell<Option<bool>>> = Rc::new(Cell::new(None));
+        let me = self.me.clone();
+        let ask = Rc::clone(&self.deps.ask_install);
+        {
+            let inline = Rc::clone(&inline);
+            let answer = Rc::clone(&answer);
+            ask(Box::new(move |go| {
+                if inline.get() {
+                    // Answered at once, while `restart_pressed` still holds the controller.
+                    answer.set(Some(go));
+                    return;
+                }
+                if let Some(rc) = me.upgrade()
+                    && let Ok(mut c) = rc.try_borrow_mut()
+                {
+                    if go {
+                        c.begin_restart();
+                    } else {
+                        c.show_again();
+                    }
+                }
+            }));
+        }
+        inline.set(false);
+        match answer.get() {
+            Some(true) => self.begin_restart(),
+            Some(false) => {}
+            // The question is up: the update window steps aside until it is answered.
+            None => self.step_aside(),
+        }
+    }
+
+    /// A question takes the window's place: it goes, and [`Self::show_again`] brings it back as it was.
+    pub fn step_aside(&mut self) {
+        self.aside = self.flow.news.clone().filter(|_| self.flow.news_open);
+        self.close();
+    }
+
+    /// `update-open`, `update-install` (the download) and `update-restart`: the offered version and whether it is a preview.
     fn update_crumb(&self, name: &str) {
         let Some(info) = &self.flow.info else { return };
         crate::diag_ctl::crumb(
@@ -356,12 +508,18 @@ impl UpdateCtl {
 
     /// The window comes back (the close question was answered no).
     pub fn show_again(&mut self) {
-        self.apply(Action::Open);
+        match self.aside.take() {
+            Some(news) => {
+                self.flow.news = Some(news);
+                self.apply(Action::ShowNews);
+            }
+            None => self.apply(Action::Open),
+        }
     }
 
     /// The window is up: the keys and the chords belong to it.
     pub fn window_up(&self) -> bool {
-        self.flow.open
+        self.flow.window_up()
     }
 
     /// The window changed size or scale: the notes list is capped by the window's height.
@@ -371,25 +529,81 @@ impl UpdateCtl {
         }
     }
 
-    fn begin_install(&mut self) {
+    fn begin_download(&mut self) {
+        // A check may have found a newer version during the last download: the press takes the offer that stands.
+        if let Some(offer) = self.deps.engine.offer()
+            && self
+                .flow
+                .info
+                .as_ref()
+                .is_some_and(|i| i.token != offer.token)
+        {
+            self.apply(Action::Available(offer));
+        }
+        let Some(token) = self.flow.info.as_ref().map(|i| i.token) else {
+            return;
+        };
+        self.update_crumb("update-install");
+        self.apply(Action::Download);
+        let engine = Arc::clone(&self.deps.engine);
+        let post = Arc::clone(&self.deps.post);
+        (self.deps.spawn)(Box::new(move || {
+            // It waits on the network: never a slow work item.
+            let end =
+                crate::diag_ctl::timed_waits("update_download", || engine.download(Some(token)));
+            post(UiMsg::Update(UpdateMsg::Downloaded(end)));
+        }));
+    }
+
+    fn begin_restart(&mut self) {
         let Some(info) = self.flow.info.clone() else {
             return;
         };
-        if self.flow.phase != Phase::Idle {
+        if self.flow.phase != Phase::Ready {
             return;
         }
-        self.update_crumb("update-install");
-        self.apply(Action::Install);
+        self.update_crumb("update-restart");
+        self.apply(Action::Restart);
         let engine = Arc::clone(&self.deps.engine);
         let post = Arc::clone(&self.deps.post);
         let agree = Arc::clone(&self.deps.agree);
-        let token = info.token;
+        let file = self
+            .deps
+            .profile
+            .as_ref()
+            .filter(|_| !info.mock)
+            .map(|p| p.join(PENDING_FILE));
         (self.deps.spawn)(Box::new(move || {
-            // The install waits on a download and the installer: it is never a slow work item.
-            let ok = crate::diag_ctl::timed_waits("update_install", || {
-                engine.install(Some(token), &*agree)
+            // Before the hand-off: the app may be gone a moment after it.
+            if let Some(file) = &file {
+                Pending {
+                    version: info.version,
+                    notes: info.notes,
+                }
+                .write(file);
+            }
+            let end = crate::diag_ctl::timed_waits("update_restart", || {
+                engine.restart(Some(info.token), &*agree)
             });
-            post(UiMsg::Update(UpdateMsg::Settled(ok)));
+            if let Some(fail) = end {
+                if let Some(file) = &file {
+                    let _ = std::fs::remove_file(file); // sync-ok: runs on a worker thread
+                }
+                post(UiMsg::Update(UpdateMsg::NotRestarted(fail)));
+            }
+        }));
+    }
+
+    /// Reads what the last run left (on a worker): the first start of a new version says so.
+    fn look_for_pending(&self) {
+        let Some(file) = self.deps.profile.as_ref().map(|p| p.join(PENDING_FILE)) else {
+            return;
+        };
+        let post = Arc::clone(&self.deps.post);
+        (self.deps.spawn)(Box::new(move || {
+            if let Some(p) = Pending::take(&file) {
+                post(UiMsg::Update(UpdateMsg::Pending(p)));
+            }
         }));
     }
 
@@ -398,68 +612,73 @@ impl UpdateCtl {
         self.push();
     }
 
-    /// Puts the whole view on the window, runs the notice timer and writes the e2e files.
+    /// Puts the whole view on the window, runs the toast's timer and writes the e2e files.
     fn push(&mut self) {
         let v = view_of(&self.flow, &self.deps.current_version);
         if let Some(app) = self.weak.upgrade() {
-            if v.sections != self.view.sections {
-                self.sections.set_vec(
-                    v.sections
-                        .iter()
-                        .map(|(heading, entries)| NoteSection {
-                            heading: heading.into(),
-                            entries: ModelRc::new(VecModel::from(
-                                entries.iter().map(SharedString::from).collect::<Vec<_>>(),
-                            )),
+            // Only a change: a progress step must not build the list again.
+            let fill = |model: &VecModel<NoteRow>, rows: &[(i32, String)]| {
+                model.set_vec(
+                    rows.iter()
+                        .map(|(kind, text)| NoteRow {
+                            kind: *kind,
+                            text: text.into(),
                         })
                         .collect::<Vec<_>>(),
                 );
+            };
+            if v.notes.counts != self.view.notes.counts {
+                fill(&self.counts, &v.notes.counts);
+            }
+            if v.notes.rows != self.view.notes.rows {
+                fill(&self.rows, &v.notes.rows);
             }
             app.set_update_chip_shown(v.chip_shown);
             app.set_update_chip_label((&v.chip_label).into());
-            app.set_update_chip_aria((&v.chip_aria).into());
-            app.set_update_chip_busy(v.chip_busy);
-            app.set_update_notice((&v.notice).into());
-            app.set_update_open(v.open);
+            app.set_update_chip_widest((&v.chip_widest).into());
+            app.set_update_chip_pct(v.chip_pct);
+            app.set_update_chip_bad(v.chip_bad);
+            app.set_update_notice((&v.toast).into());
+            app.set_update_notice_button((&v.toast_button).into());
+            app.set_update_stage(v.stage);
             app.set_update_title((&v.title).into());
             app.set_update_sub((&v.sub).into());
-            app.set_update_empty_note((&v.empty_note).into());
-            app.set_update_more((&v.more).into());
+            app.set_update_empty_note((&v.notes.empty_note).into());
+            app.set_update_more((&v.notes.more).into());
+            app.set_update_from((&v.from).into());
             app.set_update_status((&v.status).into());
+            app.set_update_amount((&v.amount).into());
             app.set_update_pct(i32::from(v.pct));
-            app.set_update_pct_text((&v.pct_text).into());
-            app.set_update_running(v.running);
-            app.set_update_active(v.active);
-            app.set_update_cancel_label((&v.cancel_label).into());
-            app.set_update_cancel_enabled(v.cancel_enabled);
-            app.set_update_cancel_tip((&v.cancel_tip).into());
-            app.set_update_install_enabled(v.install_enabled);
+            app.set_update_left_label((&v.left).into());
+            app.set_update_left_enabled(v.left_enabled);
+            app.set_update_main_label((&v.main).into());
+            // Last: the window takes the focus as it opens, with its buttons in place.
+            app.set_update_open(v.open);
         }
-        self.sync_notice_timer(!v.notice.is_empty());
+        self.sync_toast_timer(!v.toast.is_empty());
         self.view = v;
         self.write_e2e_files();
     }
 
-    /// The notice under the chip goes after 8000 ms (or on a click, which dismisses at once).
-    fn sync_notice_timer(&mut self, has_notice: bool) {
-        if has_notice && !self.notice_on {
+    /// The toast after an update goes by itself.
+    fn sync_toast_timer(&mut self, shown: bool) {
+        if shown && !self.toast_on {
             let me = self.me.clone();
-            self.notice_timer.start(
+            self.toast_timer.start(
                 TimerMode::SingleShot,
-                Duration::from_millis(NOTICE_MS),
+                Duration::from_millis(TOAST_MS),
                 move || {
                     if let Some(rc) = me.upgrade()
                         && let Ok(mut c) = rc.try_borrow_mut()
                     {
-                        c.on_msg(UpdateMsg::NoticeTimeout);
+                        c.on_msg(UpdateMsg::ToastOver);
                     }
                 },
             );
-            self.notice_on = true;
-        } else if !has_notice && self.notice_on {
-            self.notice_timer.stop();
-            self.notice_on = false;
+        } else if !shown && self.toast_on {
+            self.toast_timer.stop();
         }
+        self.toast_on = shown;
     }
 
     // ---- the e2e seams (Appendix F): only under `--e2e` -----------------------------------------
@@ -479,8 +698,8 @@ impl UpdateCtl {
                 {
                     match word.trim() {
                         "open" => c.chip_clicked(),
-                        "install" => c.install_pressed(),
-                        "cancel" => c.cancel_pressed(),
+                        "install" => c.main_pressed(),
+                        "cancel" => c.left_pressed(),
                         _ => {}
                     }
                 }
@@ -500,10 +719,13 @@ impl UpdateCtl {
             "phase": match f.phase {
                 Phase::Idle => "idle",
                 Phase::Downloading => "downloading",
-                Phase::Installing => "installing",
+                Phase::Checking => "checking",
+                Phase::Ready => "ready",
+                Phase::Restarting => "restarting",
+                Phase::Failed(_) => "failed",
             },
             "pct": f.pct,
-            "notice": f.notice,
+            "toast": self.view.toast,
         })
         .to_string();
         let calls = self.deps.engine.calls();
@@ -567,8 +789,7 @@ mod tests {
     use std::collections::VecDeque;
 
     use flare_update::engine::{CondvarSleeper, Mode};
-    use flare_update::feed::{FakeFeed, Feed, RefusingFeed};
-    use flare_update::flow::{INSTALL_FAILED, PREVIEW_DONE};
+    use flare_update::feed::{FakeFeed, Feed};
     use flare_update::preview::{SAMPLE_NOTES, Waiter};
 
     use super::*;
@@ -610,7 +831,7 @@ mod tests {
         feed: FakeFeed,
         dyn_feed: Option<Arc<dyn Feed>>,
         ask: Ask,
-        e2e_dir: Option<PathBuf>,
+        dir: Option<(PathBuf, bool)>,
     ) -> Fx {
         let q: Queue = Arc::default();
         let post: Post = {
@@ -652,7 +873,8 @@ mod tests {
                 let jobs = jobs.clone();
                 Rc::new(move |f| jobs.borrow_mut().push(f))
             },
-            e2e_dir,
+            e2e_dir: dir.as_ref().filter(|d| d.1).map(|d| d.0.clone()),
+            profile: dir.map(|d| d.0),
             quit: {
                 let quits = quits.clone();
                 Rc::new(move || quits.set(quits.get() + 1))
@@ -711,8 +933,18 @@ mod tests {
             self.ctl.borrow_mut().chip_clicked();
         }
 
-        fn install(&self) {
-            self.ctl.borrow_mut().install_pressed();
+        fn main(&self) {
+            self.ctl.borrow_mut().main_pressed();
+        }
+
+        /// The download, whole: the window is at "ready".
+        fn downloaded(&self) {
+            self.offered();
+            self.click_chip();
+            self.main();
+            self.run_jobs();
+            self.pump();
+            assert_eq!(self.ctl.borrow().flow.phase, Phase::Ready);
         }
     }
 
@@ -730,99 +962,80 @@ mod tests {
     }
 
     #[test]
-    fn an_offer_shows_the_chip_and_does_not_open_the_window() {
+    fn an_offer_shows_the_button_and_does_not_open_the_window() {
         let f = live(offering(), Ask::Yes);
         f.offered();
         assert!(f.app().get_update_chip_shown());
-        assert_eq!(f.app().get_update_chip_label(), "Update 99.0.0");
-        assert_eq!(f.app().get_update_chip_aria(), "Update to 99.0.0");
+        assert_eq!(f.app().get_update_chip_label(), "Update to 99.0.0");
         assert!(!f.app().get_update_open());
     }
 
     #[test]
-    fn a_click_opens_the_window_and_never_installs() {
+    fn a_click_opens_the_window_and_never_downloads() {
         let f = live(offering(), Ask::Yes);
         f.offered();
         f.app().invoke_update_chip_clicked();
         assert!(f.app().get_update_open());
-        assert_eq!(f.app().get_update_title(), "Update to 99.0.0");
-        assert_eq!(f.app().get_update_sub(), "You have 0.1.0");
+        assert_eq!(f.app().get_update_title(), "Flare 99.0.0");
+        assert_eq!(f.app().get_update_from(), "From 0.1.0");
         assert_eq!(f.engine.calls().installs, 0);
         assert!(f.jobs.borrow().is_empty());
-        f.app().invoke_update_cancel();
-        assert!(!f.app().get_update_open());
+        f.app().invoke_update_left();
+        assert!(!f.app().get_update_open(), "Later");
+        assert!(f.app().get_update_chip_shown());
     }
 
+    /// Rule 2029: the download asks nothing, and the app goes on until "Restart to update".
     #[test]
-    fn install_with_no_agent_starts_at_once() {
-        let f = live(offering(), Ask::Yes);
-        f.offered();
-        f.click_chip();
-        f.install();
-        assert_eq!(f.ctl.borrow().flow.phase, Phase::Downloading);
-        assert_eq!(f.jobs.borrow().len(), 1);
-        assert!(f.app().get_update_running());
-        assert!(f.app().get_update_open());
-    }
-
-    #[test]
-    fn install_with_a_working_agent_asks_first_and_cancel_starts_nothing() {
+    fn the_download_ends_in_ready_and_the_app_goes_on() {
         let f = live(offering(), Ask::Hold);
-        f.offered();
+        f.downloaded();
+        assert!(f.asks.borrow().is_empty(), "a download asks nothing");
+        assert_eq!(f.app().get_update_title(), "Flare 99.0.0 is ready");
+        assert_eq!(f.app().get_update_chip_label(), "Restart to update");
+        assert_eq!((f.feed.downloads(), f.feed.applies()), (1, 0));
+        // Later keeps it: the button still offers the restart, and there is no second download.
+        f.app().invoke_update_left();
+        f.h.advance(10_000);
+        assert_eq!(f.quits.get(), 0);
+        assert!(f.agreed.lock().unwrap().is_empty());
         f.click_chip();
-        f.install();
+        assert_eq!(f.app().get_update_main_label(), "Restart to update");
+        assert!(f.jobs.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_restart_with_a_working_agent_asks_first_and_no_starts_nothing() {
+        let f = live(offering(), Ask::Hold);
+        f.downloaded();
+        f.main();
         assert_eq!(f.asks.borrow().len(), 1, "the host was asked");
-        assert_eq!(f.ctl.borrow().flow.phase, Phase::Idle);
         assert!(!f.app().get_update_open(), "the window steps aside");
         let cb = f.asks.borrow_mut().pop().unwrap();
         cb(false);
-        assert_eq!(f.ctl.borrow().flow.phase, Phase::Idle);
         assert!(f.app().get_update_open(), "and comes back");
+        assert_eq!(f.ctl.borrow().flow.phase, Phase::Ready);
         assert!(f.jobs.borrow().is_empty());
-        assert_eq!(f.engine.calls().installs, 0);
-    }
-
-    #[test]
-    fn a_go_ahead_after_the_question_starts_the_install() {
-        let f = live(offering(), Ask::Hold);
-        f.offered();
-        f.click_chip();
-        f.install();
+        f.main();
         let cb = f.asks.borrow_mut().pop().unwrap();
         cb(true);
-        assert_eq!(f.ctl.borrow().flow.phase, Phase::Downloading);
+        assert_eq!(f.ctl.borrow().flow.phase, Phase::Restarting);
         assert!(f.app().get_update_open());
         assert_eq!(f.jobs.borrow().len(), 1);
     }
 
     #[test]
-    fn the_window_is_hidden_during_the_question_and_returns() {
+    fn the_restart_pre_answers_the_close_question_and_quits_400_ms_later() {
         let f = live(offering(), Ask::Yes);
-        f.offered();
-        f.click_chip();
-        f.install();
-        f.ctl.borrow_mut().hide();
-        assert!(!f.app().get_update_open());
-        assert_eq!(f.ctl.borrow().flow.phase, Phase::Downloading);
-        f.ctl.borrow_mut().show_again();
-        assert!(f.app().get_update_open());
-        assert!(f.ctl.borrow().window_up());
-    }
-
-    #[test]
-    fn the_close_question_is_pre_answered_at_the_quit_not_at_the_start() {
-        let f = live(offering(), Ask::Yes);
-        f.offered();
-        f.install();
-        assert!(f.agreed.lock().unwrap().is_empty(), "not at the start");
+        f.downloaded();
+        f.main();
+        assert!(f.agreed.lock().unwrap().is_empty(), "not at the press");
+        assert_eq!(f.app().get_update_title(), "Installing Flare 99.0.0");
+        f.app().invoke_update_close();
+        assert!(f.app().get_update_open(), "it stays while Flare restarts");
         f.run_jobs();
-        assert_eq!(
-            *f.agreed.lock().unwrap(),
-            [1],
-            "after the apply, never before the download ends"
-        );
+        assert_eq!(*f.agreed.lock().unwrap(), [1], "after the apply");
         f.pump();
-        assert_eq!(f.quits.get(), 0);
         f.h.advance(399);
         assert_eq!(f.quits.get(), 0);
         f.h.advance(1);
@@ -830,140 +1043,169 @@ mod tests {
     }
 
     #[test]
-    fn progress_fills_the_view_and_100_reads_installing() {
+    fn progress_fills_the_button_and_the_window_and_100_is_the_check() {
+        let f = build(Mode::Off, FakeFeed::new(), None, Ask::Yes, None);
+        f.engine.set_offer(Offer {
+            version: "99.0.0".into(),
+            size: 38_000_000,
+            ..Offer::default()
+        });
+        f.pump();
+        f.main();
+        let app = f.app();
+        f.ctl.borrow_mut().on_msg(UpdateMsg::Progress(42));
+        assert_eq!((app.get_update_stage(), app.get_update_pct()), (1, 42));
+        assert_eq!(app.get_update_amount(), "16.0 of 38 MB");
+        assert_eq!(app.get_update_chip_label(), "Downloading 42%");
+        assert_eq!(app.get_update_chip_pct(), 42);
+        assert_eq!(app.get_update_chip_widest(), "Downloading 100%");
+        f.ctl.borrow_mut().on_msg(UpdateMsg::Progress(100));
+        assert_eq!(app.get_update_stage(), 2);
+        assert_eq!(app.get_update_title(), "Checking the download");
+        assert_eq!(app.get_update_chip_label(), "Checking");
+    }
+
+    #[test]
+    fn cancel_stops_the_download_and_the_offer_stands() {
         let f = live(offering(), Ask::Yes);
         f.offered();
-        f.install();
-        f.ctl.borrow_mut().on_msg(UpdateMsg::Progress(42));
-        assert_eq!(f.app().get_update_pct(), 42);
-        assert_eq!(f.app().get_update_pct_text(), "42%");
-        assert_eq!(f.app().get_update_status(), "Downloading the update");
-        assert!(f.app().get_update_active());
-        f.ctl.borrow_mut().on_msg(UpdateMsg::Progress(100));
-        assert_eq!(
-            f.app().get_update_status(),
-            "Installing. The app will close and reopen."
-        );
-        assert_eq!(f.app().get_update_title(), "Updating to 99.0.0");
-    }
-
-    #[test]
-    fn a_failed_download_says_it_once_in_the_window_and_the_chip_offers_again() {
-        let refusing: Arc<dyn Feed> = Arc::new(RefusingFeed::new(notes()));
-        let f = build(Mode::Off, FakeFeed::new(), Some(refusing), Ask::Yes, None);
-        f.engine.set_offer(Offer {
-            version: "99.0.0".into(),
-            notes: notes().into(),
-            mock: false,
-            token: 0,
-        });
-        f.pump();
         f.click_chip();
-        f.install();
-        f.run_jobs();
-        f.pump();
-        assert_eq!(f.app().get_update_status(), INSTALL_FAILED);
-        assert_eq!(f.ctl.borrow().flow.phase, Phase::Idle);
-        assert!(f.view().chip_shown);
-        assert!(f.app().get_update_active());
-        assert_eq!(f.app().get_update_cancel_label(), "Close");
-        assert_eq!(f.app().get_update_notice(), "", "not said twice");
-        assert!(f.app().get_update_install_enabled());
+        f.main();
+        f.ctl.borrow_mut().on_msg(UpdateMsg::Progress(30));
+        f.app().invoke_update_left();
+        assert_eq!(f.app().get_update_title(), "Stopping the download");
+        assert!(!f.app().get_update_left_enabled());
+        f.ctl
+            .borrow_mut()
+            .on_msg(UpdateMsg::Downloaded(Outcome::Cancelled));
+        assert_eq!(f.app().get_update_stage(), 0, "back to what is new");
+        assert!(f.app().get_update_open());
+        assert_eq!(f.app().get_update_chip_label(), "Update to 99.0.0");
+        assert!(f.app().get_update_left_enabled());
     }
 
+    /// What a restart installs is written before the hand-off, and only the next start reads it: once, and as what it
+    /// is. A restart that did not happen leaves nothing.
     #[test]
-    fn a_failed_download_with_the_window_hidden_is_said_under_the_chip() {
-        let refusing: Arc<dyn Feed> = Arc::new(RefusingFeed::new(notes()));
-        let f = build(Mode::Off, FakeFeed::new(), Some(refusing), Ask::Yes, None);
-        f.engine.set_offer(Offer {
-            version: "99.0.0".into(),
-            notes: notes().into(),
-            mock: false,
-            token: 0,
-        });
-        f.pump();
-        f.install();
-        f.ctl.borrow_mut().hide();
-        f.run_jobs();
-        f.pump();
-        assert!(!f.view().open);
-        assert_eq!(f.view().notice, INSTALL_FAILED);
-        assert_eq!(f.app().get_update_notice(), INSTALL_FAILED);
-    }
-
-    #[test]
-    fn the_notice_goes_after_8000_ms_or_on_a_click() {
-        let make = || {
-            let refusing: Arc<dyn Feed> = Arc::new(RefusingFeed::new(notes()));
-            let f = build(Mode::Off, FakeFeed::new(), Some(refusing), Ask::Yes, None);
-            f.engine.set_offer(Offer {
-                version: "99.0.0".into(),
-                notes: notes().into(),
-                mock: false,
-                token: 0,
-            });
-            f.pump();
-            f.install();
-            f.ctl.borrow_mut().hide();
+    fn the_first_start_of_a_new_version_says_so_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = || Some((dir.path().to_path_buf(), false));
+        let file = dir.path().join(PENDING_FILE);
+        let start = |notes: &str, version: &str| {
+            Pending {
+                version: version.into(),
+                notes: notes.into(),
+            }
+            .write(&file);
+            let f = build(Mode::Off, FakeFeed::new(), None, Ask::Yes, at());
             f.run_jobs();
             f.pump();
+            assert!(!file.exists(), "read once");
             f
         };
-        let f = make();
-        assert_eq!(f.app().get_update_notice(), INSTALL_FAILED);
-        f.h.advance(7999);
-        assert_eq!(f.app().get_update_notice(), INSTALL_FAILED);
+
+        // The fixture runs 0.1.0: the restart worked.
+        let f = start("One line\n\n- New: a thing\n", "0.1.0");
+        let app = f.app();
+        assert_eq!(app.get_update_notice(), "Flare is now 0.1.0");
+        assert_eq!(app.get_update_notice_button(), "What's new");
+        assert!(!app.get_update_open());
+        app.invoke_update_notice_clicked();
+        assert_eq!(app.get_update_notice(), "");
+        assert!(app.get_update_open());
+        assert_eq!(app.get_update_sub(), "One line");
+        assert_eq!(f.view().notes.rows, [(0, "A thing".to_string())]);
+        // A question takes its place and gives it back.
+        f.ctl.borrow_mut().step_aside();
+        assert!(!app.get_update_open());
+        f.ctl.borrow_mut().show_again();
+        assert_eq!(app.get_update_stage(), 6);
+        app.invoke_update_main();
+        assert!(!app.get_update_open());
+
+        // It goes by itself when nobody presses it.
+        let f = start("", "0.1.0");
+        f.h.advance(TOAST_MS - 1);
+        assert!(!f.app().get_update_notice().is_empty());
         f.h.advance(1);
         assert_eq!(f.app().get_update_notice(), "");
-        let g = make();
-        g.app().invoke_update_notice_dismissed();
-        assert_eq!(g.app().get_update_notice(), "");
-    }
 
-    #[test]
-    fn a_preview_install_runs_the_fake_and_says_preview_only() {
-        let f = build(Mode::Preview, FakeFeed::new(), None, Ask::Yes, None);
-        f.engine.start();
-        f.pump();
-        assert!(f.view().chip_shown);
-        f.click_chip();
-        f.install();
+        // The old version still runs.
+        let f = start("", "0.2.0");
+        assert_eq!(f.app().get_update_notice(), "Flare 0.2.0 was not installed");
+        assert_eq!(f.app().get_update_notice_button(), "");
+
+        // A newer version came another way since: the old word names a version that does not run.
+        let f = start("", "0.0.9");
+        assert_eq!(f.app().get_update_notice(), "");
+
+        // Nothing was left: nothing is said.
+        let f = build(Mode::Off, FakeFeed::new(), None, Ask::Yes, at());
         f.run_jobs();
         f.pump();
-        assert_eq!(f.app().get_update_status(), PREVIEW_DONE);
-        assert_eq!(f.engine.calls().installs, 0);
-        assert_eq!(f.engine.calls().checks, 0);
-        assert_eq!(f.feed.downloads(), 0);
-        assert_eq!(f.feed.applies(), 0);
+        assert_eq!(f.app().get_update_notice(), "");
     }
 
+    /// An offer found during a download was not taken then: the next press must not ask for the old one for ever.
     #[test]
-    fn cancel_while_downloading_aborts_and_the_window_closes_silently() {
+    fn a_download_takes_the_offer_that_stands() {
         let f = live(offering(), Ask::Yes);
         f.offered();
+        f.ctl.borrow_mut().flow.info.as_mut().unwrap().token = 77;
         f.click_chip();
-        f.install();
-        f.ctl.borrow_mut().on_msg(UpdateMsg::Progress(30));
-        f.app().invoke_update_abort();
-        assert_eq!(f.app().get_update_status(), "Cancelling\u{2026}");
-        assert!(!f.app().get_update_cancel_enabled());
-        f.ctl.borrow_mut().on_msg(UpdateMsg::Settled(false));
-        assert!(!f.app().get_update_open(), "a cancel closes the window");
-        assert_eq!(f.app().get_update_notice(), "", "and says nothing");
-        assert_eq!(f.app().get_update_status(), "");
-        assert!(f.view().chip_shown, "the offer stands");
+        f.main();
+        f.run_jobs();
+        f.pump();
+        assert_eq!(f.ctl.borrow().flow.phase, Phase::Ready);
+        assert_eq!(f.ctl.borrow().flow.info, f.engine.offer());
     }
 
     #[test]
-    fn cancel_is_disabled_once_the_installer_has_the_file() {
-        let f = live(offering(), Ask::Yes);
-        f.offered();
-        f.install();
-        f.ctl.borrow_mut().on_msg(UpdateMsg::Progress(50));
-        assert!(f.app().get_update_cancel_enabled());
-        f.ctl.borrow_mut().on_msg(UpdateMsg::Progress(100));
-        assert!(!f.app().get_update_cancel_enabled());
-        assert_eq!(f.app().get_update_cancel_tip(), "The installer has started");
+    fn a_restart_leaves_word_for_the_next_start_and_a_failed_one_does_not() {
+        for fails in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join(PENDING_FILE);
+            let feed = if fails {
+                offering().fail_apply()
+            } else {
+                offering()
+            };
+            let at = Some((dir.path().to_path_buf(), false));
+            let f = build(Mode::Live, feed, None, Ask::Yes, at);
+            f.run_jobs();
+            f.downloaded();
+            assert!(!file.exists(), "not before the restart");
+            f.main();
+            f.run_jobs();
+            f.pump();
+            if fails {
+                assert!(!file.exists());
+                assert_eq!(f.app().get_update_title(), "The update did not start");
+                assert_eq!(f.app().get_update_main_label(), "Try again");
+                f.h.advance(1_000);
+                assert_eq!(f.quits.get(), 0);
+            } else {
+                let p = Pending::take(&file).expect("the word");
+                assert_eq!((p.version.as_str(), p.notes.as_str()), ("99.0.0", notes()));
+            }
+        }
+    }
+
+    #[test]
+    fn a_changelogs_own_line_its_counts_and_its_kinds() {
+        let v = notes_view("Search it all\n\n- Fixed: b\n- New: a\n- New: c\n- Faster: d\n");
+        assert_eq!(v.summary, "Search it all");
+        let row = |k: i32, t: &str| (k, t.to_string());
+        assert_eq!(
+            v.counts,
+            [row(0, "2 new"), row(1, "1 faster"), row(2, "1 fixed")]
+        );
+        assert_eq!(v.rows, [row(0, "A"), row(0, "C"), row(1, "D"), row(2, "B")]);
+        // With lines left out there are no counts: they would be wrong.
+        let long: String = (0..25).map(|i| format!("- New: line {i}\n")).collect();
+        let v = notes_view(&long);
+        assert_eq!((v.rows.len(), v.counts.len()), (20, 0));
+        assert_eq!(v.more, "+ 5 more");
     }
 
     #[test]
@@ -971,28 +1213,19 @@ mod tests {
         let body = "## What's Changed\n* <script>alert(1)</script> by @x in https://github.com/x/y/pull/1\n* fix: <b>bold</b> & more";
         let f = live(FakeFeed::new().offering("99.0.0", body), Ask::Yes);
         f.offered();
-        let parsed = parse_release_notes(Some(body));
-        let want: Vec<(String, Vec<String>)> = group_release_notes(&parsed)
-            .into_iter()
-            .map(|s| (s.heading.to_string(), s.entries))
-            .collect();
-        assert!(!want.is_empty());
-        assert_eq!(f.view().sections, want);
-        let joined = want
+        f.click_chip();
+        use slint::Model;
+        let rows: Vec<String> = f
+            .app()
+            .get_update_rows()
             .iter()
-            .flat_map(|(_, e)| e.iter())
-            .cloned()
-            .collect::<Vec<_>>()
-            .join("|");
-        assert!(!joined.contains("</"), "no markup survives: {joined}");
-        assert_eq!(f.sections_len(), want.len());
-    }
-
-    impl Fx {
-        fn sections_len(&self) -> usize {
-            use slint::Model;
-            self.app().get_update_sections().row_count()
-        }
+            .map(|r| r.text.to_string())
+            .collect();
+        assert!(!rows.is_empty());
+        assert!(
+            !rows.join("|").contains('<'),
+            "no markup survives: {rows:?}"
+        );
     }
 
     #[test]
@@ -1017,7 +1250,7 @@ mod tests {
             offering(),
             None,
             Ask::Yes,
-            Some(dir.path().to_path_buf()),
+            Some((dir.path().to_path_buf(), true)),
         );
         f.offered();
         f.run_jobs();
@@ -1031,7 +1264,7 @@ mod tests {
         assert_eq!(state["open"], false);
         assert_eq!(state["phase"], "idle");
         assert_eq!(state["pct"], 0);
-        assert!(state["notice"].is_null());
+        assert_eq!(state["toast"], "");
         let calls: serde_json::Value = serde_json::from_str(
             &std::fs::read_to_string(dir.path().join("update-calls.json")).unwrap(),
         )
@@ -1059,7 +1292,7 @@ mod tests {
             offering(),
             None,
             Ask::Yes,
-            Some(dir.path().to_path_buf()),
+            Some((dir.path().to_path_buf(), true)),
         );
         f.offered();
         let cmd = dir.path().join("update-command");
@@ -1101,18 +1334,20 @@ mod tests {
 
     #[test]
     fn view_of_nothing_is_empty_and_sample_notes_group_under_headings() {
-        assert_eq!(view_of(&Flow::default(), "1.0.0"), UpdateView::default());
+        let none = view_of(&Flow::default(), "1.0.0");
+        assert!(!none.chip_shown && !none.open && none.toast.is_empty());
         let flow = reduce(
             &Flow::default(),
             &Action::Available(Offer {
                 version: "1.1.0".into(),
                 notes: SAMPLE_NOTES.into(),
                 mock: true,
+                size: 0,
                 token: 0,
             }),
         );
         let v = view_of(&flow, "1.0.0");
-        assert!(!v.sections.is_empty());
-        assert_eq!(v.empty_note, "");
+        assert!(!v.notes.rows.is_empty());
+        assert_eq!(v.notes.empty_note, "");
     }
 }

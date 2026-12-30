@@ -1105,7 +1105,25 @@ impl TermUi {
         let row_c = hit.row.clamp(0, g.rows.max(1) as i64 - 1) as usize;
         let mode = tab.handle.mode();
         self.mouse_flag.set(mode.mouse != MouseTracking::None);
-        let mouse_owned = mode.mouse != MouseTracking::None && !e.shift;
+        // The program's screen starts below the history the view shows: a report names its row there, and a row of the
+        // history is never the program's.
+        let scrolled = tab.handle.with_emu_quiet(|em| em.display_offset());
+        let mouse_owned = mode.mouse != MouseTracking::None && !e.shift && row_c >= scrolled;
+        let cell = (hit.col, row_c.saturating_sub(scrolled));
+        if tab.remote && e.kind == 0 && e.button == 0 {
+            // A click that does nothing on a remote tab: what this end thought of the mouse (counts and words only).
+            crate::diag_ctl::crumb(
+                "remote-press",
+                &[
+                    (
+                        "mouse",
+                        flare_term::remote_pty::mouse_mode_word(mode.mouse).into(),
+                    ),
+                    ("scrolled", scrolled.into()),
+                    ("owned", mouse_owned.into()),
+                ],
+            );
+        }
         match e.kind {
             0 => {
                 out.focus_terminal = true;
@@ -1114,10 +1132,10 @@ impl TermUi {
                 self.hide_thumb();
                 // A press starts a selection of the person's own: the prompt's is let go (rule 1235).
                 self.prompt_sel = None;
-                self.on_down(tab, &e, &hit, row_c, dev, mouse_owned, now);
+                self.on_down(tab, &e, &hit, row_c, cell, dev, mouse_owned, now);
             }
-            1 => out.open_menu = self.on_up(tab, g, &e, &hit, row_c, dev, now),
-            2 => self.on_move(tab, g, &e, &hit, row_c, dev.1, mouse_owned),
+            1 => out.open_menu = self.on_up(tab, g, &e, &hit, row_c, cell, dev, now),
+            2 => self.on_move(tab, g, &e, &hit, row_c, cell, dev.1, mouse_owned),
             _ => {
                 self.machine.release();
                 self.last_drag_scroll = None;
@@ -1136,6 +1154,7 @@ impl TermUi {
         e: &PointerIn,
         hit: &Hit,
         row_c: usize,
+        cell: (usize, usize),
         dev: (f64, f64),
         mouse_owned: bool,
         now: u64,
@@ -1153,14 +1172,8 @@ impl TermUi {
                 if mouse_owned && mark.is_none() {
                     self.reporting = true;
                     self.press = None;
-                    self.last_cell = Some((col, row_c));
-                    self.report(
-                        tab,
-                        e,
-                        MouseKind::Press,
-                        Some(MouseButton::Left),
-                        (col, row_c),
-                    );
+                    self.last_cell = Some(cell);
+                    self.report(tab, e, MouseKind::Press, Some(MouseButton::Left), cell);
                     return;
                 }
                 self.reporting = false;
@@ -1198,13 +1211,7 @@ impl TermUi {
             }
             1 if mouse_owned => {
                 self.reported_middle = true;
-                self.report(
-                    tab,
-                    e,
-                    MouseKind::Press,
-                    Some(MouseButton::Middle),
-                    (col, row_c),
-                );
+                self.report(tab, e, MouseKind::Press, Some(MouseButton::Middle), cell);
             }
             _ => {}
         }
@@ -1218,21 +1225,16 @@ impl TermUi {
         e: &PointerIn,
         hit: &Hit,
         row_c: usize,
+        cell: (usize, usize),
         y_dev: f64,
         mouse_owned: bool,
     ) {
         let col = hit.col;
         if self.held == Some(0) {
             if self.reporting {
-                if self.last_cell != Some((col, row_c)) {
-                    self.last_cell = Some((col, row_c));
-                    self.report(
-                        tab,
-                        e,
-                        MouseKind::Move,
-                        Some(MouseButton::Left),
-                        (col, row_c),
-                    );
+                if self.last_cell != Some(cell) {
+                    self.last_cell = Some(cell);
+                    self.report(tab, e, MouseKind::Move, Some(MouseButton::Left), cell);
                 }
             } else if self.press.is_some() {
                 let past = past_edge_px(y_dev, &g.metrics, g.rows) / f64::from(g.scale).max(0.0001);
@@ -1265,9 +1267,9 @@ impl TermUi {
         if changed {
             self.redraw();
         }
-        if mouse_owned && self.last_cell != Some((col, row_c)) {
-            self.last_cell = Some((col, row_c));
-            self.report(tab, e, MouseKind::Move, None, (col, row_c));
+        if mouse_owned && self.last_cell != Some(cell) {
+            self.last_cell = Some(cell);
+            self.report(tab, e, MouseKind::Move, None, cell);
         }
     }
 
@@ -1279,6 +1281,7 @@ impl TermUi {
         e: &PointerIn,
         hit: &Hit,
         row_c: usize,
+        cell: (usize, usize),
         dev: (f64, f64),
         now: u64,
     ) -> Option<TermMenuAt> {
@@ -1291,13 +1294,7 @@ impl TermUi {
                 }
                 if self.reporting {
                     self.reporting = false;
-                    self.report(
-                        tab,
-                        e,
-                        MouseKind::Release,
-                        Some(MouseButton::Left),
-                        (col, row_c),
-                    );
+                    self.report(tab, e, MouseKind::Release, Some(MouseButton::Left), cell);
                     self.watch.up(e.x_css, e.y_css, now);
                     self.watch_until = now + 1100;
                     return None;
@@ -1381,13 +1378,7 @@ impl TermUi {
             1 => {
                 if self.reported_middle {
                     self.reported_middle = false;
-                    self.report(
-                        tab,
-                        e,
-                        MouseKind::Release,
-                        Some(MouseButton::Middle),
-                        (col, row_c),
-                    );
+                    self.report(tab, e, MouseKind::Release, Some(MouseButton::Middle), cell);
                 }
                 None
             }
@@ -1853,7 +1844,10 @@ impl TermUi {
         match m {
             TermMsg::Clip(req, state) => {
                 let Some(t) = tab else { return };
-                if t.id != req.tab || !t.alive {
+                // A shell that is still starting gets pasted text once it is there, as it gets keys. Files and an
+                // image need the shell or the host itself, so they wait for nothing.
+                let early = !t.alive;
+                if t.id != req.tab || (early && !t.handle.takes_typing()) {
                     return;
                 }
                 // A remote tab's shell reads neither this machine's files nor its clipboard: copied files and an
@@ -1862,6 +1856,9 @@ impl TermUi {
                 // the text (rule 1190).
                 let agent = self.deps.agent.armed(t.id);
                 if t.remote && remote_upload(&state, req.mode, agent) {
+                    if early {
+                        return;
+                    }
                     (self.deps.post)(TermMsg::RemoteUpload {
                         tab: t.id.to_string(),
                         files: state.files,
@@ -1871,6 +1868,7 @@ impl TermUi {
                 }
                 let shell = t.handle.shell_id().map(|s| path_shell_of(Some(s.as_str())));
                 match paste_action(&state, req.mode, shell, agent) {
+                    PasteAction::ImageKey(_) if early => {}
                     PasteAction::ImageKey(k) => t.handle.send_text(k),
                     PasteAction::Text(text) => t.handle.paste(&text),
                     PasteAction::Nothing => {}
@@ -4022,6 +4020,43 @@ mod tests {
         assert!(r.handle.last_typed().is_none());
     }
 
+    /// A program on the main screen owns the mouse and the person scrolled the view back: a report names the row of the
+    /// program's screen, not the row of the view.
+    #[test]
+    fn a_report_from_a_scrolled_view_names_the_programs_own_row() {
+        let mut r = Rig::new(1.0);
+        r.feed(&"line\r\n".repeat(60));
+        r.feed("\x1b[?1003h\x1b[?1006h");
+        r.handle.scroll_view(3);
+        r.hover(2, 4);
+        r.down(2, 5, false);
+        r.up(2, 5, false);
+        let want = "\x1b[<35;3;2M\x1b[<0;3;3M\x1b[<0;3;3m";
+        let got = r.wait_written(want.len());
+        assert_eq!(String::from_utf8_lossy(&got), want);
+    }
+
+    /// The rows above the program's screen are Flare's: no report names them, and a drag there selects.
+    #[test]
+    fn a_row_of_the_history_is_flares_while_a_program_owns_the_mouse() {
+        let mut r = Rig::new(1.0);
+        r.feed(&"line\r\n".repeat(60));
+        r.feed("\x1b[?1003h\x1b[?1006h");
+        r.handle.scroll_view(3);
+        r.hover(2, 1);
+        r.drag(1, 0, 4);
+        assert_eq!(r.text(), "line");
+        thread::sleep(Duration::from_millis(30));
+        assert!(r.written().is_empty(), "{:?}", r.written());
+        // A press the program got is always let go there, wherever the pointer ends.
+        r.down(2, 4, false);
+        r.up(2, 0, false);
+        let want = b"\x1b[<0;3;2M\x1b[<0;3;1m";
+        let got = r.wait_written(want.len());
+        assert!(got.starts_with(b"\x1b[<0;3;2M"), "{got:?}");
+        assert!(got.ends_with(b"\x1b[<0;3;1m"), "{got:?}");
+    }
+
     #[test]
     fn a_click_on_a_link_opens_it_in_mouse_mode_and_the_program_gets_nothing() {
         let mut r = Rig::new(1.0);
@@ -4662,6 +4697,70 @@ mod tests {
         };
         r.with_tab(|ui, t| ui.on_msg(Some(t), TermMsg::Clip(req, excel)));
         assert_eq!(uploads(&r), 1, "an armed agent gets the picture");
+    }
+
+    /// Text pasted while the tab's shell starts reaches that shell; files, an image and a drop do not wait, and a tab
+    /// that starts an agent takes no early paste at all.
+    #[test]
+    fn text_pasted_while_the_shell_starts_reaches_it() {
+        for (resume, want) in [
+            (None, "a b!"),
+            (Some("0f9a7c1e-1111-4222-8333-444455556666"), "!"),
+        ] {
+            let mut r = Rig::new(1.0);
+            let sp = FakeSpawner::new();
+            let (shells, opener) = FakeShells::gated();
+            let mgr = SessionManager::new(sp.clone(), shells, SessionOptions::default());
+            let h = TermHandle::new("a", mgr, COLS, ROWS);
+            h.start(StartOptions {
+                root: "C:\\".into(),
+                resume: resume.map(str::to_string),
+                ..StartOptions::default()
+            });
+            let paste = |ui: &mut TermUi, state: ClipboardState| {
+                let tab = TabInfo {
+                    id: "a",
+                    handle: &h,
+                    cwd: None,
+                    shell_cwd: None,
+                    start_cwd: None,
+                    alive: false,
+                    remote: false,
+                };
+                let req = PasteReq {
+                    tab: "a".into(),
+                    mode: PasteMode::Normal,
+                };
+                ui.on_msg(Some(&tab), TermMsg::Clip(req, state));
+            };
+            paste(
+                &mut r.ui,
+                ClipboardState {
+                    files: vec!["C:\\x.txt".into()],
+                    ..ClipboardState::default()
+                },
+            );
+            paste(
+                &mut r.ui,
+                ClipboardState {
+                    image: true,
+                    ..ClipboardState::default()
+                },
+            );
+            paste(
+                &mut r.ui,
+                ClipboardState {
+                    text: "a b".into(),
+                    ..ClipboardState::default()
+                },
+            );
+            opener.open();
+            until("the shell", || h.shell_id().is_some());
+            h.send_text("!");
+            let f = sp.made()[0].clone();
+            until("the typing", || f.written().ends_with(b"!"));
+            assert_eq!(String::from_utf8_lossy(&f.written()), want);
+        }
     }
 
     // ---- OSC 52 and the program's own copy ----

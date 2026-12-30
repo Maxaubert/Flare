@@ -73,6 +73,8 @@ struct LiveInner {
     open_id: Mutex<Option<String>>,
     seq: AtomicU64,
     state: AtomicU8,
+    /// How many times the link went live: 0 is a tab that never connected yet.
+    lives: AtomicU64,
     /// The host's newest status of the tab that the window has not taken yet (remote sessions PR 4).
     status: Mutex<Option<HostStatus>>,
     /// The window's question mark is out of step with the host's last word: the next status is wanted even if it says
@@ -88,6 +90,8 @@ struct LiveInner {
     retake: std::sync::atomic::AtomicBool,
     /// Whether the tab's machine answers (rules 1613 to 1615).
     silence: Mutex<Silence>,
+    /// Pastes the link gave up on, for the window to look at (rule 224): dictated words among them are copied.
+    unsent: Mutex<Vec<String>>,
 }
 
 /// What the watch over the remote machines says of a tab's machine.
@@ -169,8 +173,17 @@ pub enum ErrandFail {
     Failed(String),
 }
 
+/// Why a key of a plugin's answer (`Errand::Answer`) was not told as typed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyFail {
+    pub why: String,
+    /// The key may have been typed there all the same: nobody heard. False: it was surely not.
+    pub unsure: bool,
+}
+
 type FetchDone = Box<dyn FnOnce(Result<Fetched, ErrandFail>) + Send>;
 type PutDone = Box<dyn FnOnce(Result<Vec<String>, ErrandFail>) + Send>;
+type KeyDone = Box<dyn FnOnce(Result<(), KeyFail>) + Send>;
 type CompactDone = Box<dyn FnOnce(Result<String, ErrandFail>) + Send>;
 
 /// File work a remote tab's link does between its polls, on its own worker (rule 34): the window asks, the link answers
@@ -190,6 +203,15 @@ pub enum Errand {
     /// Ask the host to compact the tab's Claude (rule 1581): its own runner types `/compact` only into an idle Claude's
     /// empty prompt box. `done` gets the host's word (`ok`, `busy`, `not_claude`). Nothing is typed from this end.
     Compact { done: CompactDone },
+    /// One key or text of a plugin's answer (rule 2111): typed at most once and never kept for later. The host types it
+    /// only while its tab still shows the question (`id` and `kind`, as it reported them). Past `until` it is dropped.
+    Answer {
+        id: String,
+        kind: String,
+        key: RemoteIntent,
+        until: Instant,
+        done: KeyDone,
+    },
 }
 
 impl Errand {
@@ -199,6 +221,13 @@ impl Errand {
             Errand::Fetch { done, .. } => done(Err(why)),
             Errand::Put { done, .. } => done(Err(why)),
             Errand::Compact { done } => done(Err(why)),
+            Errand::Answer { done, .. } => done(Err(KeyFail {
+                why: match why {
+                    ErrandFail::Failed(why) => why,
+                    _ => "the other machine refused it".into(),
+                },
+                unsure: false,
+            })),
         }
     }
 }
@@ -215,6 +244,9 @@ pub struct HostStatus {
     pub session: Option<String>,
     /// The words of the question the host's screen shows, while it asks.
     pub question: Option<String>,
+    /// The "Do you want to ...?" line of the permission prompt the host's screen shows, while it asks. None from an
+    /// older host, which does not send it.
+    pub permission: Option<String>,
     /// The kind of the failure, while it failed.
     pub failed: Option<String>,
     /// The host's own window sizes the tab now: someone typed there last (remote sessions PR 7, rule 282). This
@@ -228,6 +260,9 @@ pub struct HostStatus {
     /// The host answers `remote.compact` (rule 1581): its status carries `context`, null or not. An older host has
     /// neither, and its tabs get no Compact row.
     pub compact: bool,
+    /// The question the tab waits on as the host's `tabs.list` gives it (its id, options and the rest its hooks
+    /// reported), read and cleaned by the viewer's `pending_question::from_host` (rule 2111). None from an older host.
+    pub asks: Option<serde_json::Value>,
 }
 
 /// What a remote tab has reached, shared by its link (which writes it) and the window (which saves it in `tabs.json`):
@@ -282,7 +317,16 @@ impl RemoteLive {
     }
 
     pub fn set_link(&self, s: LinkState) {
+        // Before the state, so who reads a link that broke reads the count of that outage.
+        if s == LinkState::Live {
+            self.0.lives.fetch_add(1, Ordering::SeqCst);
+        }
         self.0.state.store(s.code(), Ordering::SeqCst);
+    }
+
+    /// How many times the link went live (0: this tab never connected yet).
+    pub fn lives(&self) -> u64 {
+        self.0.lives.load(Ordering::SeqCst)
     }
 
     /// The link heard a new status of the tab from the host (it keeps only the newest until the window takes it).
@@ -305,6 +349,16 @@ impl RemoteLive {
             s.news = SilenceNews::default();
         }
         true
+    }
+
+    /// The link gave up on these pastes: the host refused them, the link broke under them, or they were kept too long.
+    pub fn add_unsent(&self, pastes: Vec<String>) {
+        lk(&self.0.unsent).extend(pastes);
+    }
+
+    /// The pastes given up on since the last take (the UI thread, at each wake).
+    pub fn take_unsent(&self) -> Vec<String> {
+        std::mem::take(&mut lk(&self.0.unsent))
     }
 
     /// Whether the tab's machine does not answer now.
@@ -1901,7 +1955,11 @@ mod tests {
         let a = RemoteLive::new(Some("t1".into()), 7, None);
         let b = a.clone();
         b.set_seq(9);
+        b.set_link(LinkState::Connecting);
+        b.set_link(LinkState::Down);
+        assert_eq!(a.lives(), 0, "it never connected");
         b.set_link(LinkState::Live);
+        assert_eq!(a.lives(), 1);
         assert_eq!(a.seq(), 9);
         assert_eq!(a.link(), LinkState::Live);
         assert_eq!(a, b);
@@ -1975,7 +2033,9 @@ mod tests {
             .iter()
             .map(|e| match e {
                 Errand::Put { files, .. } => files[0].name.clone(),
-                Errand::Fetch { .. } | Errand::Compact { .. } => String::new(),
+                Errand::Fetch { .. } | Errand::Compact { .. } | Errand::Answer { .. } => {
+                    String::new()
+                }
             })
             .collect();
         assert_eq!(names, ["a", "b"]);

@@ -58,7 +58,6 @@ use flare_tabs::restore::{
     with_launch_folders,
 };
 use flare_tabs::reveal::Point;
-use flare_tabs::sidebar_rows::{find_mark, find_step};
 use flare_tabs::tab_drag::{DRAG_SLOP, Release};
 use flare_tabs::tabs::{Pending, TabKind};
 use flare_tabs::tabs_store::TabsStore;
@@ -124,6 +123,8 @@ pub enum UiMsg {
     Accounts(crate::accounts_page::AccountsMsg),
     /// An account of an AI was removed in Settings, and whether it was the one in use (rules 1538 and 1600).
     AccountRemoved(&'static str, bool),
+    /// Settings' Accounts page came to the front, or went: it shows what is left of each account's weekly limit.
+    AccountsPage(bool),
     /// What a worker found of a tab that is to leave a removed account (rule 1608).
     AccountTabChecked(accounts_glue::TabChecked),
     RestoreDone(Restored),
@@ -249,6 +250,7 @@ pub enum UiMsg {
     Trees(crate::trees_work::TreesMsg),
 }
 
+mod account_week_glue;
 mod accounts_glue;
 mod answer_glue;
 mod app_keys_glue;
@@ -265,9 +267,11 @@ mod git_glue;
 mod groups_glue;
 mod install_glue;
 mod launcher_glue;
+mod left_glue;
 mod mods_glue;
 mod notice_glue;
 mod past_glue;
+mod plan_glue;
 mod plugins_glue;
 pub(crate) mod quickview_glue;
 mod quiet_glue;
@@ -279,6 +283,7 @@ mod session_list_glue;
 mod session_rows;
 mod session_search_glue;
 mod sessions_glue;
+mod side_find_glue;
 pub mod staged_glue;
 mod surfaces7;
 mod text_sel_glue;
@@ -355,6 +360,8 @@ pub struct UpdateParts {
     pub engine: Arc<flare_update::engine::Engine>,
     pub current_version: String,
     pub e2e_dir: Option<PathBuf>,
+    /// The profile folder: what a restart installs is kept there for the next start.
+    pub profile: Option<PathBuf>,
     pub spawn: Spawn,
 }
 
@@ -639,12 +646,16 @@ pub struct AppCtl {
     here_ports: crate::folder_here::HerePorts,
     /// What makes the links of the windows that show a linked computer's sessions and folders.
     far_links: Option<Arc<dyn crate::remote_link::Connector>>,
+    /// The closed remote tabs their hosts have not confirmed (rule 2078).
+    remote_closes: Option<Arc<crate::remote_closes::Closes>>,
     /// The Claude session each remote tab shows, by tab: the one it was opened for, then what its host says.
     far_sessions: std::collections::HashMap<String, String>,
     /// How long a linked computer has for an answer; only a test sets one.
     far_limit: Option<Duration>,
     /// The session search while its sheet is open. Dropping it stops the search.
     ssearch: Option<session_search_glue::SearchUi>,
+    /// Enough is typed in the find box to look for it in the old sessions.
+    find_old: bool,
     /// A remote tab's fitted conversation view (remote sessions PR 7).
     rconvo: remote_glue::RemoteConvoView,
     /// The host's own fitted view of a tab a remote viewer sizes (rule 1211).
@@ -654,9 +665,11 @@ pub struct AppCtl {
     /// Agents that are mid-answer: tab id to the clock time they started (M6 fills this).
     working: HashMap<String, u64>,
     ended: bool,
-    /// A shell ended with the session (rule 1239): the tabs stay as they stood and no smaller list is saved again.
-    /// Unlike `ended` it leaves the quit's own end of life armed.
+    /// A shell ended with the session (rule 1239): the tabs stay as they stood and no smaller list is saved again,
+    /// until no end has come for a while ([`AppCtl::left_step`]). Unlike `ended` it leaves the quit's own end of life armed.
     session_hold: bool,
+    /// The agents that left by themselves and are still saved, and the end of the hold.
+    left: left_glue::LeftAgents,
     /// Whether the OS is ending the session (`flare_win::session_end::session_ending`; a test may set it).
     session_ending: fn() -> bool,
     /// Whose keys the chords and the terminal follow: macOS in a Mac build, Windows otherwise and in
@@ -746,6 +759,8 @@ pub struct AppCtl {
     /// Asks the shell again after it refused the number or its removal, and how many times in a row it did.
     badge_retry: slint::Timer,
     badge_refused: u32,
+    /// The "Reconnecting" chip over the tab in front, and the remote tabs whose link is gone.
+    reconnecting: remote_glue::Reconnecting,
     /// Tabs restored with an agent to resume: the kind and when they were spawned. They wear the
     /// agent's icon from the first frame and are saved as that agent until the hub takes over.
     restoring: HashMap<String, (AgentKind, u64)>,
@@ -797,6 +812,8 @@ pub struct AppCtl {
     convo: ConvoCtl,
     /// The Files view of the side panel (its worker runs only while it is on show).
     files: crate::files_ctl::FilesCtl,
+    /// The plans that wait for an answer, by tab (issue #498).
+    plans: HashMap<String, plan_glue::PlanUi>,
     /// The Changes panel's git reads: what is on show, what runs, what waits.
     review: review_glue::Review,
     /// The web panel's browser (made by the first web panel; nothing exists while none is open).
@@ -822,8 +839,13 @@ pub struct AppCtl {
     account_moves: crate::account_moves::Moves,
     /// The account the account toast's Undo goes back to (rule 1667).
     account_undo: Option<String>,
-    /// The Claude tabs whose turn last stopped at the rate limit (rule 1733): a tab new here is a limit seen.
-    limit_tabs: std::collections::HashSet<String>,
+    /// The Claude tabs, a session another computer opened here too, whose turn last stopped at the rate limit (rule
+    /// 1733), each with its count of prompts: one new here is a limit seen, also when it stopped again in one batch.
+    limit_tabs: std::collections::HashSet<accounts_glue::Turn>,
+    /// Those of them that were taken for the limit of the account in use.
+    limit_refused: std::collections::HashSet<accounts_glue::Turn>,
+    /// Every tab's count of prompts when the live login last changed: a turn no newer may have run on the old one.
+    limit_turns: std::collections::HashSet<accounts_glue::Turn>,
     /// The usage call runs for switching by itself while the quick view does not show Claude (rule 1733).
     auto_poll: bool,
     /// The messages Flare types by itself into an idle Claude: the waits, their cap and their timer.
@@ -1144,6 +1166,8 @@ macro_rules! bind {
                     crate::diag_ctl::timed(stringify!($reg), || {
                         $body;
                     });
+                } else {
+                    crate::diag_ctl::lost(stringify!($reg));
                 }
             }
         });
@@ -1400,9 +1424,11 @@ impl AppCtl {
             rfolder: None,
             here_ports: crate::folder_here::HerePorts::none(),
             far_links: None,
+            remote_closes: None,
             far_sessions: std::collections::HashMap::new(),
             far_limit: None,
             ssearch: None,
+            find_old: false,
             rconvo: remote_glue::RemoteConvoView::default(),
             hconvo: remote_glue::HostConvoView::default(),
             source_id: None,
@@ -1410,6 +1436,7 @@ impl AppCtl {
             working: HashMap::new(),
             ended: false,
             session_hold: false,
+            left: left_glue::LeftAgents::default(),
             session_ending: flare_win::session_end::session_ending,
             key_os: crate::keymap::app_key_os(),
             handoff_stop: None,
@@ -1453,6 +1480,7 @@ impl AppCtl {
             badge_seen: None,
             badge_retry: slint::Timer::default(),
             badge_refused: 0,
+            reconnecting: remote_glue::Reconnecting::default(),
             restoring: HashMap::new(),
             closed: Vec::new(),
             agent_panel_seen: HashSet::new(),
@@ -1489,6 +1517,8 @@ impl AppCtl {
             account_moves: crate::account_moves::Moves::default(),
             account_undo: None,
             limit_tabs: std::collections::HashSet::new(),
+            limit_refused: std::collections::HashSet::new(),
+            limit_turns: std::collections::HashSet::new(),
             auto_poll: false,
             auto_msg,
             leaving: accounts_glue::Leaving::default(),
@@ -1513,6 +1543,7 @@ impl AppCtl {
             ctl_info: None,
             remote_host: None,
             keep_awake: None,
+            plans: HashMap::new(),
             remote_copies: Arc::new(crate::remote_files::Copies::in_temp()),
             awake_hold: None,
             awake: crate::awake_grace::AwakeGrace::default(),
@@ -1603,6 +1634,7 @@ impl AppCtl {
                 agree: Arc::new(move || agreed.store(true, Ordering::SeqCst)),
                 spawn: parts.spawn,
                 e2e_dir: parts.e2e_dir,
+                profile: parts.profile,
                 quit,
             },
         );
@@ -1798,6 +1830,8 @@ impl AppCtl {
         bind!(app, rc, on_quick_account_picked, |c, id: SharedString| c
             .quick_account_picked(&id));
         bind!(app, rc, on_quick_account_add, |c| c.quick_account_add());
+        bind!(app, rc, on_quick_account_opened, |c| c
+            .quick_account_opened());
         bind!(app, rc, on_plugins_clicked, |c| c.plugins_clicked());
         bind!(app, rc, on_plugins_dismissed, |c| c.plugins_dismissed());
         bind!(app, rc, on_plugin_top_clicked, |c, i: i32| c
@@ -1903,6 +1937,7 @@ impl AppCtl {
             .session_search_pick(i));
         bind!(app, rc, on_ssearch_again, |c| c.session_search_again());
         bind!(app, rc, on_ssearch_close, |c| c.session_search_close());
+        bind!(app, rc, on_side_old_search, |c| c.side_search_start());
         bind!(app, rc, on_wtree_branch, |c, t: SharedString| c
             .wtree_branch(&t));
         bind!(app, rc, on_wtree_base, |c, id: SharedString| c
@@ -1961,6 +1996,15 @@ impl AppCtl {
             on_quick_ai_tip,
             |c, t: SharedString, x: f32, y: f32, w: f32, h: f32, k: crate::TipKind| {
                 c.tip_request_toward(&t, x, y, w, h, tip_kind(k), Some(TipSide::Above));
+            }
+        );
+        // Below a recent folder is the next one: its tip goes beside it, as a sidebar row's does.
+        bind!(
+            app,
+            rc,
+            on_start_tip,
+            |c, t: SharedString, x: f32, y: f32, w: f32, h: f32, k: crate::TipKind| {
+                c.tip_request_toward(&t, x, y, w, h, tip_kind(k), Some(TipSide::Right));
             }
         );
         bind!(app, rc, on_bar_double_clicked, |c| c.bar_double_clicked());
@@ -2027,6 +2071,12 @@ impl AppCtl {
         bind!(app, rc, on_panel_files_key, |c, k: SharedString| c
             .files_key(&k));
         bind!(app, rc, on_panel_files_back_clicked, |c| c.files_back());
+        bind!(app, rc, on_panel_plan_toggled, |c, i: i32| c
+            .plan_toggled(i));
+        bind!(app, rc, on_panel_plan_key, |c, k: SharedString| c
+            .plan_key(&k));
+        bind!(app, rc, on_panel_plan_start, |c| c.plan_start());
+        bind!(app, rc, on_panel_plan_change, |c| c.plan_change());
         bind!(app, rc, on_panel_convo_source_picked, |c, i: i32| c
             .review_source_picked(i));
         bind!(app, rc, on_panel_convo_wrap_cols_changed, |c| c
@@ -2374,6 +2424,7 @@ impl AppCtl {
             let ind = self.hub.indicator();
             let mut kinds = HashMap::new();
             let mut failed_kinds = HashMap::new();
+            let mut asked = HashMap::new();
             // The agents the hub knows, plus the tabs coming back to one: a placeholder with a
             // saved agent and a restored tab whose agent has not painted yet wear the agent's icon
             // and the loading ring from the first frame (they are not new work: no mark).
@@ -2397,6 +2448,11 @@ impl AppCtl {
                 if let Some(f) = self.hub.failed_kind(&t.id) {
                     failed_kinds.insert(t.id.clone(), f.to_string());
                 }
+                if ind.question_ids().contains(&t.id)
+                    && let Some(q) = self.hub.asked_words(&t.id)
+                {
+                    asked.insert(t.id.clone(), q);
+                }
             }
             let agent = AgentRows {
                 sets: TabSets {
@@ -2410,6 +2466,7 @@ impl AppCtl {
                 marks: &self.marks,
                 kinds,
                 failed_kinds,
+                asked,
                 loading,
             };
             build_view(&ViewInput {
@@ -2572,6 +2629,8 @@ impl AppCtl {
         self.push_term();
         self.update_skeleton(now);
         self.past_rows_step();
+        // After the skeleton, which wins over it, and before the clock, which turns its ring.
+        self.sync_reconnecting();
         // The panel launcher and "Open in" follow the panel of the tab in front (2026-11-24), after the skeleton (the
         // launcher hides under it).
         self.sync_launcher(&app);
@@ -2713,6 +2772,7 @@ impl AppCtl {
                 self.note_claude_left(&id, want);
             }
             if self.model.agent_kind(&id) != want {
+                self.note_agent_change(&id, want);
                 self.model.set_agent(&id, want);
             }
             let session = self.session_to_save(&id, want);
@@ -2729,8 +2789,8 @@ impl AppCtl {
     /// hooks off (also a tab started before they were switched on) nothing is known: None.
     /// A session id the tab already saves is never turned into `new` while its Claude stays: a session once named
     /// was used, and a hub that holds none for a moment (it lost it, or it has not heard it again) is no proof that
-    /// nothing was sent. The kept id goes with the agent (a tab whose agent left saves no session, so a Claude
-    /// started there later starts from nothing).
+    /// nothing was sent. The kept id goes with the agent (a Claude started there later starts from nothing); what
+    /// `tabs.json` still says of an agent that left by itself is the model's `agent_left`.
     fn session_to_save(&self, id: &str, agent: Option<AgentKind>) -> Option<String> {
         if agent != Some(AgentKind::Claude) {
             return None;
@@ -3147,7 +3207,9 @@ impl AppCtl {
             .collect();
         let loading = self.view.rows.iter().any(|r| r.loading) || self.skeleton.get();
         let sw = switches_of(&self.prefs);
-        needs_clock(&states, sw.indicator, sw.rainbow, loading) || self.past_rows_move()
+        needs_clock(&states, sw.indicator, sw.rainbow, loading)
+            || self.past_rows_move()
+            || self.reconnecting.shown
     }
 
     /// Rule 1528: the watchdog runs while a mark would move (one beat every `WATCHDOG_MS`), and not at all
@@ -3291,7 +3353,9 @@ impl AppCtl {
 
     /// The tabs as the dictation send rules see them: the hub's, each named as the strip names it. A Claude whose screen
     /// shows a question the mark has not seen yet asks all the same (rule 1798), and so does a Codex or agy
-    /// that Flare types an End or a Compact into (rules 1800 and 1813).
+    /// that Flare types an End or a Compact into (rules 1800 and 1813). A remote Claude's mirrored screen is read too: its
+    /// host's word is a poll late, and an answer key here takes the mark down before the next question's word comes. It
+    /// raises no mark (rule 289).
     pub(crate) fn dictation_tabs(&self) -> Vec<flare_dictation::route::SendTab> {
         let strip: Vec<(String, String)> = self
             .model
@@ -3305,7 +3369,9 @@ impl AppCtl {
         for t in &mut tabs {
             if t.state.as_deref() != Some("question")
                 && (self.flare_types_in(&t.id)
-                    || (t.agent.as_deref() == Some("claude") && self.claude_asks_on_screen(&t.id)))
+                    || (t.agent.as_deref() == Some("claude")
+                        && (self.claude_asks_on_screen(&t.id)
+                            || (self.hub.is_remote(&t.id) && self.claude_screen_asks(&t.id)))))
             {
                 t.state = Some("question".into());
             }
@@ -3408,6 +3474,7 @@ impl AppCtl {
         // Only the saved tabs count as seen: a launch folder in front opens its folded group.
         self.groups.seen = Some(self.model.slots().iter().cloned().collect());
         let spawns = self.model.settle(&plan);
+        self.start_remote_closes(&plan);
         self.restore_panels();
         let now = self.now();
         for s in spawns {
@@ -3789,6 +3856,8 @@ impl AppCtl {
         // Before anything forgets it: Ctrl+Shift+T can open it again (rule 1236).
         self.remember_closed(id);
         self.note_close(id);
+        // Before its link hears of it, so a host that cannot be reached now is told later (rule 2078).
+        self.note_remote_close(id);
         self.deps.host.kill(id);
         self.working.remove(id);
         self.model.close(id);
@@ -3805,6 +3874,7 @@ impl AppCtl {
         self.agent_panel_seen.remove(id);
         self.convo.forget(id);
         self.files.forget(id);
+        self.plans.remove(id);
         self.usage
             .context(id, crate::usage_feed::ContextNews::Forget);
         self.usage.about_gone(id);
@@ -3880,11 +3950,7 @@ impl AppCtl {
                 if let Some(id) = pressed.filter(|_| refused) {
                     self.model.pick(&id);
                     self.tab_picked();
-                    self.query.clear();
-                    self.find_at = None;
-                    if let Some(app) = self.app() {
-                        app.set_sidebar_find("".into());
-                    }
+                    self.find_cleared();
                 }
             }
         }
@@ -3923,61 +3989,10 @@ impl AppCtl {
         self.refresh();
     }
 
-    fn find_edited(&mut self, q: &str) {
-        self.query = q.to_string();
-        self.find_at = None;
-        self.refresh();
-    }
-
     /// The sidebar rows the query keeps, as they are drawn. Only the refreshed view knows (the git marks keep rows too).
     fn kept_rows(&self) -> Vec<&str> {
         let kept = self.view.rows.iter().filter(|r| r.kept);
         kept.map(|r| r.id.as_str()).collect()
-    }
-
-    /// The row the find box marks: the one Enter opens.
-    fn side_find_mark(&self) -> Option<&str> {
-        let typed = !self.query.trim().is_empty();
-        find_mark(&self.kept_rows(), self.find_at.as_deref(), typed)
-    }
-
-    fn push_find_mark(&self) {
-        if let Some(app) = self.app() {
-            app.set_side_find_mark(self.side_find_mark().unwrap_or_default().into());
-        }
-    }
-
-    /// Up or Down in the find box: the mark goes on through the kept rows.
-    fn find_step(&mut self, down: bool) {
-        let to = find_step(&self.kept_rows(), self.side_find_mark(), down).map(str::to_string);
-        self.find_at = to;
-        self.push_find_mark();
-    }
-
-    /// Enter in the find box fronts the marked tab, else the first that matches.
-    fn find_accepted(&mut self) {
-        let marked = self.side_find_mark();
-        let to = marked.or_else(|| self.kept_rows().first().copied());
-        if let Some(id) = to.map(str::to_string) {
-            self.model.pick(&id);
-            // PT TabSidebar.tsx clears the query on Enter, like Escape does.
-            self.query.clear();
-            self.find_at = None;
-            if let Some(app) = self.app() {
-                app.set_sidebar_find("".into());
-            }
-            self.refresh_and_leave();
-        }
-    }
-
-    /// Escape in the find box clears it and gives the keys back to the terminal.
-    fn find_escape(&mut self) {
-        self.query.clear();
-        self.find_at = None;
-        if let Some(app) = self.app() {
-            app.set_sidebar_find("".into());
-        }
-        self.refresh_and_leave();
     }
 
     /// A double click on the window's move area: maximise or restore. macOS: what the user chose in
@@ -4411,7 +4426,8 @@ impl AppCtl {
 
     /// A tooltip on the side `side` asks for (still flipped when there is no room), or where tips usually go. The web
     /// bar's More button asks for the left (rule 1389): below it is the page's own window, which would hide the tip. The
-    /// quick view's logos ask for above (rule 1590): beside a logo is the next one.
+    /// quick view's logos ask for above (rule 1590): beside a logo is the next one. The start screen's recent folders ask
+    /// for the right (rule 2085): below a row is the next one.
     /// A tip that is due at once (an icon's, or a name's while a tip is open) shows here, in the same frame as the
     /// hover (rule 1770); an empty text is a leave, settled when the round of hover changes is over.
     #[allow(clippy::too_many_arguments)]
@@ -4608,7 +4624,7 @@ impl AppCtl {
         app.set_find_in_drawer(in_drawer);
         app.set_find_open(fs.open);
         // The panel launcher shares the find bar's corner and goes while it is open (rule 1384).
-        self.launcher_find_changed(&app, fs.open);
+        self.launcher_corner_changed(&app, fs.open);
         if app.get_find_query().as_str() != fs.query {
             app.set_find_query(fs.query.as_str().into());
         }
@@ -4919,6 +4935,7 @@ impl AppCtl {
             .set_wrap(flare_settings::term_prefs::wrap_previews(&self.prefs));
         self.convo.push(app, kind.as_ref().map(|(t, k)| (*t, k)));
         self.sync_files(app, front.as_deref());
+        self.sync_plan(app);
         self.diff_wrap_follow(app);
         self.sync_chip();
         self.sync_mods();
@@ -5448,13 +5465,23 @@ impl AppCtl {
                             self.add_live_prompt(&f.id, &mut q);
                             v["question"] = q;
                         }
+                        if questions && let Some(w) = self.running_workflows(&f.id) {
+                            v["workflows"] = w;
+                        }
                         v
                     })
                     .collect();
                 Ok(json!({"tabs": tabs}))
             }
-            CtlOp::HookQuestion { tab, question } => {
+            CtlOp::HookQuestion {
+                tab,
+                question,
+                plan,
+            } => {
                 self.hub.on_hook_question(&tab, question);
+                if let Some(plan) = plan {
+                    self.plan_came(&tab, plan);
+                }
                 Ok(json!({}))
             }
             CtlOp::TabCwd { tab } => {
@@ -6151,12 +6178,15 @@ impl AppCtl {
             self.hub.next_due(),
             self.skeleton_due(),
             self.surf7_next_due(),
+            self.reconnecting.due,
             reveal,
             self.host_convo_due(),
             self.claude_next_due(),
             self.rc_next_due(),
+            self.plan_due(),
             // The minute the keep-awake outlives the last work (rule 296).
             self.awake.next_due(),
+            self.left_due(),
         ]
         .into_iter()
         .flatten()
@@ -6222,8 +6252,10 @@ impl AppCtl {
             self.sync_model_agents();
             changed = true;
         }
+        changed |= self.left_step(now);
         // Remote Control first: a compact or a move that waited for its job goes in the same step (rule 1799).
         self.rc_step();
+        self.plan_step();
         self.claude_step();
         let resuming: Vec<_> = self
             .deps
@@ -6241,6 +6273,9 @@ impl AppCtl {
         }
         if matches!(self.skel, Skel::Leaving(t) if now >= t) {
             changed = true;
+        }
+        if self.reconnecting.due.is_some_and(|t| now >= t) {
+            changed |= self.sync_reconnecting();
         }
         if changed {
             self.refresh();
@@ -6850,7 +6885,7 @@ impl AppCtl {
             .map(|t| {
                 serde_json::json!({
                     "id": t.id,
-                    "saved": self.model.agent_kind(&t.id).map(|k| format!("{k:?}").to_lowercase()),
+                    "saved": self.model.saved_agent_session(&t.id).0.map(|k| format!("{k:?}").to_lowercase()),
                     "here": self.hub.agent_here(&t.id),
                     "kind": self.hub.agent_kind(&t.id).map(|k| format!("{k:?}").to_lowercase()),
                     "session": self.hub.claude_session(&t.id).is_some(),
@@ -6861,7 +6896,8 @@ impl AppCtl {
     }
 
     /// A shell ended with the session (rule 1239): the strip as it stands is saved and written once, and from here
-    /// no refresh saves the tabs again. Nothing else stops: a quit still runs the whole end of life.
+    /// no refresh saves the tabs again, until the end proves cancelled ([`AppCtl::left_step`]). Nothing else stops: a
+    /// quit still runs the whole end of life.
     fn hold_for_session_end(&mut self) {
         if self.session_hold {
             return;
@@ -6870,6 +6906,7 @@ impl AppCtl {
             self.rename_done();
         }
         self.session_hold = true;
+        self.left.hold(self.now());
         if !self.ended
             && let Some(s) = self.model.saved_if_restored()
         {
@@ -6911,6 +6948,9 @@ impl AppCtl {
         }
         self.panels.flush();
         self.prefs.flush();
+        if let Some(c) = &self.remote_closes {
+            c.flush();
+        }
         // The browser goes before the window does (rule 28): its views are closed and its calls answered
         // while the window and the COM apartment are still up, so no callback lands during the teardown.
         self.mods_shutdown();
@@ -6958,7 +6998,7 @@ impl AppCtl {
             && let Ok(mut u) = u.try_borrow_mut()
             && u.window_up()
         {
-            u.hide();
+            u.step_aside();
             self.update_stepped_aside = true;
         }
         if let Some(app) = self.app() {
@@ -7137,6 +7177,7 @@ impl AppCtl {
             UiMsg::PrefsChanged => self.on_prefs_changed(),
             UiMsg::Accounts(m) => self.on_accounts_msg(m),
             UiMsg::AccountRemoved(ai, in_use) => self.account_removed(ai, in_use),
+            UiMsg::AccountsPage(on) => self.accounts_page_shows(on),
             UiMsg::AccountTabChecked(c) => self.account_tab_checked(c),
             UiMsg::Settings(m) => {
                 if let Some(s) = self.settings.clone()
@@ -7354,11 +7395,16 @@ impl AppCtl {
         // A remote machine stopped answering (rule 1613): its tabs' old marks go before the line they show is heard.
         self.sync_remote_silence();
         changed |= self.offline_changed();
+        changed |= self.sync_reconnecting();
         self.hub.on_host_events(&events);
         // A remote tab's link brought the host's status of it (remote sessions PR 4, rule 294), or its conversation
         // (PR 7's fitted view).
         if self.sync_remote_status() {
             changed = true;
+        }
+        let unsent = self.take_unsent_words();
+        if !unsent.is_empty() {
+            crate::dictation_ctl::words_unsent(unsent);
         }
         if self.sync_remote_convo() {
             changed = true;
@@ -7398,12 +7444,13 @@ impl AppCtl {
                 // A shell the session's end killed is not a tab the person closed (rule 1239): Windows ends the
                 // console processes with DBG_TERMINATE_PROCESS about 220 ms before WM_ENDSESSION, and closing each
                 // tab then saved a strip of one (2026-11-14: 8 of 9 tabs lost on a restart).
-                HostEvent::Exited { code, .. }
+                HostEvent::Exited { id, code }
                     if self.session_hold
                         || (self.session_ending)()
                         || code == Some(flare_win::session_end::DBG_TERMINATE_PROCESS) =>
                 {
                     self.hold_for_session_end();
+                    self.left.shell_ended(&id);
                 }
                 // A hidden session whose shell never started goes (rule 1302): nobody here reads its "Could not start"
                 // line, and its opener hears `no_tab` instead of attaching to it forever.
@@ -7480,6 +7527,7 @@ impl AppCtl {
         // The Claude sessions rows' ends follow the tabs' new state (rule 1381), and the Remote Control jobs and rows
         // (rules 1522 to 1527), which go first (rule 1799).
         self.rc_step();
+        self.plan_step();
         self.claude_step();
         // A question watch the output armed (a background tab's too, which wakes no terminal above) runs on the timer.
         self.kick();
@@ -7493,7 +7541,7 @@ impl ChordTarget for Target<'_> {
     fn blocked(&self) -> bool {
         self.0.ask.is_some()
             || self.0.update_up()
-            || self.0.ssearch.is_some()
+            || self.0.search_sheet_up()
             || self.0.rfolder.is_some()
     }
 
@@ -7681,6 +7729,7 @@ mod tests {
     mod drawer_tests;
     mod files_tests;
     mod groups_tests;
+    mod keep_session_tests;
     mod key_release_tests;
     mod launcher_tests;
     mod live_switch_tests;
@@ -7690,6 +7739,7 @@ mod tests {
     mod page_dialog_tests;
     mod page_keys_tests;
     mod page_size_tests;
+    mod plan_tests;
     mod popup_keys_tests;
     mod quickview_tests;
     mod source_tests;
@@ -14191,6 +14241,7 @@ two",
                 engine: engine.clone(),
                 current_version: "0.1.0".to_string(),
                 e2e_dir: None,
+                profile: None,
                 spawn: Rc::new(move |job| j.borrow_mut().push(job)),
             },
         );
@@ -14224,17 +14275,28 @@ two",
         assert!(!help_open(&f), "F1 does not open it over a question");
     }
 
-    #[test]
-    fn the_update_install_asks_first_when_an_agent_works() {
-        use flare_update::engine::Mode;
-        let f = fx();
-        with_a_working_agent(&f);
-        let (engine, jobs) = attach_update(&f, Mode::Live);
+    /// Offers the update, downloads it and leaves the window at "ready" (issue #502).
+    fn downloaded_update(f: &Fx) -> (Arc<flare_update::engine::Engine>, UpJobs) {
+        let (engine, jobs) = attach_update(f, flare_update::engine::Mode::Live);
         engine.tick();
         f.pump();
         f.h.comp.invoke_update_chip_clicked();
         assert!(f.h.comp.get_update_open());
-        f.h.comp.invoke_update_install();
+        f.h.comp.invoke_update_main();
+        assert!(!f.h.comp.get_dialog_open(), "a download asks nothing");
+        let job = jobs.borrow_mut().pop().expect("the download");
+        job();
+        f.pump();
+        assert_eq!(f.h.comp.get_update_main_label(), "Restart to update");
+        (engine, jobs)
+    }
+
+    #[test]
+    fn the_update_restart_asks_first_when_an_agent_works() {
+        let f = fx();
+        with_a_working_agent(&f);
+        let (_engine, jobs) = downloaded_update(&f);
+        f.h.comp.invoke_update_main();
         assert!(f.h.comp.get_dialog_open(), "the close question is up");
         assert_eq!(
             f.h.comp.get_dialog_title().as_str(),
@@ -14246,18 +14308,16 @@ two",
         );
         assert!(f.ctl.borrow().ask.as_ref().expect("an ask").install);
         assert!(!f.h.comp.get_update_open(), "the update window steps aside");
-        assert_eq!(engine.calls().installs, 0);
         assert!(jobs.borrow().is_empty());
         // No: nothing starts and the window comes back.
         f.h.comp.invoke_dialog_cancel();
         assert!(!f.h.comp.get_dialog_open());
         assert!(f.h.comp.get_update_open());
         assert!(jobs.borrow().is_empty());
-        // Yes: the install starts, and the app does not quit yet.
-        f.h.comp.invoke_update_install();
+        // Yes: the restart starts, and the app does not quit yet.
+        f.h.comp.invoke_update_main();
         f.h.comp.invoke_dialog_confirm();
         assert_eq!(jobs.borrow().len(), 1, "a worker was started");
-        assert!(f.h.comp.get_update_running());
         assert!(f.h.comp.get_update_open());
         assert_eq!(f.log.borrow().quit, 0);
         assert!(!f.ctl.borrow().ended);
@@ -14289,18 +14349,13 @@ two",
     }
 
     #[test]
-    fn the_update_install_with_no_agent_starts_at_once_and_quits_after_the_apply() {
-        use flare_update::engine::Mode;
+    fn the_update_restart_with_no_agent_starts_at_once_and_quits_after_the_apply() {
         let f = fx();
         f.ctl.borrow_mut().open_folder("C:\\a");
-        let (engine, jobs) = attach_update(&f, Mode::Live);
-        engine.tick();
-        f.pump();
-        f.h.comp.invoke_update_chip_clicked();
-        f.h.comp.invoke_update_install();
+        let (_engine, jobs) = downloaded_update(&f);
+        f.h.comp.invoke_update_main();
         assert!(!f.h.comp.get_dialog_open(), "nothing to ask");
-        assert!(f.h.comp.get_update_running());
-        let job = jobs.borrow_mut().pop().expect("the install worker");
+        let job = jobs.borrow_mut().pop().expect("the restart worker");
         job();
         f.pump();
         assert_eq!(f.log.borrow().quit, 0, "not before the 400 ms");
@@ -14310,22 +14365,19 @@ two",
     }
 
     #[test]
-    fn an_agreed_install_lets_the_close_through_even_with_an_agent_working() {
-        use flare_update::engine::Mode;
+    fn an_agreed_restart_lets_the_close_through_even_with_an_agent_working() {
         let f = fx();
         with_a_working_agent(&f);
-        let (engine, jobs) = attach_update(&f, Mode::Live);
-        engine.tick();
-        f.pump();
-        f.h.comp.invoke_update_install();
+        let (_engine, jobs) = downloaded_update(&f);
+        f.h.comp.invoke_update_main();
         f.h.comp.invoke_dialog_confirm();
         assert_eq!(
             f.ctl.borrow_mut().on_close_requested(),
             CloseDecision::KeepOpen,
-            "not agreed before the installer has started"
+            "not agreed before the updater has the package"
         );
         f.h.comp.invoke_dialog_cancel();
-        let job = jobs.borrow_mut().pop().expect("the install worker");
+        let job = jobs.borrow_mut().pop().expect("the restart worker");
         job();
         assert_eq!(
             f.ctl.borrow_mut().on_close_requested(),
@@ -14376,13 +14428,19 @@ two",
         let (engine, _jobs) = attach_update(&f, Mode::Live);
         engine.tick();
         f.pump();
-        assert_eq!(f.h.comp.get_update_chip_label().as_str(), "Update 99.0.0");
+        assert_eq!(
+            f.h.comp.get_update_chip_label().as_str(),
+            "Update to 99.0.0"
+        );
         f.ctl.borrow_mut().handoff(Handoff {
             cwd: f.dir.path().to_string_lossy().into_owned(),
             args: vec!["--preview-update".to_string()],
         });
         f.pump();
-        assert_eq!(f.h.comp.get_update_chip_label().as_str(), "Update 99.0.0");
+        assert_eq!(
+            f.h.comp.get_update_chip_label().as_str(),
+            "Update to 99.0.0"
+        );
         assert!(
             !engine.offer().expect("an offer").mock,
             "still the real offer"
@@ -14403,7 +14461,7 @@ two",
         let rows = f.rows();
         f.key(ctrl("t", "KeyT"));
         assert_eq!(f.rows(), rows, "no new tab behind the window");
-        f.h.comp.invoke_update_cancel();
+        f.h.comp.invoke_update_left();
         f.key(ctrl("t", "KeyT"));
         assert_eq!(f.rows(), rows + 1, "and back to normal after");
     }

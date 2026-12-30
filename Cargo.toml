@@ -1,8 +1,9 @@
 [workspace]
 resolver = "3"
 # Flare's patched femtovg (regression rule 1181, third_party/femtovg/FLARE-PATCH.md) and accesskit_windows (issue #70,
-# third_party/accesskit_windows/FLARE-PATCH.md): path crates, never members.
-exclude = ["third_party/femtovg", "third_party/accesskit_windows"]
+# third_party/accesskit_windows/FLARE-PATCH.md) and wgpu-core (rule 1824, third_party/wgpu-core/FLARE-PATCH.md): path
+# crates, never members.
+exclude = ["third_party/femtovg", "third_party/accesskit_windows", "third_party/wgpu-core"]
 members = [
     "crates/flare",
     "crates/flare-render",
@@ -188,12 +189,22 @@ femtovg = { path = "third_party/femtovg" }
 # element of its own as the root's last child, for the terminal (issue #70). It must follow the version Slint uses. Drop
 # this patch when AccessKit takes an element from outside its tree (`crates/flare-win/tests/uia_embed.rs` holds it).
 accesskit_windows = { path = "third_party/accesskit_windows" }
+# wgpu-core 30.0.1 with Flare's two changes (third_party/wgpu-core/FLARE-PATCH.md): on a GPU device that Windows took
+# away, a write to the queue is an error and no panic, and a window's surface is lost and not invalid (rule 1824). It must
+# follow the version wgpu uses. Drop this patch when wgpu does both (`crates/flare-render/tests/wgpu_device_loss.rs`
+# says when).
+wgpu-core = { path = "third_party/wgpu-core" }
 
 # Test speed (docs/perf/2026-12-23-tests-build.md). The dev and test profile optimises the dependencies (font
 # parsing and shaping, png, resvg), flare-render (the CPU painter every headless scene draws its grid with) and
 # flare-soft-frame (the scene tests' software frames: Slint's renderer instantiated for them, the unpremultiply and
 # the pixel queries). Debug assertions and overflow checks stay on. The other workspace crates keep opt-level 0, so
 # an edit to them rebuilds as fast as before. Release builds are unchanged.
+# Files and lines for a backtrace, and no more: with all debug data rustc ran out of memory on the CI machines while it
+# built the app's tests (twice on 2026-12-28). For a debugger: CARGO_PROFILE_DEV_DEBUG=2.
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.dev.package."*"]
 opt-level = 2
 

@@ -1,0 +1,53 @@
+<!doctype html><title>probe</title><p>probe</p><div id=box></div><script>
+// Every way a page can reach a server, each with a label of its own in the path. P: the plain port, S: the TLS port.
+const q = new URLSearchParams(location.search), S = q.get('s'), P = q.get('p') || location.port;
+const hosts = { name: 'localhost', v4: '127.0.0.1', v6: '[::1]',
+  ...(q.has('more') && { dotless: 'box', local: 'box.local', private: '10.9.8.7' }) };
+window.__said = {};
+const said = (label, what) => { window.__said[label] = String(what); };
+const hit = (scheme, h, label) => `${scheme}://${h}:${scheme === 'https' || scheme === 'wss' ? S : P}/hit/${label}`;
+const get = (label, url) => fetch(url).then(r => r.text()).then(t => said(label, t), e => said(label, 'error'));
+const sock = (label, url) => {
+  // An https page may not ask for a plain web socket: that throws.
+  try { const w = new WebSocket(url); w.onmessage = m => said(label, m.data); w.onerror = () => said(label, 'error'); }
+  catch (e) { said(label, 'error'); } };
+const add = (tag, set) => { const e = document.createElement(tag); Object.assign(e, set); document.getElementById('box').append(e); return e; };
+window.go = function () {
+  for (const [k, h] of Object.entries(hosts)) {
+    get(`fetch-http-${k}`, hit('http', h, `fetch-http-${k}`));
+    get(`fetch-https-${k}`, hit('https', h, `fetch-https-${k}`));
+    sock(`ws-${k}`, hit('ws', h, `ws-${k}`));
+    sock(`wss-${k}`, hit('wss', h, `wss-${k}`));
+    get(`redirect-${k}`, `http://localhost:${P}/to?${encodeURIComponent(hit('http', h, `redirect-${k}`))}`);
+    get(`redirect-tls-${k}`, `http://localhost:${P}/to?${encodeURIComponent(hit('https', h, `redirect-tls-${k}`))}`);
+    get(`bounce-${k}`, `/to?${encodeURIComponent(hit('http', h, `bounce-${k}`))}`);
+    get(`bounce-tls-${k}`, `/to?${encodeURIComponent(hit('https', h, `bounce-tls-${k}`))}`);
+    add('link', { rel: 'preconnect', href: hit('http', h, '') });
+    add('iframe', { src: hit('http', h, `frame-http-${k}`) });
+    add('iframe', { src: hit('https', h, `frame-https-${k}`) });
+    add('img', { src: hit('http', h, `image-${k}`) });
+    navigator.sendBeacon(hit('http', h, `beacon-${k}`), 'x');
+    new EventSource(hit('http', h, `events-${k}`));
+    window.open(hit('http', h, `popup-${k}`), `popup-${k}`, 'width=300,height=200');
+    try {
+      const t = new WebTransport(hit('https', h, `webtransport-${k}`));
+      t.ready.then(() => said(`webtransport-${k}`, 'open'), () => said(`webtransport-${k}`, 'error'));
+      t.closed.catch(() => {});
+    } catch (e) { said(`webtransport-${k}`, 'threw'); }
+    try {
+      const c = new RTCPeerConnection({ iceServers: [{ urls: `stun:${h}:${P}` },
+        { urls: `turn:${h}:${P}?transport=tcp`, username: 'u', credential: 'c' },
+        { urls: `turn:${h}:${P}?transport=udp`, username: 'u', credential: 'c' }] });
+      c.createDataChannel('d');
+      window[`__rtc_${k}`] = c;
+      c.createOffer().then(o => c.setLocalDescription(o));
+      said(`webrtc-${k}`, 'started');
+    } catch (e) { said(`webrtc-${k}`, 'threw'); }
+  }
+  get('fetch-subname', hit('http', 'app.localhost', 'fetch-subname'));
+  const w = new Worker(`/worker.js?${S},${P}`);
+  w.onmessage = m => said(m.data[0], m.data[1]);
+  if (navigator.serviceWorker) navigator.serviceWorker.register(`/service.js?${S},${P}`).then(() => said('service', 'registered'), () => said('service', 'error'));
+  return 'started';
+};
+</script>
