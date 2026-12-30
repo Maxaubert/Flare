@@ -1158,7 +1158,7 @@ impl AppCtl {
         self.quick_finish_glide();
         self.quick.open = !self.quick.open;
         if self.quick.open {
-            self.quick_poke_old(&[AgentKind::Claude, AgentKind::Codex]);
+            self.quick_poke_old(&flare_agent::kinds::RESUMABLE_AGENTS);
         }
         self.quick_limits_opened();
         // The helper's offer is looked at again on each open (rule 1485): one registry read and one pipe read, on a

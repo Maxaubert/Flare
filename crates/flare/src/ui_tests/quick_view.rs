@@ -2033,6 +2033,45 @@ fn the_ring_shows_the_part_that_is_left() {
     }
 }
 
+/// The ring's track and its arc draw at full size: a circle of 16 px with a 3 px stroke is 19 px across, and half left
+/// is its right half.
+#[test]
+fn the_weekly_ring_draws_at_full_size_at_every_scale() {
+    for s in SCALES {
+        let h = window_with_account(s, true);
+        for (left, from) in [(100, 0.5_f32), (50, 10.0)] {
+            let (_, mut lines) = accounts();
+            (lines[1].left, lines[1].tone, lines[1].dim) = (left, 0, false);
+            h.comp
+                .set_quick_account_lines(ModelRc::new(VecModel::from(lines)));
+            h.advance(0);
+            let f = h.render();
+            let (x, top, w) = account_line_at(&h, 1, 3);
+            let (bx, by) = (x + w - 8.0 - 36.0 - 8.0 - 20.0, top + 6.0);
+            let ground = f.px(h.phys(bx + 10.0), h.phys(by + 10.0));
+            let ink = |p: [u8; 4]| p[0].abs_diff(ground[0]) > 80;
+            let (l, t, r, b) = f
+                .bbox_where(
+                    h.phys(bx - 2.0),
+                    h.phys(by - 2.0),
+                    h.phys(bx + 22.0),
+                    h.phys(by + 22.0),
+                    ink,
+                )
+                .expect("the ring");
+            let got = [
+                l as f32 / s - bx,
+                t as f32 / s - by,
+                (r + 1) as f32 / s - bx,
+                (b + 1) as f32 / s - by,
+            ];
+            for (g, want) in got.into_iter().zip([from, 0.5, 19.5, 19.5]) {
+                assert!(near(g, want, 1.0), "scale {s}: {left}% left: {got:?}");
+            }
+        }
+    }
+}
+
 /// At 30% or less the ring is orange (the owner's pick), not the pale yellow of the default look's warning ink, which is
 /// hardly told from the plain ink.
 #[test]

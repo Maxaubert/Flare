@@ -976,14 +976,15 @@ fn the_accounts_columns_stay_apart_in_the_smallest_window() {
         });
         let _ = f.h.render(); // the first frame settles the layout
         let img = f.h.render();
-        // The card is 464 px wide from x 76; the rows of the work account and of agy.
+        // The card is 464 px wide from x 76; the rows of the work account and of agy. The Status mark stands 4 px left of
+        // its column, so there the look is at 12 px before it.
         let (left, w) = (76.0, 464.0);
         for (row, y0, y1) in [("work", 222.0, 264.0), ("agy", 378.0, 420.0)] {
             for (gap, x0) in [
                 ("AI", w - 338.0),
                 ("Plan", w - 312.0),
                 ("Weekly limit", w - 246.0),
-                ("Status", w - 140.0),
+                ("Status", w - 140.0 - 6.0),
             ] {
                 let ground = img.px(f.h.phys(left + x0 - 6.0), f.h.phys(y0));
                 for x in f.h.phys(left + x0 - 6.5)..f.h.phys(left + x0 - 3.5) {

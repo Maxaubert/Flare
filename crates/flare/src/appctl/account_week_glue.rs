@@ -7,8 +7,7 @@ use flare_settings::quick_view::{hidden_ais, quickview_on};
 
 use super::AppCtl;
 use crate::usage_feed::AgentKind;
-
-const AIS: [AgentKind; 3] = [AgentKind::Claude, AgentKind::Codex, AgentKind::Agy];
+use flare_agent::kinds::RESUMABLE_AGENTS;
 
 impl AppCtl {
     /// The user lets Flare read `ai`'s usage: the quick view is on and the AI is not hidden in it.
@@ -32,7 +31,9 @@ impl AppCtl {
     pub(super) fn accounts_page_shows(&mut self, on: bool) {
         self.quick.accounts_page = on;
         if on {
-            let reads = AIS.into_iter().filter(|a| self.accounts_page_reads(*a));
+            let reads = RESUMABLE_AGENTS
+                .into_iter()
+                .filter(|a| self.accounts_page_reads(*a));
             self.limits_look(&reads.collect::<Vec<_>>());
         }
         self.quick_redraw();
@@ -58,7 +59,7 @@ impl AppCtl {
     /// Asks the next account not in use, one at a time: those of `open`, the AI whose popover or account menu is open,
     /// and those Settings' Accounts page shows.
     pub(super) fn account_limits_step(&self, open: Option<AgentKind>) {
-        for ai in AIS {
+        for ai in RESUMABLE_AGENTS {
             let reads = open == Some(ai) || self.accounts_page_reads(ai);
             if let Some(h) = &self.accounts
                 && let Ok(mut h) = h.try_borrow_mut()
@@ -74,7 +75,7 @@ impl AppCtl {
         let Some(hub) = self.accounts.clone() else {
             return;
         };
-        for ai in AIS {
+        for ai in RESUMABLE_AGENTS {
             let (active, failed) = self.limits_in_use(ai);
             let off = !self.usage_wanted(ai);
             // agy with an API key leaves the AIs with limits (its source is then never asked again).

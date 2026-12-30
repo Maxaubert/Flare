@@ -1030,7 +1030,9 @@ const SIZED: [(&str, usize); 22] = [
     // The dial's track and arc, and the checklist's tick (rules 1405, 1406):
     // `ui_tests::quick_view::the_dials_and_the_box_tick_draw_at_full_size_at_every_scale`.
     // The account menu's check (rule 1534): `ui_tests::quick_view::the_account_menus_check_draws_at_full_size_at_every_scale`.
-    ("quick_view.slint", 4),
+    // The track and the arc of an account's weekly limit (rule 1585):
+    // `ui_tests::quick_view::the_weekly_ring_draws_at_full_size_at_every_scale`.
+    ("quick_view.slint", 6),
 ];
 
 /// The hairline rules: straight rules or the sidebar's corner arcs, not glyphs, with no size test.
