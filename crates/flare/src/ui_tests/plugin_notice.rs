@@ -1,6 +1,6 @@
 //! A plugin's notice under the title bar (`notice.show`, rule 1275, Max's approved mockup A), headless, at every display
 //! scale, in both plugin looks (Flare's chip and a brand's logo), with tabs in the sidebar and on the start screen: it
-//! sits where the "Build ready" toast sits and is as tall, under that toast and the update notice when they show (never
+//! sits where the "Build ready" toast sits and is as tall, under that toast and the update toast when they show (never
 //! over them), draws the plugin's logo, its one line and an icon-only close button, and a 3 px red left edge for an
 //! error only. The close button has a tooltip and closes it; the pointer on it holds it (the glue's clock stops).
 
@@ -202,13 +202,10 @@ fn notices_stack_under_the_staged_toast_and_the_update_notice_and_never_cover_th
                 "nothing red in the gap at {at}"
             );
             // The update notice too.
-            h.comp.set_update_notice("Flare 9.9.9 is ready".into());
+            h.comp.set_update_notice("Flare is now 9.9.9".into());
             h.advance(0);
             let (_, y2, _, _) = first(&h);
-            let unote_bottom = h.comp.get_update_chip_y()
-                + h.comp.get_update_chip_h()
-                + 8.0
-                + h.comp.get_update_notice_h();
+            let unote_bottom = h.comp.get_update_notice_y() + h.comp.get_update_notice_h();
             assert!(
                 y2 >= unote_bottom + 8.0 - 1.0,
                 "under the update notice at {at}"

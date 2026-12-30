@@ -8,8 +8,14 @@ are added as milestones land.
 - **A lost GPU device is replaced while Flare runs (2026-12-23, #380, rule 1824, Windows).** A graphics driver update or
   reset no longer ends Flare: the window keeps its last picture for about a second and draws on. While Windows has no
   adapter at all the sessions run on and the picture stands still.
+- **Also in the middle of a frame (2026-12-30, rules 1824 and 2201, Windows).** Flare is built to keep its window, tabs
+  and shells when the graphics driver resets while a frame is drawn. After a crash it ends once, not twice.
+- **A graphics card that stops answering no longer fills the memory (2026-12-27, #495, rule 2034, Windows).** Flare sends
+  it no new frame until it answers. The picture stands still meanwhile, and the sessions run on.
 - **The window can be resized while a phone's picture moves (2026-12-23, #380, rule 1826).** Such a resize could
   end Flare, also with a healthy graphics driver. On macOS it was read in the source only, and not run on a Mac.
+- **A change of the screen's scale never ends Flare (2026-12-29, rule 2200).** A window that keeps its size in pixels
+  is told its size at the new scale. Without it the software renderer could end the app.
 - **GPU by default, software as the fallback.** Flare starts on Slint's `femtovg-wgpu` renderer
   and paints the terminal grid on the GPU through a shelf-packed glyph atlas. When the GPU cannot
   start (RDP, a VM, WARP only), Flare falls back to the CPU painter and logs
@@ -666,23 +672,32 @@ the planner's decisions D1 to D16 are in the M9 plan and summarised as O28 to O4
   unsigned; win-x64 only; the uninstaller keeps the user data (D8, D14, O15). The install runs only the
   package Velopack offered, named by an opaque token the UI cannot forge (D2). Test: `installs_only_the_current_offer`,
   `refuses_any_other_token_a_none_and_everything_with_no_offer`.
-- **Install, cancel and restart.** The close question is answered before the download, so a running agent is
-  asked about once, at the start (`installs_the_offer_it_made_handing_the_installer_the_close_pre_answer`). A
-  cancel wins even after the last byte and leaves nothing (`cancel_wins_even_after_the_last_byte`). A failed
-  download is said once in the window, and the chip offers again (`updateGuard_a_failed_download_shows_could_not_be_downloaded_once_and_the_chip_offers_again`).
-  The app quits 400 ms after a successful hand-off; Velopack applies and restarts (`the_app_quits_400_ms_after_a_successful_handoff`).
+- **Download, then restart (issue #502, rule 2029).** The window's main button downloads and nothing else: the app and
+  its tabs go on, and the download can be put away with Escape. When the file is here and checked the window says "ready"
+  and waits. Only a press on "Restart to update" quits the app, and that press asks first when an agent works
+  (`updateGuard_the_restart_asks_about_a_working_agent_and_the_download_does_not`). A cancel wins even after the last byte
+  and leaves nothing (`cancel_wins_even_after_the_last_byte`). A failed download says what went wrong, that the old version
+  is still there, and offers "Try again" (`updateGuard_a_failed_download_says_so_and_can_be_tried_again`). The app quits
+  400 ms after a successful hand-off; Velopack applies and restarts (`the_restart_pre_answers_the_close_question_and_quits_400_ms_later`).
+- **After the restart.** Before the hand-off Flare writes `update-pending.json` (the new version and its notes) into the
+  profile folder; the next start reads it once and removes it. The new version says "Flare is now X" for 15 seconds with
+  a "What's new" button, which opens the list. When the old version still runs it says "Flare X was not installed".
+  Test: `the_first_start_of_a_new_version_says_so_once`, `a_restart_leaves_word_for_the_next_start_and_a_failed_one_does_not`.
 - **The installed version decides.** An installed app compares an offer with the version Velopack installed
   (its manifest), and the update window shows that version as the current one; a dev build uses its own
   (rule 1144, `an_offer_is_measured_against_the_installed_version_not_the_builds`).
 - **Preview.** `--preview-update` previews the window in the running app or in an unpackaged build, with the next
   minor version and the sample notes, and touches no network, file or process (`preview_version_is_the_next_minor`,
   `updateQuiet` in `tools/e2e`).
-- **Update window and chip.** The chip is `Update <version>` in `--p-sel-bg` with on-accent text at 4.5:1 or
-  more, leftmost in the right group, and its width never changes between phases. The window is a 460 px box with
-  the release notes capped at 20 entries and 160 characters each, grouped as New features, Improvements, Bug
-  fixes and Under the hood, and it is plain text only: a hostile body becomes no element and runs no handler
-  (`updateNotes_a_hostile_body_becomes_no_element_and_runs_no_handler`). Tests: `ui_tests::update_chip`,
-  `ui_tests::update_window` (eight scales), `ui_tests::update_flows`.
+- **The button and the window (issue #502; the owner picked mockup 1, "Like Wind", on 2026-12-26).** The button is over
+  New tab in the sidebar, and in the title bar while the sidebar is away. It says "Update to X", fills from the left while
+  it downloads ("Downloading 42%"), then "Restart to update", or "Update failed" in red. The window is a 440 px box: the
+  release's own line, how many things are new, faster and fixed, and the list with a mark per kind (at most 20 lines of 160
+  characters), then a stage at a time: downloading, checking, ready, restarting. Plain text only: a hostile body becomes no
+  element and runs no handler (`updateNotes_a_hostile_body_becomes_no_element_and_runs_no_handler`). Tests:
+  `ui_tests::update_chip`, `ui_tests::update_window` (every scale), `ui_tests::update_flows`.
+- **The words come from `CHANGELOG.md` (rule 2031).** One section per version in plain words; the release takes its text
+  from there.
 - **The Explorer verb.** Two HKCU keys, `Directory\shell\Flare` and `Directory\Background\shell\Flare`, label
   "Open in Flare", pointing at `<install root>\current\Flare.exe` (D4). Written through the Win32 registry API,
   never `reg.exe` (D3). Written only when packaged and not under `--e2e` (D5). Windows 11 shows the classic verb
@@ -847,6 +862,7 @@ tag `v<version>` with no in-place replacement (D15), and the placeholder icon (D
   each checked by size and SHA-256 before use. The NVIDIA GPU pack is a separate download you choose. A download
   starts only on a press of Download or Enable, never in a test. On each switch-on Flare links the models Prism already has from
   `%LOCALAPPDATA%\PrismDictation` when one is missing and matches by size and SHA-256 (checked the same way; O14, Q9).
+  Since 2026-12-28 it looks in Flare Browser's folder too (`%LOCALAPPDATA%\FlareBrowser\speech\models`), after Prism's.
   The page refreshes when one was linked. An overridden store root (`FLARE_DICTATION_ROOT`) links nothing, so an isolated
   profile never takes the user's models. Held by `the_first_switch_on_reuses_the_neighbours_models_and_never_while_off`.
   An uninstalled model is tombstoned (`removed/<id>` in the store root) so the next switch-on does not link it back; asking
@@ -3027,6 +3043,9 @@ Three fixes to a remote tab's link when it is slow or drops, owner approved 2026
   `typing_over_the_cap_while_the_link_is_down_is_dropped_and_the_tab_says_so`,
   `typing_kept_for_a_host_tab_that_is_gone_is_typed_nowhere` and
   `the_kept_typing_keeps_order_and_drops_old_and_over_the_cap_with_no_hole` (all `remote_link::tests`).
+- **A lost link shows (2026-12-29).** When the connection of the remote tab in front has been gone for a second, a
+  small "Reconnecting" chip shows at the top right of the terminal until it is back. Keys typed meanwhile are kept and
+  sent later, clicks are not (rules 2093 to 2095).
 - **Not yet.** Typing in a `remote.input` call that the link broke under is not sent again (the host may have typed it
   already). Against a host older than this change, a lost open can still leave a second tab.
 
@@ -3326,7 +3345,8 @@ started it remotely." Spec: `docs/superpowers/specs/2026-11-19-remote-session-on
   progress hears `unavailable`: "this session shows on <opener>; its panels cannot show there yet".
 - **"Hide here only" is gone** on the opener (Max, 2026-11-19).
 - **No list on the host** (Max, 2026-11-19): Settings > Machines shows only the machines. A hidden session whose
-  opener never comes back runs until the host's Flare quits, saved and restored hidden until then. Held by
+  opener never comes back runs until the host's Flare quits, saved and restored hidden until then. A tab closed on the
+  opener is no such case: a host that could not be reached then is told when it is back (rule 2078). Held by
   `ui_tests::agent_flows::remote_flows`, `flare_tabs::model::hidden_tests`, `flare_tabs::restore::tests` (the hidden
   ones), `tab_host::tests::a_hidden_session_is_remote_sized_from_birth_and_keeps_its_size`,
   `ui_tests::term::flow::the_opener_asks_before_closing_an_idle_remote_claude_tab` and the e2e `remoteUi`.
@@ -3638,6 +3658,8 @@ Spec `docs/superpowers/specs/2026-11-24-panel-launcher-design.md`, rules 1384 to
 - **"Open in".** The panel header has a labelled button (a web page has it as a row of the bar's More menu, rule 1389): "Open in <app>" (the default app's name
   on Windows, "default app" when it is not known), "Open in browser" for a page, "Show in Explorer" for a file a click
   would never open. It uses the openers file links use, so nothing runs that a click would not run.
+- **It gives way to a program's X.** When a program that uses the mouse draws a close mark under the button, the button
+  is gone until the mark is (rule 2036).
 - **Tests.** The unit tests in `launcher.rs` (the hover rules with the clock passed in, where it shows, the rows, Last
   panel, Open in), `pick_any_file_with_a_seam_calls_done_at_once` and the app-name tests in `flare-win`, and the window
   tests in `appctl/tests/launcher_tests.rs` (a real pointer, the keys, every row, Open in, and the corner at 100, 150 and
@@ -3648,7 +3670,7 @@ Spec `docs/superpowers/specs/2026-11-24-panel-launcher-design.md`, rules 1384 to
 ## Remote machines: found again after an address change, and no endless Loading, 2026-11-25
 
 Max, 2026-11-25: the router gave the paired Mac Mini a new address, Flare kept the old one, and "Choose a folder on
-Maxs-Mac-Mini" stayed on "Loading..." with nothing to say. Rules 1373 and 1374.
+Sams-Mac-Mini" stayed on "Loading..." with nothing to say. Rules 1373 and 1374.
 
 - **A linked machine is found again.** When a paired machine's saved address does not answer (one 3 s check), and your
   ssh config has no other way to it (`ssh -G`, rule 1373), Flare asks the network (mDNS) for its `.local` names: the one
@@ -3909,15 +3931,15 @@ remove account, add new ones there too".
   list (after the limits, with Credits and Agents), with the avatar and the email on the left and the plan in dim text
   at the right edge, where the other rows' values end. A long email is cut with "…" before the plan. The Plan item is
   gone: the Account row shows the plan, and a stored list that names Plan drops it. The whole row is the button (no caret). It opens a menu upward, kept
-  inside the window: one line per account of the AI the card shows (avatar and email left, the plan at the right edge, a
-  check left of the plan on the account in use), then "Add account" with a plain "+" at the same height. Picking a line switches the account in use.
+  inside the window: one line per account of the AI the card shows (avatar and email left, the ring and the percent left of the weekly
+  limit at the right edge, a check left of the ring on the account in use), then "Add account" with a plain "+" at the same height. Picking a line switches the account in use.
   An account you add is in use as soon as its sign-in finished, with its email and plan shown; a sign-in you give up
   switches nothing and leaves nothing: the new account is in no list before its sign-in finished, and "Add account"
   pressed again goes on with the same one. Nothing else switches. Mockup: `docs/mockups/2026-12-13-quickview-account-avatars.html`, variant H.
 - **Avatars.** One default: the first letter, dark `#1a1a1a` on a light `#e8e6e3` rounded square. The other choice is
   your own picture (PNG or JPG), copied, cropped to its centre square and resized into the profile's `avatars` folder.
 - **Settings > Accounts.** A rail page after Agents with one table: avatar, Account (the email, and a read-only "In use"
-  tag), AI, Plan, Status and a ⋯ menu ("Change avatar…", "Use the default avatar", "Sign in again", "Open its folder",
+  tag), AI, Plan, Weekly limit, Status and a ⋯ menu ("Change avatar…", "Use the default avatar", "Sign in again", "Open its folder",
   then "Remove account" in red). Remove asks in the row. A press on the avatar opens the file picker at once.
   "+ Add account…" asks which AI (Claude or Codex) and opens a tab that runs that AI's sign-in in the new account's own
   folder. The account joins the table once that sign-in finished (rule 1617).
@@ -4053,6 +4075,10 @@ drop the relay"): tabs follow the live file alone, so Remote Control works; rese
   the OAuth usage call (kept running every 2 minutes while the switch is on, also with the quick view closed), a tab's
   `rate_limit` stop (Claude's StopFailure hook, after its retries), and a status line at 100% (it only asks the usage
   call again). With the relay fallback, also the relay's headers.
+- **Stopped tabs go on (2026-12-30).** After such a switch each tab that stopped at the limit goes on by itself: Flare
+  types "Continue where you left off." there after 10 seconds, also in the sessions that another computer opened here.
+  Never over a draft, a question or a menu, and not after a switch by hand. The toast says how many tabs go on. A short
+  limit of the server switches nothing when the usage shows room.
 - **Credit.** `NOTICE`, the README's Credits and a line on Settings > About.
 
 ## Game mode: a plugin's top-bar tint, labelled top-bar buttons and limits on the tabs' programs, 2026-12-16
@@ -4393,7 +4419,8 @@ Rules 1870 to 1872. User doc: `docs/quick-view.md`.
 - **Every account.** With two or more Claude or Codex accounts, the quick view's popover starts with each account's 5-hour
   and weekly limit and its reset time, the account in use first. An old or failed reading is dim and says why and how old
   it is. The card does not change. On a Mac there is no such list for Claude.
-- **When Flare asks.** Only while the popover is open, one account at a time, with each account's own saved login, never
+- **When Flare asks.** Only while the popover, the account menu or Settings > Accounts
+  shows, one account at a time, with each account's own saved login, never
   twice in a minute. Flare never renews a login that is not in use, so "Login expired, renews when used" is normal there.
 - **Pace.** Each limit in the popover says "runs out early" or "will last" when Flare can tell from the use so far.
 - **Tests.** `account_limits.rs`, `accounts_page.rs`, `quick_items.rs`, `usage_api.rs`, `codex_usage.rs`,
@@ -4554,3 +4581,38 @@ Rules 1989 to 2025. Spec: `docs/superpowers/specs`, the design round of 2026-12-
 - The side places of a folder window: the pinned folders of Windows Quick access in their order and the drives. On a
   Mac the usual folders and the volumes. A linked computer with an older Flare gets its home, the usual folders in it
   and its drive.
+- Safe mode for plugins: Shift held at launch now works on a Mac too.
+- cargo diag: times are in this computer's own zone on a Mac too; `--utc` prints UTC.
+
+- Plan panel: when Claude asks to start its plan, the steps open beside the terminal with a tick each. Take steps away
+  before Start, or press Change to write what should be different. Up, Down and Space work in the panel.
+
+- Dictate from any app (Windows): Flare notices when Windows does not pass the dictation key on and tries again by
+  itself. If it still fails, the key keeps working inside Flare and Settings says so.
+
+- The tooltip of a tab that waits for an answer names the question, for local tabs and for tabs on another machine.
+- End session and Compact session say why they wait or cannot act: text in the box, no prompt box, or a turn that
+  still runs.
+
+- Type or paste text into a new or restored terminal tab at once: what you type before the shell is ready goes to it,
+  in order. A tab that starts an agent does not keep it.
+
+- After a restart of the PC every Claude, Codex and Antigravity tab goes on with its conversation, also when Windows ends
+  the agent some seconds before it tells Flare. An agent that you ended yourself stays ended.
+- A question of an agent in a tab on another computer: words you dictate while it is open wait and go into the prompt
+  after your answer, as in a local tab. When they cannot be sent they are copied and a note says so.
+- The mouse picks the right row of a program also while the view is scrolled back.
+- Session bridge: a question of a Claude session on a linked computer can be answered too (one option, several, a typed
+  answer, Submit). Both computers need this version. A permission prompt there is still answered in its tab.
+## What is left of each account's weekly limit, 2026-12-29
+
+User doc: `docs/quick-view.md`.
+
+- **The account menu.** Each account has a small ring and the percent left of its weekly limit. The plan is on the
+  card's row and in Settings.
+- **Settings > Accounts.** A new column, Weekly limit: a bar, "74% left" and "Resets Sat 14:00".
+- **Colours.** Grey is fine, orange is 30% or less left, red is 0%. An old number is dim. The 5-hour limit is in neither
+  place.
+- **No number.** A few words say why, such as "Sign in again", "No weekly limit" or "Usage is off".
+- **When Flare asks.** Only while the menu, the popover or the page shows, one account at a time and never twice in a
+  minute. With the usage turned off in Settings > Agents the page asks nothing (rules 2210 and 2211).

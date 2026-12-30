@@ -85,7 +85,15 @@ fn sessions(list: &Value) -> Value {
         .filter(|t| t["agent"].is_string())
         .map(|t| {
             let mut m = Map::new();
-            for key in ["title", "folder", "agent", "state", "session", "question"] {
+            for key in [
+                "title",
+                "folder",
+                "agent",
+                "state",
+                "session",
+                "question",
+                "workflows",
+            ] {
                 if !t[key].is_null() {
                     m.insert(key.into(), t[key].clone());
                 }
@@ -134,7 +142,12 @@ pub fn handle(tool: &str, args: &Value, flare: &mut dyn Flare) -> Result<Value, 
                     m
                 })
                 .collect();
-            Ok(json!({"tab": tab, "session": v["session"], "entries": entries}))
+            let mut out = json!({"tab": tab, "session": v["session"], "entries": entries});
+            // A tab on another machine: Flare gives the rows it shows instead of the transcript (rule 2041).
+            if v["screen"].is_array() {
+                out["screen"] = v["screen"].clone();
+            }
+            Ok(out)
         }
         "send_message" => {
             only(args, &["tab", "text"])?;
@@ -294,8 +307,13 @@ mod tests {
                     {"id": "t1", "title": "Flare", "folder": "C:\\f", "agent": "claude", "state": "question", "active": true,
                      "question": {"id": "q1", "digest": "d1", "kind": "permission", "tool": "Bash", "answers": ["allow_once", "deny"],
                                   "detail": "echo hi", "detail_cut": false, "screen": ["Bash command", "echo hi", "Do you want to proceed?", "1. Yes", "2. No"]}},
+                    {"id": "t3", "title": "Far", "folder": "/srv", "agent": "claude", "state": "working", "active": false,
+                     "workflows": [{"name": "sweep", "done": 7, "total": 8, "time": "11m03s"}]},
                     {"id": "t2", "title": "pwsh", "folder": "C:\\", "agent": null, "state": "idle", "active": false}
                 ]}),
+                "session.read" if self.calls.last().is_some_and(|c| c.1["tab"] == "t3") => {
+                    json!({"session": null, "entries": [], "screen": ["● Done."]})
+                }
                 "session.read" => {
                     json!({"session": "s", "entries": (0..60).map(|i| json!({"role": "user", "text": format!("{i}\n{}", "x".repeat(3000))})).collect::<Vec<_>>()})
                 }
@@ -310,7 +328,13 @@ mod tests {
         let mut f = Fake::default();
         let v = handle("list_sessions", &json!({}), &mut f).unwrap();
         let s = v["sessions"].as_array().unwrap();
-        assert_eq!(s.len(), 1);
+        assert_eq!(s.len(), 2);
+        // Rule 2042: how far a running workflow is.
+        assert!(s[0].get("workflows").is_none());
+        assert_eq!(s[1]["workflows"][0]["done"], 7);
+        // Rule 2041: a tab on another machine is read off its screen.
+        let far = handle("read_session", &json!({"tab": "t3"}), &mut Fake::default()).unwrap();
+        assert_eq!(far["screen"], json!(["● Done."]));
         assert_eq!(s[0]["tab"], "t1");
         assert_eq!(s[0]["question"]["digest"], "d1");
         assert_eq!(s[0]["question"]["screen"][1], "echo hi");
@@ -321,6 +345,7 @@ mod tests {
         assert!(s[0]["question"].get("detail_cut").is_none());
         assert!(s[0].get("active").is_none());
         let v = handle("read_session", &json!({"tab": "t1"}), &mut f).unwrap();
+        assert!(v.get("screen").is_none());
         let e = v["entries"].as_array().unwrap();
         assert_eq!(e.len(), READ_DEFAULT as usize);
         assert!(e[0]["text"].as_str().unwrap().starts_with("40 x"));

@@ -1,0 +1,100 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Usage left per account</title><style>
+:root{--ground:#171717;--card:#1a1a1a;--menu:#222;--ml:#333;--hover:#2d2d2d;--text:#dedacf;--soft:#b9b6b1;--dim:#959390;--line:#ffffff17;--track:#3a3a3a;--amber:#f0a429;--red:#f06a5f;--green:#5fbf7a;--claude:#e8714a}
+*{box-sizing:border-box}body{margin:0;background:#0f0f0e;color:var(--text);font:13px/1.4 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;padding:28px 36px 110px}
+h1{font-size:20px;margin:0 0 6px}h3{font-size:17px;margin:42px 0 4px}.lead{color:var(--dim);margin:0 0 18px;max-width:900px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(350px,1fr));gap:30px 26px}.v h2{font-size:14px;margin:0 0 3px}.v>p{color:var(--dim);margin:0 0 12px;min-height:36px;font-size:12.5px}
+.best{font-size:11px;color:#1a1a1a;background:#fe8f34;border-radius:99px;padding:1px 8px;margin-left:8px}
+.menu{width:330px;background:var(--menu);border:1px solid var(--ml);border-radius:9px;padding:5px;box-shadow:0 10px 30px #0008}
+.mi{display:flex;align-items:center;gap:8px;min-height:32px;padding:0 8px;border-radius:6px;position:relative;cursor:pointer}.mi:hover{background:var(--hover)}.mi.tall{padding:7px 8px;align-items:flex-start}
+.av{width:20px;height:20px;border-radius:6px;background:#e8e6e3;color:#1a1a1a;flex:none;display:inline-flex;align-items:center;justify-content:center;font-size:10.5px;font-weight:700}.av.b{width:26px;height:26px;border-radius:7px;font-size:12px}
+.em{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.pl{color:var(--dim);flex:none}.ck{width:12px;flex:none;text-align:center}.add{border-top:1px solid var(--ml);border-radius:0 0 6px 6px;margin-top:4px;color:var(--soft)}
+.n{font-variant-numeric:tabular-nums}.ok{color:var(--text)}.low{color:var(--amber)}.no{color:var(--red)}.dim{color:var(--dim)}.sm{font-size:11.5px}
+.bar{height:5px;border-radius:3px;background:var(--track);flex:1;overflow:hidden;display:block}.bar i{display:block;height:100%;border-radius:3px;background:#bdb9b3}.bar i.low{background:var(--amber)}.bar i.no{background:var(--red)}
+.m{display:flex;align-items:center;gap:7px;font-size:11.5px;color:var(--dim);height:16px}.m b{font-weight:400;width:40px;flex:none}.m .n{width:52px;text-align:right;flex:none}
+.head{display:flex;gap:8px;padding:3px 8px 2px;font-size:11px;color:var(--dim)}.col{width:44px;text-align:right;flex:none}
+.pill{border-radius:99px;background:#333;padding:1px 8px;font-size:11.5px;flex:none}.bat{width:22px;height:11px;border:1px solid #777;border-radius:3px;padding:1px;flex:none;display:block}.bat i{display:block;height:100%;border-radius:1px;background:#bdb9b3}.bat i.low{background:var(--amber)}.bat i.no{background:var(--red)}
+.ticks{display:flex;gap:2px;height:9px;flex:1}.ticks i{flex:1;background:var(--track);border-radius:1px}.ticks i.f{background:#bdb9b3}.ticks i.f.low{background:var(--amber)}
+.fill{position:absolute;left:0;top:2px;bottom:2px;border-radius:6px;background:#ffffff12}.fill.low{background:#f0a42922}.mi>*{position:relative}.mi>.fill{position:absolute}
+.more{display:none}.exp:hover .more,.exp.open .more{display:block}
+.set{width:860px;max-width:100%;background:var(--ground);border:1px solid var(--line);border-radius:10px}.sets{display:grid;gap:34px}
+.r{display:grid;align-items:center;border-top:1px solid var(--line);padding:9px 14px;column-gap:14px}.r:first-child{border-top:0}.r:hover{background:#ffffff08}.th{font-size:11.5px;color:var(--dim);padding:8px 14px}.th:hover{background:none}
+.tag{font-size:10.5px;color:var(--dim);border:1px solid #3a3a3a;border-radius:4px;padding:0 5px;margin-left:7px}.st{display:inline-flex;gap:8px;align-items:center;font-size:12.5px;white-space:nowrap}.st i{width:8px;height:8px;border-radius:50%;background:var(--green)}.st.e{color:#f0cd86}.st.e i{background:#e8b04a}.dots{color:var(--dim);text-align:center}
+.who{display:flex;gap:12px;align-items:center;min-width:0}.fx{display:flex;align-items:center;gap:8px}.btn{border:1px solid var(--line);background:#1e1e1d;border-radius:6px;padding:2px 8px;font-size:11.5px}
+.cards{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:14px}.cd{border:1px solid var(--line);border-radius:9px;padding:13px;background:#1c1c1c}
+</style></head><body>
+<h1>How much is left on each account</h1><p class="lead">Two picks: one version of the account menu (1 to 10) and one of Settings (A to D). Only the weekly limit shows. The number says how much is LEFT. Grey is fine, orange is 30% or less, red is empty. The accounts are made up. The last one has an expired login, so its use cannot be read.</p>
+<h3>1. The account menu</h3><p class="lead">It opens from the account row in the sidebar. Move the mouse over the lines.</p><div class="grid" id="M"></div>
+<h3>2. Settings &gt; Accounts</h3><p class="lead">Here you also see the plan and when the week resets.</p><div class="sets" id="S"></div>
+<script>
+const A=[{e:'name@example.com',i:'N',p:'Max 20x',on:1,h:22,w:22,hr:'18:40',hi:'1 h 12 m',wr:'Thu 09:00'},{e:'work@example.com',i:'W',p:'Max 5x',h:91,w:74,hr:'20:10',hi:'2 h 42 m',wr:'Sat 14:00'},{e:'side@example.com',i:'S',p:'Pro',h:64,w:0,hr:'19:30',hi:'2 h 2 m',wr:'Wed 07:00'},{e:'old@example.com',i:'O',p:'Pro',x:1}];
+const c=v=>v<=0?'no':v<=30?'low':'ok',t=v=>v+'%',L=v=>v+'% left',min=a=>Math.min(a.h,a.w);
+const bar=v=>`<span class="bar"><i class="${c(v)}" style="width:${Math.max(v,2)}%"></i></span>`,av=(a,b)=>`<span class="av ${b||''}">${a.i}</span>`,ck=a=>`<span class="ck">${a.on?'✓':''}</span>`,em=a=>`<span class="em">${a.e}</span>`;
+const ring=(v,s=20)=>{const r=s/2-2,k=2*Math.PI*r,col={ok:'#bdb9b3',low:'#f0a429',no:'#f06a5f'}[c(v)];return `<svg width="${s}" height="${s}" style="flex:none"><circle cx="${s/2}" cy="${s/2}" r="${r}" fill="none" stroke="${v<=0?col:'#3a3a3a'}" stroke-width="3"/><circle cx="${s/2}" cy="${s/2}" r="${r}" fill="none" stroke="${col}" stroke-width="3" stroke-dasharray="${k*v/100} ${k}" transform="rotate(-90 ${s/2} ${s/2})"/></svg>`};
+const ticks=v=>`<span class="ticks">${[...Array(20)].map((_,i)=>`<i class="${i<v/5?'f '+c(v):''}"></i>`).join('')}</span>`;
+const bad='<span class="sm dim">Sign in again</span>',menu=(f,h='')=>`<div class="menu">${h}${A.map(f).join('')}<div class="mi add"><span style="width:20px;text-align:center;font-size:17px;font-weight:300">+</span>Add account</div></div>`;
+const two=(a,m)=>`<div class="m"><b>5-hour</b>${m(a.h)}<span class="n ${c(a.h)}">${t(a.h)}</span></div><div class="m"><b>Week</b>${m(a.w)}<span class="n ${c(a.w)}">${t(a.w)}</span></div>`;
+const tall=(a,body,plan=1)=>`<div class="mi tall">${av(a)}<div style="flex:1;min-width:0"><div class="fx">${em(a)}${ck(a)}${plan?`<span class="pl">${a.p}</span>`:''}</div>${a.x?bad:body}</div></div>`;
+const wk=a=>`<span class="n ${c(a.w)}">${L(a.w)}</span>`,line=(a,x)=>`<div class="mi">${av(a)}${em(a)}${ck(a)}${a.x?bad:x}</div>`;
+const V=[
+['1 The number','One line per account as today. What is left this week takes the place of the plan.',menu(a=>line(a,wk(a)))],
+['2 The number and the plan','As 1, and the plan stays beside the number.',menu(a=>line(a,`<span class="pl sm">${a.p}</span><span style="width:58px;text-align:right;flex:none">${wk(a)}</span>`))],
+['3 A short bar and the number','One line per account with a small bar. You compare the accounts at a glance.',menu(a=>line(a,`<span style="width:64px;flex:none;display:flex">${bar(a.w)}</span><span class="n ${c(a.w)}" style="width:40px;text-align:right;flex:none">${t(a.w)}</span>`),'<div class="head"><span style="flex:1;padding-left:28px"></span><span>Left this week</span></div>'),1],
+['4 A bar under the email','Email and plan as today. A wide bar under them.',menu(a=>tall(a,a.x?'':`<div class="m">${bar(a.w)}${wk(a)}</div>`))],
+['5 A small ring','A ring and the number.',menu(a=>line(a,ring(a.w)+`<span class="n ${c(a.w)}" style="width:40px;text-align:right;flex:none">${t(a.w)}</span>`))],
+['6 A battery','Like a phone.',menu(a=>line(a,`<span class="n sm ${c(a.w)}">${t(a.w)}</span><span class="bat"><i class="${c(a.w)}" style="width:${a.w}%"></i></span>`))],
+['7 The line fills up','The background of each line is the meter.',menu(a=>`<div class="mi">${a.x?'':`<span class="fill ${c(a.w)}" style="width:${a.w}%"></span>`}${av(a)}${em(a)}${ck(a)}${a.x?bad:wk(a)}</div>`)],
+['8 Ticks like the sidebar card','The same small ticks as the usage card above the menu.',menu(a=>tall(a,a.x?'':`<div class="m">${ticks(a.w)}${wk(a)}</div>`))],
+['9 Reset time on hover','Only the number. Hover a line to see when the week resets.',menu((a,i)=>a.x?line(a,''):`<div class="mi tall exp ${i==1?'open':''}">${av(a)}<div style="flex:1;min-width:0"><div class="fx">${em(a)}${ck(a)}${wk(a)}</div><div class="more sm dim">Resets ${a.wr}</div></div></div>`)],
+['10 Number with reset time','The reset time is always under the number.',menu(a=>`<div class="mi" style="min-height:42px">${av(a)}${em(a)}${ck(a)}${a.x?bad:`<span style="text-align:right;flex:none">${wk(a)}<br><span class="sm dim">Resets ${a.wr}</span></span>`}</div>`)]];
+const st=a=>a.x?'<span class="st e"><i></i>Login expired</span>':'<span class="st"><i></i>Signed in</span>',who=a=>`<div class="who">${av(a,'b')}<span class="em">${a.e}${a.on?'<span class="tag">In use</span>':''}</span></div>`,D='<span class="dots">⋯</span>',NR='<span class="dim sm">Sign in to see it</span>',AI='<span class="sm" style="color:var(--dim)"><span style="color:var(--claude)">✳</span> Claude</span>';
+const row=(g,...x)=>`<div class="r" style="grid-template-columns:${g}">${x.map(y=>`<div style="min-width:0">${y}</div>`).join('')}</div>`,th=(g,...x)=>row(g,...x).replace('class="r"','class="r th"');
+const g='1.7fr .6fr .6fr 1.7fr .9fr 24px',H=['Account','AI','Plan','Weekly limit','Status',''],tab=f=>`<div class="set">${th(g,...H)}${A.map(a=>row(g,who(a),AI,a.p,a.x?NR:f(a),st(a),D)).join('')}</div>`;
+const T=[
+['A Bar with the reset time','Today\'s table with one new column. The reset time is under the bar.',tab(a=>`<div class="fx">${bar(a.w)}${wk(a)}</div><span class="sm dim">Resets ${a.wr}</span>`),1],
+['B Only words','The same column without a bar. The calmest.',tab(a=>`${wk(a)}<br><span class="sm dim">Resets ${a.wr}</span>`)],
+['C A ring','A ring with the number and the reset time beside it.',tab(a=>`<div class="fx">${ring(a.w,30)}<span>${wk(a)}<br><span class="sm dim">Resets ${a.wr}</span></span></div>`)],
+['D A bar under each account','The table stays as it is. A wide bar goes under each account.',`<div class="set">${th('1.7fr .7fr .7fr 1fr 24px','Account','AI','Plan','Status','')}${A.map(a=>`<div style="border-top:1px solid var(--line)">${row('1.7fr .7fr .7fr 1fr 24px',who(a),AI,a.p,st(a),D).replace('class="r" style="','class="r" style="border-top:0;')}<div class="fx sm" style="padding:0 52px 12px 52px">${a.x?NR:`<span class="dim">Week</span>${bar(a.w)}${wk(a)}<span class="dim">Resets ${a.wr}</span>`}</div></div>`).join('')}</div>`]];
+const put=(id,l)=>document.getElementById(id).innerHTML=l.map(v=>`<div class="v ${id}"><h2>${v[0]}</h2><p>${v[3]?'<span class="best" style="margin:0 8px 0 0">My pick</span>':''}${v[1]}</p>${v[2]}</div>`).join('');put('M',V);put('S',T);
+window.PICK_CFG={title:'account-usage-week',sel:'.v',prefix:el=>el.classList.contains('M')?'Menu ':'Settings '};
+</script>
+<!-- pick-bar: Pick buttons on each variant, Copy picks copies them -->
+<style>
+.pk-btn{margin-left:10px;font:600 12px system-ui,sans-serif;padding:3px 10px;border-radius:999px;border:1px solid #555;background:transparent;color:#ccc;cursor:pointer;vertical-align:middle}
+.pk-btn:hover{border-color:#999;color:#fff}
+.pk-btn.on{background:#7c5cff;border-color:#7c5cff;color:#fff}
+.pk-on{outline:2px solid #7c5cff;outline-offset:3px;border-radius:10px}
+#pk-bar{position:fixed;right:16px;bottom:16px;z-index:99999;display:flex;gap:8px;align-items:center;background:#1b1b22;border:1px solid #3a3a46;border-radius:12px;padding:8px 10px;font:13px system-ui,sans-serif;color:#ddd;box-shadow:0 8px 24px #0008}
+#pk-bar button{font:600 13px system-ui,sans-serif;padding:6px 12px;border-radius:8px;border:0;cursor:pointer}
+#pk-copy{background:#7c5cff;color:#fff}#pk-clear{background:#2c2c36;color:#ccc}
+#pk-list{max-width:420px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#aaa}
+</style>
+<script>
+(()=>{
+ const CFG=window.PICK_CFG; const KEY='picks:'+CFG.title;
+ let picks=JSON.parse(localStorage.getItem(KEY)||'[]');
+ const save=()=>localStorage.setItem(KEY,JSON.stringify(picks));
+ const label=el=>{const h=el.querySelector('h2');if(!h)return el.id;const c=h.cloneNode(true);c.querySelectorAll('.pk-btn,.r5-tag').forEach(x=>x.remove());return CFG.prefix(el)+c.textContent.replace(/\s+/g,' ').trim().replace(/^(\d+)\s*/,'$1 ');};
+ function decorate(){
+  document.querySelectorAll(CFG.sel).forEach(el=>{
+   const h=el.querySelector('h2'); if(!h)return;
+   let b=h.querySelector('.pk-btn');
+   if(!b){b=document.createElement('button');b.className='pk-btn';b.onclick=e=>{e.stopPropagation();const l=label(el);picks=picks.includes(l)?picks.filter(x=>x!==l):[...picks,l];save();decorate();};h.appendChild(b);}
+   const on=picks.includes(label(el)); b.classList.toggle('on',on); b.textContent=on?'Picked':'Pick'; el.classList.toggle('pk-on',on);
+  });
+  const n=picks.length; document.getElementById('pk-copy').textContent='Copy picks ('+n+')';
+  document.getElementById('pk-list').textContent=n?picks.join(', '):'Nothing picked yet';
+ }
+ const bar=document.createElement('div');bar.id='pk-bar';
+ bar.innerHTML='<span id="pk-list"></span><button id="pk-clear">Clear</button><button id="pk-copy"></button>';
+ document.body.appendChild(bar);
+ document.getElementById('pk-clear').onclick=()=>{picks=[];save();decorate();};
+ document.getElementById('pk-copy').onclick=async()=>{
+  const t=CFG.title+': '+(picks.length?picks.join(', '):'none');
+  try{await navigator.clipboard.writeText(t);}catch(e){const a=document.createElement('textarea');a.value=t;document.body.appendChild(a);a.select();document.execCommand('copy');a.remove();}
+  const b=document.getElementById('pk-copy');b.textContent='Copied';setTimeout(decorate,1200);
+ };
+ new MutationObserver(()=>{if(!document.querySelector(CFG.sel+' h2:not(:has(.pk-btn))'))return;decorate();}).observe(document.body,{childList:true,subtree:true});
+ decorate();
+})();
+</script>
+</body></html>

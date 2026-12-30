@@ -78,7 +78,9 @@ pub fn page_data(env: &PageEnv<'_>) -> DictationData {
         }),
         pause_media_unavailable: flare_dictation::media::unavailable().map(str::to_string),
         // Read without asking (macOS: CGPreflightListenEventAccess), so a grant shows at the next page build.
+        // Windows: the hook is in and does not hear the key (issue 492).
         anywhere_problem: flare_dictation::keyhook::anywhere_problem(&dp.hotkey)
+            .or_else(crate::dictation_ctl::hook_problem)
             .map(str::to_string),
     }
 }

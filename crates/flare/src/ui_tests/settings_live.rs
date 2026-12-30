@@ -74,6 +74,11 @@ impl Drop for Fx {
 
 impl Fx {
     fn new(scale: f32) -> Fx {
+        Fx::wide(scale, 1000)
+    }
+
+    /// A window `css_w` px wide.
+    fn wide(scale: f32, css_w: u32) -> Fx {
         let dir = tempfile::tempdir().unwrap();
         let prefs = PrefStore::memory();
         crate::settings_scene::prep(&prefs);
@@ -119,7 +124,7 @@ impl Fx {
             e2e: true,
             term: TermPorts::inert(),
         };
-        let h = Harness::new(scale, 1000, 640, || AppWindow::new().unwrap());
+        let h = Harness::new(scale, css_w, 640, || AppWindow::new().unwrap());
         let ctl = AppCtl::new(&h.comp, deps);
         // Pinned: the runner's Windows "show animations" switch must not decide the clock or the marks (the help panel and chrome motion still read the OS).
         ctl.borrow_mut().set_animations_source(Rc::new(|| true));
@@ -815,7 +820,7 @@ fn the_default_account_is_removed_from_the_page() {
             runs.iter().map(mid).collect::<Vec<f32>>()
         };
         let avatars = middles(304.0, 328.0, &|p| p[..3].iter().all(|c| *c > 200));
-        let logos = middles(554.0, 568.0, &|p| {
+        let logos = middles(491.0, 505.0, &|p| {
             crate::ui_harness::Frame::near(p, [217, 119, 87, 255], 12)
         });
         assert_eq!(logos.len(), 2, "scale {s}: {logos:?}");
@@ -831,5 +836,285 @@ fn the_default_account_is_removed_from_the_page() {
         assert!(hub.borrow().no_account("codex"), "not before its sign-in");
         crate::accounts::set_active_dir("claude", None);
         crate::accounts::set_active_dir("codex", None);
+    }
+}
+
+/// The accounts of the sample in the window and in Settings, read and with their status known; `work` has 26% of its
+/// week used.
+fn with_accounts(f: &Fx) -> (crate::accounts_page::Hub, Arc<crate::accounts::FakeIo>) {
+    let io = Arc::new(crate::accounts::FakeIo::sample(std::path::PathBuf::from(
+        "prof",
+    )));
+    io.usages.lock().unwrap().push((
+        WORK.into(),
+        crate::auto_switch::Reading {
+            five_hour: Some(100),
+            weekly: Some(26),
+            fable: None,
+        },
+    ));
+    let post: Post = {
+        let q = f.q.clone();
+        Arc::new(move |m| q.lock().unwrap().push_back(m))
+    };
+    let hub = Rc::new(RefCell::new(crate::accounts_page::AccountsHub::new(
+        io.clone(),
+        post,
+    )));
+    f.ctl.borrow_mut().set_accounts(hub.clone());
+    f._settings.borrow_mut().set_accounts(hub.clone());
+    hub.borrow().start();
+    wait(f, "read", || {
+        let h = hub.borrow();
+        h.loaded() && h.signed_in("claude", crate::accounts::DEFAULT_ID)
+    });
+    (hub, io)
+}
+
+const WORK: &str = "3fa9c2d1";
+
+/// Claude's own source answers for the account in use with `used` percent of the week used.
+fn claude_told(f: &Fx, used: f32) {
+    let now = crate::usage_feed::unix_now();
+    let limit = |used| {
+        Some(crate::usage_feed::Limit {
+            used,
+            resets_at: now + 2 * 86_400,
+        })
+    };
+    let a = crate::usage_api::ApiAnswer {
+        account: 0,
+        at_unix: now,
+        result: Ok(crate::usage_api::ClaudeReading {
+            report: crate::usage_feed::Report {
+                five_hour: limit(100.0),
+                weekly: limit(used),
+                models: None,
+            },
+            ..Default::default()
+        }),
+        retry_unix: now + 120,
+    };
+    f.ctl.borrow_mut().on_msg(UiMsg::UsageApi(a));
+    f.pump();
+}
+
+/// The drawn Weekly limit of an account's row: its words, its second line and its percent.
+fn week_of(f: &Fx, id: &str) -> (String, String, i32) {
+    use slint::Model;
+    let sections = f.b().get_sections();
+    let row = sections
+        .iter()
+        .flat_map(|s| s.rows.iter().collect::<Vec<_>>())
+        .find(|r| r.id == format!("account:{id}"))
+        .unwrap_or_else(|| panic!("the row of {id}"));
+    let w = row.week;
+    (w.text.to_string(), w.sub.to_string(), w.left)
+}
+
+/// How often any account was asked for its usage.
+fn usage_calls(io: &crate::accounts::FakeIo) -> usize {
+    io.calls()
+        .iter()
+        .filter(|c| c.starts_with("usage "))
+        .count()
+}
+
+/// The page's Weekly limit column, with the sidebar collapsed (no quick view on screen): the accounts are asked only
+/// while the page shows, the one in use by its own source and the others one at a time, and never twice within the pace
+/// they have.
+#[test]
+fn the_accounts_page_shows_what_is_left_and_asks_only_while_it_shows() {
+    let f = Fx::new(1.0);
+    let (_hub, io) = with_accounts(&f);
+    f.page("agents");
+    claude_told(&f, 50.0);
+    assert_eq!(usage_calls(&io), 0, "another page asks nothing");
+    f.page("accounts");
+    assert_eq!(
+        week_of(&f, "claude:default"),
+        ("\u{2013}".into(), "Asking".into(), -1),
+        "the source did not run on the other page, so its late answer was dropped"
+    );
+    wait(&f, "the other account", || {
+        week_of(&f, "claude:3fa9c2d1").2 == 74
+    });
+    let (text, sub, _) = week_of(&f, "claude:3fa9c2d1");
+    assert_eq!(text, "74% left");
+    assert!(sub.starts_with("Resets "), "{sub}");
+    claude_told(&f, 78.4);
+    assert_eq!(week_of(&f, "claude:default").0, "22% left");
+    // Signed out, as its status says; it has its try too, and then its pace holds it.
+    wait(&f, "the sign-in words", || {
+        week_of(&f, "claude:5be0a7c4").0 == "Sign in to see it"
+    });
+    wait(&f, "both tries", || usage_calls(&io) == 2);
+    // Left and opened again within the minute: no second call, and the numbers are there at once.
+    f.page("agents");
+    f.page("accounts");
+    assert_eq!(week_of(&f, "claude:3fa9c2d1").2, 74);
+    f.ctl.borrow_mut().quick_redraw();
+    f.pump();
+    assert_eq!(usage_calls(&io), 2);
+    // Gone from the page: the source of the account in use stops too.
+    f.page("agents");
+    claude_told(&f, 10.0);
+    f.page("accounts");
+    assert_eq!(week_of(&f, "claude:default").0, "22% left");
+}
+
+/// In the smallest window the columns stay apart: a long email, a long plan and "100% left" are cut or fit before the
+/// next column.
+#[test]
+fn the_accounts_columns_stay_apart_in_the_smallest_window() {
+    for s in [1.0_f32, 1.5, 2.25] {
+        let f = Fx::wide(s, 560);
+        let (_hub, io) = with_accounts(&f);
+        io.usages.lock().unwrap()[0].1.weekly = Some(0);
+        f.page("accounts");
+        wait(&f, "the reading", || {
+            week_of(&f, "claude:3fa9c2d1").0 == "100% left"
+        });
+        let _ = f.h.render(); // the first frame settles the layout
+        let img = f.h.render();
+        // The card is 464 px wide from x 76; the rows of the work account and of agy. The Status mark stands 4 px left of
+        // its column, so there the look is at 12 px before it.
+        let (left, w) = (76.0, 464.0);
+        for (row, y0, y1) in [("work", 222.0, 264.0), ("agy", 378.0, 420.0)] {
+            for (gap, x0) in [
+                ("AI", w - 338.0),
+                ("Plan", w - 312.0),
+                ("Weekly limit", w - 246.0),
+                ("Status", w - 140.0 - 6.0),
+            ] {
+                let ground = img.px(f.h.phys(left + x0 - 6.0), f.h.phys(y0));
+                for x in f.h.phys(left + x0 - 6.5)..f.h.phys(left + x0 - 3.5) {
+                    for y in f.h.phys(y0)..f.h.phys(y1) {
+                        assert_eq!(img.px(x, y), ground, "@{s} {row} before {gap}: {x},{y}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The page found by a word in Settings' search asks like the page picked in the list.
+#[test]
+fn the_accounts_page_found_by_search_asks_too() {
+    let f = Fx::new(1.0);
+    let (_hub, io) = with_accounts(&f);
+    f.b().invoke_find_edited("add account".into());
+    f.b().invoke_find_key("Enter".into(), false);
+    f.pump();
+    assert_eq!(f._settings.borrow().current_page(), "accounts");
+    wait(&f, "the other account", || {
+        week_of(&f, "claude:3fa9c2d1").2 == 74
+    });
+    assert!(usage_calls(&io) > 0);
+}
+
+/// The user's own choice holds: with the usage off, or the AI hidden, the page asks nothing and says why there is no
+/// number. A number that is there still shows, and turned on again the page asks at once.
+#[test]
+fn with_the_usage_off_the_accounts_page_asks_nothing_and_says_so() {
+    for key in ["on", "hidden"] {
+        let f = Fx::new(1.0);
+        let set = |off: bool| {
+            if key == "on" {
+                flare_settings::quick_view::set_quickview_on(&f.prefs, !off);
+            } else {
+                let hidden = if off {
+                    vec!["claude".to_string()]
+                } else {
+                    vec![]
+                };
+                flare_settings::quick_view::set_hidden_ais(&f.prefs, &hidden);
+            }
+            f.pump();
+        };
+        set(true);
+        let (_hub, io) = with_accounts(&f);
+        f.page("accounts");
+        claude_told(&f, 50.0);
+        for _ in 0..5 {
+            f.ctl.borrow_mut().quick_redraw();
+            f.pump();
+        }
+        assert_eq!(usage_calls(&io), 0, "{key}");
+        for id in ["claude:default", "claude:3fa9c2d1"] {
+            let want = ("Usage is off".into(), "Turn it on in Agents".into(), -1);
+            assert_eq!(week_of(&f, id), want, "{key}");
+        }
+        set(false);
+        wait(&f, "the other account", || {
+            week_of(&f, "claude:3fa9c2d1").2 == 74
+        });
+        set(true);
+        assert_eq!(week_of(&f, "claude:3fa9c2d1").2, 74, "{key}: it is there");
+    }
+}
+
+/// `FLARE_ACCOUNTS_SHOTS=<folder>` saves the page with every state, dark and light, at 100 and 225 percent, and in the
+/// smallest window.
+#[test]
+fn screenshots_of_what_is_left_on_the_accounts_page() {
+    let Ok(dir) = std::env::var("FLARE_ACCOUNTS_SHOTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("the folder"); // sync-ok: test code only
+    for (name, w) in [
+        ("settings", 1200),
+        ("settings-1000", 1000),
+        ("settings-small", 560),
+    ] {
+        for light in [false, true] {
+            for s in [1.0_f32, 2.25] {
+                let f = Fx::wide(s, w);
+                if light {
+                    let paper = flare_theme::preset::find_preset("paper").expect("the light one");
+                    f.page("appearance");
+                    for (row, colour) in
+                        [("window-background", paper.bg), ("window-text", paper.fg)]
+                    {
+                        f.b().invoke_colour_edited(row.into(), colour.into());
+                        f.b().invoke_colour_committed(row.into());
+                        f.pump();
+                    }
+                }
+                let (hub, io) = with_accounts(&f);
+                {
+                    let mut u = io.usages.lock().unwrap();
+                    u.push((
+                        "5be0a7c4".into(),
+                        crate::auto_switch::Reading {
+                            five_hour: Some(10),
+                            weekly: Some(100),
+                            fable: None,
+                        },
+                    ));
+                }
+                io.set_status("claude", "5be0a7c4", crate::accounts::Status::SignedIn);
+                f.page("accounts");
+                f.pump();
+                let pct = (s * 100.0) as u32;
+                let theme = if light { "light" } else { "dark" };
+                let shot = |what: &str| {
+                    let _ = f.h.render(); // the first frame settles the layout
+                    f.h.render()
+                        .save_png(&dir.join(format!("{name}{what}-{theme}-{pct}.png")))
+                        .unwrap();
+                };
+                shot("-waiting");
+                claude_told(&f, 78.0);
+                wait(&f, "the readings", || week_of(&f, "claude:5be0a7c4").2 == 0);
+                wait(&f, "the checks", || {
+                    let rows = hub.borrow().info().rows;
+                    rows.iter()
+                        .all(|r| !matches!(r.status, crate::accounts::Status::Checking))
+                });
+                shot("");
+            }
+        }
     }
 }
