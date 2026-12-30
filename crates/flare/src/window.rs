@@ -3642,6 +3642,7 @@ fn install_window_filter(app: &AppWindow, st: FilterState) -> Rc<KeyPath> {
                 crate::startup::apply_window_icon(hwnd);
                 let o = observe(window);
                 with_ctl(&mut |c| c.on_geometry(o));
+                crate::scale_guard::follow(window, event);
                 EventResult::Propagate
             }
             WindowEvent::KeyboardInput {
