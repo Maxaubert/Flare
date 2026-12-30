@@ -13018,3 +13018,12 @@ talk in it. Held by `a_late_yes_is_no_answer_to_the_next_process_s_question`.
 
 2077. **A question that ends with its turn is answered with a no when an agent asked it.** Held by
 `an_agent_that_outlives_the_turn_is_not_left_waiting`.
+
+## The saved accounts are never written before they are read, 2026-12-30
+
+2212. **Nothing about the accounts is saved before the saved list is loaded.** Until then the list in memory holds the
+default accounts alone, and an answer about them was saved over the user's own list when Settings > Accounts was opened
+in the first moments of a start. Now the page's look waits (`page_waits`) and runs once the list is here, and
+`AccountsHub::save` writes nothing before `loaded`. Native: `accounts_page.rs`. Held by
+`a_page_opened_before_the_list_is_read_never_saves_over_it`; before the fix
+`the_default_account_is_removed_from_the_page` also failed in about 1 of 50 runs on a busy PC.
