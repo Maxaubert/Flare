@@ -1075,6 +1075,7 @@ impl AppCtl {
             }) => {
                 self.usage.claude_extras(plan, None);
                 self.quick_keep_plan(AgentKind::Claude, false);
+                self.auto_usage_failed();
                 Err((f, a.retry_unix))
             }
             Ok(r) => {
@@ -1082,7 +1083,14 @@ impl AppCtl {
                 if let Some(h) = &self.accounts {
                     let used = AccountUse::Claude(r.report.clone());
                     let mut h = h.borrow_mut();
-                    h.usage_seen(used.reading());
+                    // A call that was under way when a turn stopped says nothing of the stop: it is asked again. The
+                    // two clocks' whole seconds may differ by one.
+                    let asked = self.quick.api.held().asked_ago();
+                    let early = (h.refused_ago().zip(asked)).is_some_and(|(r, a)| a > r + 1);
+                    if early {
+                        self.quick.api.poke();
+                    }
+                    h.usage_seen(used.reading(), (!early).then_some(r.room));
                     h.limits_seen("claude", used, a.at_unix);
                 }
                 self.auto_msg_reading(&r.report, r.room, a.at_unix);
@@ -1100,12 +1108,14 @@ impl AppCtl {
                     self.usage.claude_signed_out();
                     self.quick_keep_plan(AgentKind::Claude, true);
                 }
+                self.auto_usage_failed();
                 Err((f, a.retry_unix))
             }
         });
         self.quick_redraw();
-        // The account switch reads the answer first, then a stopped tab (never the other way round).
-        if self.auto_msg.limits.active() {
+        // The account switch reads the answer first, then a stopped tab (never the other way round). With every tab
+        // stopped nothing else wakes the window for either.
+        if self.auto_poll || self.auto_msg.limits.active() {
             self.claude_step();
         }
     }

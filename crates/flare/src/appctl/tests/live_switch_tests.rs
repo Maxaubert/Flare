@@ -223,6 +223,17 @@ fn a_rate_limit_stop_switches_by_itself_once() {
         "C:\\a",
         &format!("\x1b]777;flare-agent;state=failed;kind=rate_limit;session={SID}\x07"),
     );
+    f.pump_until("the stop", |f| {
+        f.ctl.borrow().hub.failed_kind(&a) == Some("rate_limit")
+    });
+    f.ctl.borrow_mut().live_step();
+    f.pump();
+    assert_eq!(
+        active(&f),
+        crate::accounts::DEFAULT_ID,
+        "a reading may still judge it"
+    );
+    clock.fetch_add(crate::auto_switch::JUDGE_S, Ordering::SeqCst);
     f.pump_until("the switch by itself", |f| {
         f.ctl.borrow_mut().live_step();
         active(f) == "3fa9c2d1"
@@ -230,7 +241,7 @@ fn a_rate_limit_stop_switches_by_itself_once() {
     assert_eq!(f.ctl.borrow().hub.failed_kind(&a), Some("rate_limit"));
     assert_eq!(
         f.h.comp.get_account_toast().as_str(),
-        "Limit reached on name@example.com. Switched to work@company.com."
+        "Limit reached on name@example.com. Switched to work@company.com. 1 tab goes on by itself."
     );
     // Past the readings' wait and the cool-down, the same stopped tab is not a limit of the new account.
     clock.fetch_add(

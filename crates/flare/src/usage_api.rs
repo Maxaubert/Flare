@@ -773,6 +773,13 @@ pub struct Held {
     wait: Wait,
 }
 
+impl Held {
+    /// How many seconds ago the last try began.
+    pub fn asked_ago(&self) -> Option<i64> {
+        self.asked_ago
+    }
+}
+
 /// What a try gives: Claude's [`Report`], or a Codex or agy reading. A reading may still ask the pacer to wait like a
 /// failure (Codex's jsonl fallback after an expired login waits for a new login).
 pub trait Reading: Clone + Send + 'static {
@@ -917,6 +924,12 @@ impl<R: Reading> ApiPoller<R> {
     /// The pace of the account in use now.
     pub fn held(&self) -> Held {
         lock(&self.pacer).held(self.now())
+    }
+
+    /// In how many seconds the next try can go; None when it does not run.
+    pub fn next_in(&self) -> Option<i64> {
+        self.running
+            .then(|| (lock(&self.pacer).next_at() - self.now()).max(0))
     }
 
     /// [`ApiPoller::fresh_account_held`] for an account nothing is known of.

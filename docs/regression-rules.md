@@ -8928,11 +8928,12 @@ the owner is not certain nothing is touched. Logs carry an
 
 1666. **"Switch account at the limit" (Settings > Accounts, off by default).** At 100% of the 5-hour or weekly window of
 the account in use (the usage API's reading, or the relay's `anthropic-ratelimit-unified-*` headers with the relay
-fallback; what it reads by default is rule 1733), or a call refused for the limit, the first signed-in account in the table's order under 100% on both is made live; one whose use cannot
-be read is tried last; none with room: "All accounts are at their limit." once. At least 5 minutes between two such
-switches. For this switch the others' use is read every 10 minutes with their own parked logins, only while it is on. No
-thresholds and no reorder list (Max, 2026-12-16). Held by `auto_switch.rs`'s tests,
-`at_the_limit_the_next_account_with_room_takes_over` and `with_no_room_anywhere_it_says_so_once`.
+fallback; what it reads by default is rule 1733), or a call refused for the limit, the first signed-in account in the
+table's order under 100% on both is made live; one whose use cannot be read is tried last; none with room: "All accounts
+are at their limit." once. At least 5 minutes between two such switches. For this switch the others' use is read every
+10 minutes with their own parked logins, only while it is on. No thresholds and no reorder list (Max, 2026-12-16). Held
+by `auto_switch.rs`'s tests, `at_the_limit_the_next_account_with_room_takes_over` and
+`with_no_room_anywhere_it_says_so_once`.
 Amended 2026-12-25 (audit 475-51): A clock that steps back never holds the reads of the other accounts, the 5 minutes
 between two switches or the wait after a switch for longer than their own time. Held by
 `a_clock_that_steps_back_holds_nothing_for_longer_than_its_interval`.
@@ -8949,16 +8950,26 @@ whoever asked, so the account is tried last; the popover keeps the older reading
 `a_use_reads_as_the_automatic_switch_reads_it`, `the_debug_of_a_use_or_a_failure_holds_no_token` (`account_limits.rs`)
 and `a_failed_try_takes_an_old_reading_from_the_automatic_switch` (`accounts_page.rs`).
 Amended 2026-12-25 (rule 1862): The account switch goes before an automatic message. Nothing is typed while a live
-switch runs or waits, or while the other accounts are being read (`switch_pending`), and any change of the Claude
-account ends every wait. Once a reading after the reset shows room, the refused call from before it is forgotten
-(`limit_over`), so it never switches the account later. Held by `the_account_switch_goes_first_and_cancels_the_wait` and
-`a_continued_stop_never_switches_the_account_later`.
+switch runs or waits, or while the other accounts are being read (`switch_pending`), and a change of the Claude account
+by hand ends every wait. After a switch by itself the stopped tabs go on (rule 1862). Once a reading after the reset
+shows room, the refused call from before it is forgotten (`limit_over`), so it never switches the account later. Held by
+`the_account_switch_goes_first_and_cancels_the_wait` and `a_continued_stop_never_switches_the_account_later`.
+Amended 2026-12-30: An account that the automatic switch left at its limit counts as spent until a reading shows room,
+until its known reset, or for 5 hours when the reset is not known. So an account that cannot be read is no way back. A
+tab stopped on Fable needs an account with room for Fable; Fable's limit alone, with no such tab stopped, switches
+nothing. When another Flare on the computer made the new account live first, the switch counts as this Flare's own, and
+what the old account was refused is forgotten. Held by `an_account_left_at_its_limit_is_no_way_back_before_its_reset`,
+`two_refused_accounts_are_not_switched_back_and_forth`, `a_fable_stop_looks_for_room_for_fable` and
+`a_switch_that_another_flare_made_first_leaves_the_old_limit_behind`.
 
 1667. **The switch toast and the credit.** After a pick: "Switched to <account>. Tabs follow on their next message."
-(rule 1730; "Tabs follow in 35 s." with the relay fallback) with Undo (back to the account before); after a switch by itself: "Limit reached on <account>. Switched to <account2>." with Undo; the
-StagedToast look and spot (mockup B1, `docs/mockups/2026-12-16-live-switch/index.html`), gone after 8 s. Settings >
-About says "Live account switching is based on Hats by Filip Sushko (github.com/zyuzka/hats), MIT licence."; `NOTICE`
-holds the licence. Held by `a_live_switch_never_ends_a_relay_tab_and_moves_an_old_one_once` and
+(rule 1730; "Tabs follow in 35 s." with the relay fallback) with Undo (back to the account before); after a switch by
+itself: "Limit reached on <account>. Switched to <account2>." with Undo, and when stopped tabs go on it ends with "1 tab
+goes on by itself." or "2 tabs go on by themselves."; the StagedToast look and spot (mockup B1,
+`docs/mockups/2026-12-16-live-switch/index.html`), gone after 8 s. Settings > About says "Live account switching is
+based on Hats by Filip Sushko (github.com/zyuzka/hats), MIT licence."; `NOTICE` holds the licence. Held by
+`after_the_account_switch_the_stopped_tab_goes_on_once`,
+`a_live_switch_never_ends_a_relay_tab_and_moves_an_old_one_once` and
 `about_is_the_card_the_version_pill_and_the_slint_badge`.
 
 1668. **A live login is parked only under its real owner (review, 2026-12-16).** A switch finds the owner of the live
@@ -9461,14 +9472,15 @@ clock as now)." Add to Held by: `a_clock_that_steps_back_never_holds_the_watch`.
 
 1733. **Switching by itself reads the usage call, a tab's `rate_limit` stop and a spent status line, not the relay's
 headers.** While "Switch account at the limit" is on (with two or more Claude accounts) the OAuth usage call runs every
-2 minutes whatever the quick view shows, and its reading is the account in use's. A Claude tab that reads the live
-login and whose turn stops with Claude's `rate_limit` StopFailure (after Claude's own retries) is a call refused for
-the limit, once per stop: a tab still stopped after a switch never counts for the new account. A status line at 100%
-only asks the usage call again (its numbers are that tab's last call's, maybe the old login's). Lost against the relay:
-the per-call `anthropic-ratelimit-unified-*` reading, so a limit is normally seen within 2 minutes (longer while the
-usage call backs off, and a reading in the 45 s after a switch is dropped) or at the first refused turn, and a 429
-that Claude's retries hide. Only local, non-WSL tabs that read the live login count (a remote machine's or WSL's
-Claude is on another login). Held by `without_the_relay_the_usage_call_switches_at_the_limit`,
+2 minutes whatever the quick view shows, and its reading is the account in use's. A Claude tab that reads the live login
+and whose turn stops with Claude's `rate_limit` StopFailure (after Claude's own retries) is a call refused for the
+limit, once per stop: a tab still stopped after a switch never counts for the new account. A status line at 100% only
+asks the usage call again (its numbers are that tab's last call's, maybe the old login's). Lost against the relay: the
+per-call `anthropic-ratelimit-unified-*` reading, so a limit is normally seen within 2 minutes (longer while the usage
+call backs off, and a reading in the 45 s after a switch is dropped) or at the first refused turn, and a 429 that
+Claude's retries hide. Only non-WSL tabs whose Claude runs on this computer and reads the live login count, the sessions
+that another computer opened here too (WSL's Claude is on another login). A tab that shows a session of another computer
+is that computer's. Held by `without_the_relay_the_usage_call_switches_at_the_limit`,
 `a_rate_limit_stop_switches_by_itself_once`, `switching_by_itself_keeps_the_usage_call_running` and
 `the_usage_calls_answer_at_the_limit_switches_by_itself`.
 Amended 2026-12-25 (rule 1862): The usage call also runs, whatever the quick view shows, while "Continue after a usage
@@ -9476,6 +9488,13 @@ limit" is on and a stopped tab needs a reading: until its reset time is known (3
 reset until a reading proves room. Between the two this feature asks nothing. The pace, the 60 s floor and the back-off
 are those of rule 1410. `PRIVACY.md` says so. Held by `no_reading_is_asked_for_between_the_stop_and_the_reset` and
 `a_limited_claude_is_continued_after_the_reset`.
+Amended 2026-12-30: A refused call can be a short limit of the server, so the usage is asked again at once and that
+reading decides: room in both limits means no switch. A usage call that began before the stop does not judge it. With no
+reading in 70 s, or a failed one, the refused call counts as the limit. The log gets `account-auto-switch` with one
+fixed word and counts, never a name, an email or an account's id. Held by
+`a_refused_call_is_judged_by_the_reading_after_it`, `a_short_limit_of_the_server_switches_nothing`,
+`a_reading_asked_for_before_the_stop_does_not_judge_it`, `an_idle_window_switches_by_its_timer_when_no_reading_comes`
+and `a_fable_stop_is_not_lost_to_a_reading_that_lags`.
 
 1734. **A tab moves the old way only when it does not read the live login.** By default a Claude tab with no
 `CLAUDE_CONFIG_DIR` and no relay address of its own follows a switch and is never ended; one with a Claude folder, or
@@ -11145,22 +11164,25 @@ none. Source: owner, 2026-12-25.
 ## Automatic messages (2026-12-25)
 
 1860. **A line that Flare types by itself goes only into the Claude it is for, at rest, between two looks at the
-processes.** `Runner::say` starts it only where `TabFacts::takes_line` holds: a local tab of this window; Claude there
-in a session known now, never the last one of a Claude that left; not working; no question, permission box, account
-dialog or Remote Control screen; no other job of Flare's and no account move; the shell not at its prompt; the prompt
-box on the screen and empty; no key typed for 10 s (`QUIET_MS`); and the last answer of the process poll says Claude. It
-is never queued and never sends Escape. The words are typed only after a new answer of the poll (asked by name, 5 s at
-most) says Claude again, with the same session and the same counts of typed events and prompts; any change ends it with
-nothing written (`NotTyped`). The Enter needs one more new answer that says Claude, the same session, exactly one typed
-event since (Flare's own words) and a box that shows exactly the line, 5 s at most; if not, no Enter is sent and the
-words stay in the box for the person (`GaveUp`). A key of the person ends the line from the moment it goes to the shell,
-not from its echo: `claude_facts_of` adds the typed events not drained yet (`TermHandle::typed_waiting`). WSL tabs never
-pass, since the poll cannot see Claude there. Held by `a_line_is_typed_only_after_a_fresh_look_that_says_claude`,
-`a_line_goes_nowhere_while_claude_works_asks_or_has_no_box`, `a_line_never_joins_a_draft`,
-`a_key_in_the_last_ten_seconds_holds_a_line_back`, `a_key_typed_during_the_look_ends_the_job_with_nothing_written`,
+processes.** `Runner::say` starts it only where `TabFacts::takes_line` holds: a local tab of this window, or, for the
+line after an account switch only, a session that another computer opened here (keys typed on that computer count as
+typed here); Claude there in a session known now, never the last one of a Claude that left; not working; no question,
+permission box, account dialog or Remote Control screen; no other job of Flare's and no account move; the shell not at
+its prompt; the prompt box on the screen and empty; no key typed for 10 s (`QUIET_MS`); and the last answer of the
+process poll says Claude. It is never queued and never sends Escape. The words are typed only after a new answer of the
+poll (asked by name, 5 s at most) says Claude again, with the same session and the same counts of typed events and
+prompts; any change ends it with nothing written (`NotTyped`). The Enter needs one more new answer that says Claude, the
+same session, exactly one typed event since (Flare's own words) and a box that shows exactly the line, 5 s at most; if
+not, no Enter is sent and the words stay in the box for the person (`GaveUp`). A key of the person ends the line from
+the moment it goes to the shell, not from its echo: `claude_facts_of` adds the typed events not drained yet
+(`TermHandle::typed_waiting`). WSL tabs never pass, since the poll cannot see Claude there. Held by
+`a_line_is_typed_only_after_a_fresh_look_that_says_claude`, `a_line_goes_nowhere_while_claude_works_asks_or_has_no_box`,
+`a_line_never_joins_a_draft`, `a_key_in_the_last_ten_seconds_holds_a_line_back`,
+`a_key_typed_during_the_look_ends_the_job_with_nothing_written`,
 `a_key_that_is_not_drawn_yet_stops_the_enter_of_flares_own_line`, `another_session_or_agent_gets_no_text_and_no_enter`,
 `the_enter_waits_for_the_exact_line_and_a_second_look`, `a_line_that_wrapped_in_a_narrow_box_still_reads_the_same`,
 `a_look_that_never_answers_types_nothing`, `a_hidden_or_remote_tab_gets_no_line`,
+`a_session_of_another_computer_switches_and_goes_on_too`, `a_key_from_the_other_computer_stops_the_line`,
 `typing_prompts_and_looks_are_counted_and_go_with_the_tab`, `no_look_is_asked_for_in_a_wsl_tab`,
 `a_line_of_flares_own_is_typed_between_two_looks_and_holds_the_others_off` and
 `a_line_of_flares_own_never_reaches_the_shell_claude_left`. Not held by a test: Claude's vim NORMAL mode, which shows
@@ -11175,6 +11197,9 @@ Each switch writes and reads only its own key. Held by `both_automatic_messages_
 `each_automatic_message_switch_turns_on_only_its_own_message`,
 `the_page_is_the_quick_view_then_notifications_then_sleep` and `the_automatic_messages_are_found_by_what_they_do`.
 Source: owner, 2026-12-25.
+Amended 2026-12-30: 'Switch account at the limit' (Settings > Accounts, off by default) is a clear yes too: after a
+switch by itself the stopped tabs get the line of rule 1862, also with 'Continue after a usage limit' off. Its sub text
+says so: 'Switches Claude at its limit. Stopped tabs continue.'
 1862. **"Continue after a usage limit" types one fixed line into the Claude that stopped, after a proved reset.** A stop
 is Claude's own `rate_limit` StopFailure in a local, non-WSL Claude tab of this window, in a known session, on the
 account in use. That word can also mean a short limit of the server, so a usage reading made after the stop must show
@@ -11185,18 +11210,28 @@ a readable use that rounds to under 100. A limit missing from the checked readin
 it proves nothing. A later reset moves the wait. The typing is rule 1860's alone. One stop gets one line at most: a line
 that was not typed is tried again after 60 s, one whose words are in the box without the Enter is not. The wait ends for
 good with a new prompt, a key typed while the prompt box was on the screen (a key on Claude's own limit menu does not
-count, and Flare never answers that menu), another session, a change of the Claude account, the switch going off, or
-"Cancel continue" (rule 1720). It is dropped when no reset time is known in 30 minutes, 1 hour after the proof, or 24
-hours after the reset. A stop from before the switch went on, or from before Flare started, is never continued. **At
-most 3 automatic messages in a row go into a tab**, both kinds counted together, then none until something else is typed
-there. The tab's tooltip says what it waits for, or that messages are paused. A wait never holds the 50 ms timer (rule
-153): its own timer, `auto.messages`, looks at least once a minute, and the round after which nothing waits clears it.
-The log gets the tab and one fixed word. Held by the tests of `auto_msg.rs` and `auto_msg_tests.rs`
+count, and Flare never answers that menu), another session, a change of the Claude account by hand, the switch going
+off, or "Cancel continue" (rule 1720). It is dropped when no reset time is known in 30 minutes, 1 hour after the proof,
+or 24 hours after the reset. A stop from before the switch went on, or from before Flare started, is never continued.
+**At most 3 automatic messages in a row go into a tab**, both kinds counted together, then none until something else is
+typed there. The tab's tooltip says what it waits for, or that messages are paused. A wait never holds the 50 ms timer
+(rule 153): its own timer, `auto.messages`, looks at least once a minute, and the round after which nothing waits clears
+it. The log gets the tab and one fixed word. Held by the tests of `auto_msg.rs` and `auto_msg_tests.rs`
 (`a_limited_claude_is_continued_after_the_reset`, `a_reading_that_proves_no_room_keeps_the_tab_waiting`,
 `three_in_a_row_then_none_until_someone_types`, `the_timer_stops_in_the_round_that_ends_the_wait` among them) and
 `only_two_readable_limits_under_100_are_room` (`usage_api.rs`). Not measured: what Claude draws after a real usage
 limit, and which hooks it sends then; with no empty prompt box nothing is typed. Not covered: a Fable limit that cannot
 be read holds no line back. Source: owner, 2026-12-25.
+Amended 2026-12-30: After Flare itself switched the account at the limit, each tab that stopped before the switch and
+was not used since gets the line 10 s after it (45 s with the relay fallback), with no reset and without this setting.
+So does a turn that began before the switch and stops within 45 s after it. One stop still gets one line, whichever of
+the two comes first, and the 3 in a row hold. A switch by hand or an Undo continues nothing. A tab on Fable does not go
+on when the new account has no Fable left. A session that another computer opened here goes on after a switch only,
+never for a reset. Held by `after_the_account_switch_the_stopped_tab_goes_on_once`,
+`a_switch_by_hand_or_an_undo_continues_nothing`, `after_the_account_switch_a_draft_or_a_question_gets_nothing`,
+`a_tab_that_shows_another_computers_session_is_left_alone`,
+`a_fable_tab_stays_stopped_when_the_new_account_has_no_fable_left` and
+`a_switch_that_another_flare_made_first_continues_the_tabs_here`.
 1863. **"Tell the agent about its pull request" types one fixed line into the one idle Claude on the branch, once for
 each event.** The news comes from the GitHub call of rule 1532 and from what `pr_news::Ledger` has not told: failed
 checks (not a draft's) and a merge conflict once per head commit, and a review or comment newer than the last one told.
