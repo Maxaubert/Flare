@@ -47,7 +47,7 @@ pub enum PluginInput<'a> {
     /// One digit key, 1 to 9, that picks a numbered choice of the question on screen (`tabs.answer`, session bridge
     /// phase 3): typed as a key, never a paste. Only the app's answer path sends it, after it read the choices on
     /// screen; anything outside 1 to 9 writes nothing. A remote tab takes none of
-    /// the answer keys here: they go as `Errand::Answer`, which is never kept for later (rule 2096).
+    /// the answer keys here: they go as `Errand::Answer`, which is never kept for later (rule 2111).
     Choose(u8),
     /// One key of a form answer (`tabs.answer` with several answers, a typed answer or the review; session bridge
     /// forms): an arrow, Space or Enter, encoded with the tab's cursor-key mode. Only the app's answer path sends it,
@@ -996,7 +996,7 @@ impl TermHandle {
         })
     }
 
-    /// A key of a plugin's answer goes to a remote tab by its link (`Errand::Answer`, rule 2096): it counts as typing
+    /// A key of a plugin's answer goes to a remote tab by its link (`Errand::Answer`, rule 2111): it counts as typing
     /// here, as `plugin_input` does.
     pub fn plugin_types_far(&self) {
         self.sh.finish_reveal();

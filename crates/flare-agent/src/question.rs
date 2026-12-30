@@ -228,7 +228,7 @@ pub fn answers_question(key: &str) -> bool {
 }
 
 /// A key that settles a box, with the box gone from the screen after it. A box still up is the next of
-/// several questions, still waiting, and so is the form's last page, which has no hint of keys (rule 2096).
+/// several questions, still waiting, and so is the form's last page, which has no hint of keys (rule 2111).
 pub fn question_answered(key: &str, rows: &[String]) -> bool {
     answers_question(key) && !looks_like_question(rows) && !submit_page_up(rows)
 }
@@ -255,7 +255,7 @@ mod tests {
         lines.iter().map(|s| (*s).to_string()).collect()
     }
 
-    /// Rule 2096: the Enter that leads to the form's last page (recorded) answers nothing yet; one that leaves it does.
+    /// Rule 2111: the Enter that leads to the form's last page (recorded) answers nothing yet; one that leaves it does.
     #[test]
     fn the_forms_submit_page_still_waits() {
         let all: serde_json::Value = serde_json::from_str(include_str!(

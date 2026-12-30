@@ -516,14 +516,14 @@ plugin without `sessions`, never for the agent (rule S3):
   prompt shows are not in the hooks' input, so a permission prompt has no `options`.
 - `options`, `multi` (phase 2): the AskUserQuestion's options for the question on screen, only when its words match
   exactly one question the hooks reported: options are never guessed.
-- A remote viewer tab gives the question as its host reports it (`asks` in `remote.status`, rule 2096). An older host
+- A remote viewer tab gives the question as its host reports it (`asks` in `remote.status`, rule 2111). An older host
   gives its widget words only: its permission prompt and review read `unknown`, and `tool`, `detail` and `options` never
   come (the hooks run on the host). Its words are what this machine's screen already shows
   of that tab, and `session.read` answers for a viewer tab too, so `sessions` covers them.
 - Every string is cleaned (one line, no control or invisible character) and cut at 500 characters (`text`, `detail`),
   100 (`tool`), 200 (`label`) or 300 (`description`), a cut ending in `...`. At most 4 questions and 10 options are kept.
 - `digest`, `answers` (session bridge phase 3, rule 1445): read off the tab's live rows when the list is made, only when
-  they show a prompt of the question's `kind` with its `text`; for a remote tab only a `choice` or `review` its host reports (rule 2096). `digest` is `d` and 16 hex
+  they show a prompt of the question's `kind` with its `text`; for a remote tab only a `choice` or `review` its host reports (rule 2111). `digest` is `d` and 16 hex
   digits, a hash keyed with a random key for each run (SipHash) of the prompt's rows (its words, the command or file
   it is about, its numbered choices; the cursor mark and spacing left out). A permission box is read from its top
   border (a solid rule from the first column) to its last choice; with no border on screen, or a box taller than 120
@@ -643,7 +643,7 @@ Claude Code's own rows ("Type something.", "Chat about this") are never picked b
 (several answers) takes `labels` instead, and a digit is pressed only while the cursor stands on a reported option (on
 the "Type something" row a digit would be typed into it: `busy`). `unknown` cannot be answered.
 
-A tab on a linked machine (rule 2096) takes a `choice` or a `review` its host reports, checked on this window's copy of
+A tab on a linked machine (rule 2111) takes a `choice` or a `review` its host reports, checked on this window's copy of
 its screen, with 2 s of quiet, about 3.6 s for a key's result and 17 s in all. `unavailable`: a permission prompt there, a
 host with an older Flare, and a link that is down or silent, checked before every key.
 
@@ -1303,7 +1303,7 @@ shell tab of the host. Shared limits are in `crates/flare-ctl/src/remote.rs`.
   and the viewer asks again on the same link, rule 1210).
 - `remote.detach {tab}` -> `{tab, detached: true}`. Stops following; never ends the session (rule 280). When the
   last follower of a tab detaches, or its link drops (the connection closes), the tab's size goes back to the window.
-- `remote.input {tab, intents, question?}` -> `{tab, typed}`. With `question` (`{id, kind}`, a plugin's answer, rule 2096)
+- `remote.input {tab, intents, question?}` -> `{tab, typed}`. With `question` (`{id, kind}`, a plugin's answer, rule 2111)
   nothing is typed unless the tab still shows that question (`not_found`). Typing as typed intents, never bytes (rule 279): a list of 1 to 1024
   objects, each one of `{"key": {key, code, text?, ctrl?, shift?, alt?, meta?}}` (encoded on the host by the encoder a
   local key goes through), `{"text": "..."}` (committed text, no control character) and `{"paste": "..."}`
@@ -1371,7 +1371,7 @@ shell tab of the host. Shared limits are in `crates/flare-ctl/src/remote.rs`.
   2026-11-19 has no such method (`unknown_method`).
 - `remote.status {}` -> `{tabs: [{tab, state, kind, session, folder, title, sized, context, working_for?,
   question_text?, permission_text?, asks?, failed?}], seq}` (remote sessions PR 4, rule 294; `sized` PR 7, rule 1193). Every hidden session of the host (2026-11-19, rule 1303; before, every shell tab in strip order), as the host's own
-  marks say it (`asks`: the question as `tabs.list` gives it, without `digest` or `screen`, while `question`; rule 2096):
+  marks say it (`asks`: the question as `tabs.list` gives it, without `digest` or `screen`, while `question`; rule 2111):
   `state` is one word, `question`, `failed`, `working`, `done` or `idle`, in that order of weight
   (`flare_ctl::remote::TabState`); `kind` the agent the host found (`claude`, `codex`, `agy`, or null); `session` its
   Claude session; `working_for` the milliseconds it has worked (only while `working`); `question_text` the words of

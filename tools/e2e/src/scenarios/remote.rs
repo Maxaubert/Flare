@@ -1100,7 +1100,7 @@ fn ui_on(ctx: &mut Ctx, host: &mut App, alpha: &Path) -> Result<(), String> {
     Ok(())
 }
 
-// ---- rule 2096: `remoteAnswer`, a plugin on the viewer answers a form that a session on the host asks ----
+// ---- rule 2111: `remoteAnswer`, a plugin on the viewer answers a form that a session on the host asks ----
 
 /// The stand-in Claude's form, drawn as Claude Code draws it and moved by the keys that reach it: the hooks' report goes
 /// through the real `flare-mcp`, as Claude Code's own hook does. Then a permission prompt, which nothing may answer.
@@ -1229,7 +1229,7 @@ fn answer_plugin(profile: &Path) -> Result<(), String> {
         .map_err(|e| format!("install the test plugin: {e}"))
 }
 
-/// `remoteAnswer` (rule 2096): a session on the host asks a form of three questions, and a plugin on the viewer answers
+/// `remoteAnswer` (rule 2111): a session on the host asks a form of three questions, and a plugin on the viewer answers
 /// it whole over the link: one option, two ticks, typed words, Submit. The permission prompt after it gets no digest,
 /// and an answer to it is refused with no key written.
 pub fn remote_answer(ctx: &mut Ctx) -> Result<(), String> {

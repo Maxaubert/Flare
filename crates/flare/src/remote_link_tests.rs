@@ -3,7 +3,7 @@
 
 use super::*;
 use flare_ctl::remote::parse_intents;
-use flare_term::remote_pty::FolderFile;
+use flare_term::remote_pty::{FolderFile, KeyFail};
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::sync::Mutex;
@@ -91,7 +91,7 @@ struct HostState {
     full_pieces: u32,
     /// Rule 1581: the word `remote.compact` answers, or None for an older host that does not know it.
     compact_says: Option<&'static str>,
-    /// Rule 2096: the question the last `remote.input` named, and a host whose tab no longer asks it.
+    /// Rule 2111: the question the last `remote.input` named, and a host whose tab no longer asks it.
     question: Option<Value>,
     question_gone: bool,
     /// Rule 1613: the host's Flare is paused: its serve process answers every call `unavailable`.
@@ -2023,14 +2023,15 @@ fn a_compact_errand_asks_the_host_and_types_nothing() {
     assert_eq!(answer(&slot), Ok("busy".to_string()), "the link stayed up");
 }
 
-/// Rule 2096: a key of a plugin's answer goes as one call that names its question; the host's refusal is told and the link
+/// Rule 2111: a key of a plugin's answer goes as one call that names its question; the host's refusal is told and the link
 /// stays up; one that is late, or that the link never gets to, is dropped and never typed later.
 #[test]
 fn an_answer_key_is_sent_once_or_not_at_all() {
     let r = rig();
     r.live_on();
     let send = |after: Duration, late: bool| {
-        let (slot, done) = caught();
+        let slot: Arc<Mutex<Option<Result<(), KeyFail>>>> = Arc::default();
+        let s = Arc::clone(&slot);
         let now = Instant::now();
         r.live.send_errand(Errand::Answer {
             id: "q1".into(),
@@ -2041,9 +2042,10 @@ fn an_answer_key_is_sent_once_or_not_at_all() {
             } else {
                 now + after
             },
-            done,
+            done: Box::new(move |r| *s.lock().unwrap() = Some(r)),
         });
-        answer(&slot)
+        wait_for("the key's fate", || slot.lock().unwrap().is_some());
+        slot.lock().unwrap().clone().unwrap()
     };
     assert_eq!(send(Duration::from_secs(5), false), Ok(()));
     assert_eq!(r.host.calls("remote.input"), 1);
@@ -2053,13 +2055,13 @@ fn an_answer_key_is_sent_once_or_not_at_all() {
     );
     assert!(matches!(
         send(Duration::from_millis(1), true),
-        Err(ErrandFail::Failed(_))
+        Err(KeyFail { unsure: false, .. })
     ));
     assert_eq!(r.host.calls("remote.input"), 1, "a late key is dropped");
     lk(&r.host).question_gone = true;
     assert!(matches!(
         send(Duration::from_secs(5), false),
-        Err(ErrandFail::Failed(_))
+        Err(KeyFail { unsure: false, .. })
     ));
     assert_eq!(r.host.calls("remote.input"), 2);
     assert_eq!(r.host.calls("remote.attach"), 1, "the link stayed up");

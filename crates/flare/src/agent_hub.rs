@@ -336,7 +336,7 @@ pub struct AgentHub {
     remote_repeat: HashSet<String>,
     /// The words of a remote tab's question, as its host read them off its screen (rule 294).
     remote_question: HashMap<String, String>,
-    /// The question a remote tab waits on as its host reports it, cleaned (`pending_question::from_host`, rule 2096).
+    /// The question a remote tab waits on as its host reports it, cleaned (`pending_question::from_host`, rule 2111).
     /// None from an older host. Gone when the host reports none, falls silent or the tab closes.
     remote_asks: HashMap<String, serde_json::Value>,
     /// The line of the permission prompt a remote tab's host shows. For the tooltip only: never a question's words.
@@ -1259,7 +1259,7 @@ impl AgentHub {
         self.ind.activity.suppress(tab, now, REMOTE_ATTACH_QUIET_MS);
     }
 
-    /// Whether the remote tab's host reports the question it waits on (rule 2096): an older host says its words only.
+    /// Whether the remote tab's host reports the question it waits on (rule 2111): an older host says its words only.
     pub fn host_reports_question(&self, tab: &str) -> bool {
         self.remote_asks.contains_key(tab)
     }

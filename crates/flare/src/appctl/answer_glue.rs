@@ -21,7 +21,7 @@
 //!   the plugin and Claude checked again, nobody else typed since the last key, the screen shows that key's result,
 //!   then the next key. Anything else stops the plan with nothing more pressed, logged as refused. While a plan runs
 //!   the tab takes no other answer, message or input from a plugin.
-//! - **A linked machine** (rule 2096). Its Flare reports the question in `remote.status`; the digest, the plan and every
+//! - **A linked machine** (rule 2111). Its Flare reports the question in `remote.status`; the digest, the plan and every
 //!   key's result are read off this window's copy of the screen, with longer waits. Each key goes once over the link,
 //!   never kept for later, and its host types it only while the question still shows there ([`AppCtl::still_asks`]). A permission prompt there is never
 //!   answered from here, and no key is written while the link is down or silent.
@@ -35,8 +35,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use flare_agent::form_widget::{
-    FormCursor, FormInput, FormPage, FormPlan, FormScreen, StepCheck, check_step, plan_multi,
-    plan_review, plan_text, read_form,
+    Expect, FormCursor, FormInput, FormPage, FormPlan, FormScreen, StepCheck, check_step,
+    plan_multi, plan_review, plan_text, read_form,
 };
 use flare_agent::kinds::{AgentKind, DetectedAgent};
 use flare_agent::live_prompt::{
@@ -46,7 +46,7 @@ use flare_agent::question::{looks_like_question, prompt_text};
 use flare_ctl::text::clean_text;
 use flare_ctl::{CtlError, Permission, code};
 use flare_term::handle::PluginInput;
-use flare_term::remote_pty::{Errand, ErrandFail, LinkState};
+use flare_term::remote_pty::{Errand, LinkState};
 use serde_json::{Value, json};
 
 use super::{AppCtl, UiMsg};
@@ -171,7 +171,7 @@ impl AppCtl {
         done
     }
 
-    /// One digit for a tab on a linked machine (rule 2096): sent once, and the answer is told only when its host typed it
+    /// One digit for a tab on a linked machine (rule 2111): sent once, and the answer is told only when its host typed it
     /// (`{"running": n}` till then).
     #[allow(clippy::too_many_arguments)]
     fn start_far_digit(
@@ -234,13 +234,13 @@ impl AppCtl {
             id: q["id"].as_str()?.to_string(),
             kind: q["kind"].as_str()?.to_string(),
             fate: KeyFate::default(),
-            wrong: 0,
+            steady: 0,
             digit,
         })
     }
 
     /// Sends one key (or a text) of an answer to a linked machine: once, dropped when it is late, never kept for a link
-    /// that comes back (rule 2096). What became of it lands in `far.fate`.
+    /// that comes back (rule 2111). What became of it lands in `far.fate`.
     fn press_far(&self, tab: &str, far: &FarKeys, bytes: &[u8]) -> bool {
         let mut keys = flare_term::remote_pty::decode_typing(bytes);
         let (Some(key), true) = (keys.pop(), keys.is_empty()) else {
@@ -261,20 +261,14 @@ impl AppCtl {
             key,
             until: Instant::now() + Duration::from_millis(plugin_answer::REMOTE_KEY_MS),
             done: Box::new(move |r| {
-                lock(
-                    &fate,
-                    Some(r.map_err(|e| match e {
-                        ErrandFail::Failed(why) => why,
-                        _ => "the other machine refused it".to_string(),
-                    })),
-                );
+                lock(&fate, Some(r));
             }),
         });
         true
     }
 
     /// Whether the question `id` of `kind` still shows in a tab here, for a key of an answer that came over a link
-    /// (rule 2096): by the hub's pending question and by the screen now, which can be ahead of it.
+    /// (rule 2111): by the hub's pending question and by the screen now, which can be ahead of it.
     pub(super) fn still_asks(&self, tab: &str, id: &str, kind: &str) -> bool {
         let Some(q) = self.hub.pending_question(tab) else {
             return false;
@@ -303,6 +297,14 @@ impl AppCtl {
                 m.answered.pop_front();
             }
             m.answered.push_back((tab, id, digest));
+        }
+    }
+
+    /// The answer `r` to a linked machine's question surely did not settle it (rule 2111): it may be answered again.
+    fn forget_answered(&mut self, tab: &str, r: &FormRun) {
+        if let (Some(m), Some(far)) = (self.mods.as_mut(), &r.far) {
+            m.answered
+                .retain(|(t, q, d)| !(t == tab && *q == far.id && *d == r.digest));
         }
     }
 
@@ -457,7 +459,7 @@ impl AppCtl {
         if h.last_typed().is_some_and(|t| t > r.last_key) {
             return Err(self.stop_form_run(&tab, &r, "someone else typed into the tab", pressed));
         }
-        // A key sent to a linked machine: first its host's word that it was typed (rule 2096).
+        // A key sent to a linked machine: first its host's word that it was typed (rule 2111).
         if let Some(far) = &r.far {
             let fate = far
                 .fate
@@ -465,7 +467,12 @@ impl AppCtl {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone();
             match (fate, &far.digit) {
-                (Some(Err(why)), _) => return Err(self.stop_form_run(&tab, &r, &why, r.next)),
+                (Some(Err(fail)), _) => {
+                    if !fail.unsure {
+                        self.forget_answered(&tab, &r);
+                    }
+                    return Err(self.stop_form_run(&tab, &r, &fail.why, r.next));
+                }
                 (Some(Ok(())), Some(done)) => return Ok(done.clone()),
                 (Some(Ok(())), None) => {}
                 (None, _) => {
@@ -488,14 +495,15 @@ impl AppCtl {
         let gone = now.is_none() && flare_agent::question::prompt_box_up(&rows);
         let mut check = check_step(&r.plan, r.next, now.as_ref(), gone);
         if let Some(far) = r.far.as_mut() {
-            // One look can find a page half drawn: only a page that stays wrong stops the answer.
-            if matches!(check, StepCheck::Wrong(_)) {
-                far.wrong += 1;
-                if far.wrong < plugin_answer::REMOTE_WRONG_LOOKS {
-                    check = StepCheck::Wait;
-                }
-            } else {
-                far.wrong = 0;
+            // One look can find a page half drawn: only a reading that stays says that the page is wrong, or left.
+            let left = r.plan.steps.get(r.next).map(|s| &s.expect) == Some(&Expect::Left);
+            match check {
+                StepCheck::Wrong(_) => far.steady += 1,
+                StepCheck::Done if left && !gone => far.steady += 1,
+                _ => far.steady = 0,
+            }
+            if (1..plugin_answer::REMOTE_STEADY_LOOKS).contains(&far.steady) {
+                check = StepCheck::Wait;
             }
         }
         match check {
@@ -517,8 +525,17 @@ impl AppCtl {
                     return Err(self.stop_form_run(&tab, &r, &why, pressed));
                 }
             }
-            StepCheck::Wrong(why) => return Err(self.stop_form_run(&tab, &r, &why, pressed)),
+            StepCheck::Wrong(why) => {
+                // Only keys that stay on the page were typed: the question there is still to be answered.
+                if r.far.is_some() && r.next + 1 < r.plan.steps.len() {
+                    self.forget_answered(&tab, &r);
+                }
+                return Err(self.stop_form_run(&tab, &r, &why, pressed));
+            }
             StepCheck::Done => {
+                if let Some(far) = r.far.as_mut() {
+                    far.steady = 0;
+                }
                 r.next += 1;
                 r.waits = 0;
                 if r.next == r.plan.steps.len() {
@@ -696,7 +713,7 @@ impl AppCtl {
     }
 
     /// [`AppCtl::plugin_scope`] for an answer. A remote tab's machine must answer on a live link now, before every key
-    /// (rule 2096): a link that is down keeps what is typed and would press it later, on whatever shows then.
+    /// (rule 2111): a link that is down keeps what is typed and would press it later, on whatever shows then.
     fn answer_scope(&self, plugin: &str, tab: &str, generation: u64) -> Result<(), CtlError> {
         self.plugin_scope(plugin, tab, generation)?;
         if self.hub.is_remote(tab)
@@ -714,7 +731,7 @@ impl AppCtl {
     }
 
     /// Whether a plugin may answer the question `q` of `tab`. A remote tab's needs its host's report of it (an older
-    /// Flare there sends none), and a permission prompt there is answered in its tab only (rule 2096).
+    /// Flare there sends none), and a permission prompt there is answered in its tab only (rule 2111).
     fn answerable(&self, tab: &str, q: &Value) -> Result<(), CtlError> {
         if !self.hub.is_remote(tab) {
             return Ok(());
@@ -1011,7 +1028,7 @@ impl AppCtl {
     /// (a `tabs.answer` names it), `screen`, the rows the digest covers (the whole box: decide on these, not on the
     /// hooks' `detail`), `detail_cut` when the hooks' preview was cut, and for a permission prompt the `answers` its
     /// choices allow (`allow_once`, `deny`). Only when the live prompt is of the question's kind and has its words;
-    /// for a tab on another machine only a question its host reports and that may be answered from here (rule 2096), read
+    /// for a tab on another machine only a question its host reports and that may be answered from here (rule 2111), read
     /// off this window's own copy of its screen.
     pub(super) fn add_live_prompt(&self, tab: &str, q: &mut Value) {
         if self.answerable(tab, q).is_err() {

@@ -503,7 +503,7 @@ fn remote_status_says_the_windows_own_marks_as_words() {
     assert_eq!(t["folder"], "C:\\there");
     assert_eq!(t["sized"], "viewer", "its opener sizes it from birth");
     assert!(t.get("question_text").is_none() && t.get("asks").is_none());
-    // A hidden session's own hooks report what it asks, and its opener gets the whole question (rule 2096).
+    // A hidden session's own hooks report what it asks, and its opener gets the whole question (rule 2111).
     let report = crate::pending_question::HookQuestion::from_params(
         &serde_json::json!({"kind": "choice", "questions": [{"text": "Pick a colour?", "options": [{"label": "Red"}, {"label": "Blue"}]}]}),
     );

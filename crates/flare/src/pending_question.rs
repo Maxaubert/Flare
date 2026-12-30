@@ -250,7 +250,7 @@ pub fn pending_json(
     v
 }
 
-/// The question a linked machine says one of its tabs waits on (`asks` in `remote.status`, rule 2096), built again from
+/// The question a linked machine says one of its tabs waits on (`asks` in `remote.status`, rule 2111), built again from
 /// the known fields only, each cleaned and capped here: the host's words are outside words. None when it has no usable
 /// id or kind. Its options and lists come whole or not at all, since an answer may press an option's number.
 pub fn from_host(v: &Value) -> Option<Value> {
@@ -320,7 +320,7 @@ pub fn from_host(v: &Value) -> Option<Value> {
 mod tests {
     use super::*;
 
-    /// Rule 2096: what this end reports comes out the same on the other end, cut words too; anything else is dropped,
+    /// Rule 2111: what this end reports comes out the same on the other end, cut words too; anything else is dropped,
     /// and options come whole or not at all.
     #[test]
     fn a_hosts_question_is_read_again_from_known_fields_only() {

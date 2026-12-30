@@ -169,9 +169,17 @@ pub enum ErrandFail {
     Failed(String),
 }
 
+/// Why a key of a plugin's answer (`Errand::Answer`) was not told as typed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyFail {
+    pub why: String,
+    /// The key may have been typed there all the same: nobody heard. False: it was surely not.
+    pub unsure: bool,
+}
+
 type FetchDone = Box<dyn FnOnce(Result<Fetched, ErrandFail>) + Send>;
 type PutDone = Box<dyn FnOnce(Result<Vec<String>, ErrandFail>) + Send>;
-type KeyDone = Box<dyn FnOnce(Result<(), ErrandFail>) + Send>;
+type KeyDone = Box<dyn FnOnce(Result<(), KeyFail>) + Send>;
 type CompactDone = Box<dyn FnOnce(Result<String, ErrandFail>) + Send>;
 
 /// File work a remote tab's link does between its polls, on its own worker (rule 34): the window asks, the link answers
@@ -191,7 +199,7 @@ pub enum Errand {
     /// Ask the host to compact the tab's Claude (rule 1581): its own runner types `/compact` only into an idle Claude's
     /// empty prompt box. `done` gets the host's word (`ok`, `busy`, `not_claude`). Nothing is typed from this end.
     Compact { done: CompactDone },
-    /// One key or text of a plugin's answer (rule 2096): typed at most once and never kept for later. The host types it
+    /// One key or text of a plugin's answer (rule 2111): typed at most once and never kept for later. The host types it
     /// only while its tab still shows the question (`id` and `kind`, as it reported them). Past `until` it is dropped.
     Answer {
         id: String,
@@ -209,7 +217,13 @@ impl Errand {
             Errand::Fetch { done, .. } => done(Err(why)),
             Errand::Put { done, .. } => done(Err(why)),
             Errand::Compact { done } => done(Err(why)),
-            Errand::Answer { done, .. } => done(Err(why)),
+            Errand::Answer { done, .. } => done(Err(KeyFail {
+                why: match why {
+                    ErrandFail::Failed(why) => why,
+                    _ => "the other machine refused it".into(),
+                },
+                unsure: false,
+            })),
         }
     }
 }
@@ -243,7 +257,7 @@ pub struct HostStatus {
     /// neither, and its tabs get no Compact row.
     pub compact: bool,
     /// The question the tab waits on as the host's `tabs.list` gives it (its id, options and the rest its hooks
-    /// reported), read and cleaned by the viewer's `pending_question::from_host` (rule 2096). None from an older host.
+    /// reported), read and cleaned by the viewer's `pending_question::from_host` (rule 2111). None from an older host.
     pub asks: Option<serde_json::Value>,
 }
 

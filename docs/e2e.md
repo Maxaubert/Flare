@@ -425,7 +425,7 @@ notification and B's none (rules 295, 1304); then A shows its own finished mark.
 the restored tab attaches, B's status still says `done`, and after 4 s A shows no finished mark and no notification
 (rule 294).
 
-`remoteAnswer` (`tools/e2e/src/scenarios/remote.rs`, rule 2096, Windows only) runs the same two Flares with a test plugin
+`remoteAnswer` (`tools/e2e/src/scenarios/remote.rs`, rule 2111, Windows only) runs the same two Flares with a test plugin
 on in A's profile (`input`, `tabs`, `sessions`; a background page). In A's remote tab the stand-in agent runs a script that
 draws a form of three questions and reports it through the built `flare-mcp` (build it too). The plugin answers it from
 `tabs.list` alone: one option, two ticks, typed words, Submit; the script prints what it got. Then a permission prompt has

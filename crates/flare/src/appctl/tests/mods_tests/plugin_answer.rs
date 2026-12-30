@@ -1919,6 +1919,7 @@ struct FarForm {
     /// The keys the link was given, as their bytes, and whether the host refuses them.
     sent: std::cell::RefCell<Vec<u8>>,
     refuses: std::cell::Cell<bool>,
+    unsure: std::cell::Cell<bool>,
     /// Each page after a key arrives in two pieces, the rest 200 ms later.
     pieces: std::cell::Cell<bool>,
 }
@@ -1961,6 +1962,7 @@ impl FarForm {
             n: std::cell::Cell::new(1000),
             sent: std::cell::RefCell::default(),
             refuses: std::cell::Cell::new(false),
+            unsure: std::cell::Cell::new(false),
             pieces: std::cell::Cell::new(false),
         };
         far.show(&far.sim.borrow().rows());
@@ -2060,7 +2062,7 @@ impl FarForm {
     /// The link and its host take the keys asked so far, each one naming the question `q`.
     fn host_types(&self, q: &Value) {
         use flare_term::handle::RemoteIntent;
-        use flare_term::remote_pty::{Errand, ErrandFail};
+        use flare_term::remote_pty::{Errand, KeyFail};
         for e in self.live.take_errands() {
             let Errand::Answer {
                 id,
@@ -2077,9 +2079,10 @@ impl FarForm {
                 (q["id"].clone(), q["kind"].clone())
             );
             if self.refuses.get() {
-                done(Err(ErrandFail::Failed(
-                    "no longer shows that question".into(),
-                )));
+                done(Err(KeyFail {
+                    why: "no longer shows that question".into(),
+                    unsure: self.unsure.get(),
+                }));
                 continue;
             }
             let bytes: Vec<u8> = match key {
@@ -2101,7 +2104,7 @@ impl FarForm {
     }
 }
 
-/// Rule 2096: a whole form on a linked machine is answered page by page from here: the host reports each question with
+/// Rule 2111: a whole form on a linked machine is answered page by page from here: the host reports each question with
 /// its options, the digest and every key's result are read off this window's copy of the screen.
 #[test]
 fn a_form_on_a_linked_machine_is_answered_page_by_page() {
@@ -2147,7 +2150,7 @@ fn a_form_on_a_linked_machine_is_answered_page_by_page() {
     assert!(far.sim.borrow().done);
 }
 
-/// Rule 2096: nothing is pressed for a host that does not report its question, for a permission prompt, on a link that
+/// Rule 2111: nothing is pressed for a host that does not report its question, for a permission prompt, on a link that
 /// is down or silent, or twice for one prompt; a machine that falls silent in the middle of a form stops it there.
 #[test]
 fn an_answer_to_a_linked_machine_is_refused_when_it_cannot_be_checked() {
@@ -2232,7 +2235,25 @@ fn an_answer_to_a_linked_machine_is_refused_when_it_cannot_be_checked() {
             .contains("stopped after 0 of 1 keys: no longer shows"),
         "{v}"
     );
+    // Nothing was typed, so the question can still be answered; with the key's fate unknown it cannot.
+    far.unsure.set(true);
+    let v = far.answer(&q, json!({"label": "Form test"}), |_| ());
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("stopped after 0"),
+        "{v}"
+    );
     far.refuses.set(false);
+    let v = far.answer(&q, json!({"label": "Form test"}), |_| ());
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("answered already"),
+        "{v}"
+    );
     assert_eq!(far.keys(), pressed);
     // The machine falls silent after the first key of a form answer.
     {

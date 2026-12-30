@@ -41,14 +41,15 @@ pub const FORM_STEP_MS: u64 = 120;
 pub const FORM_WAITS: u32 = 12;
 /// How long a whole form answer may run (ms); past it the answer stops and the tab is free again.
 pub const FORM_RUN_MS: u64 = 12_000;
-/// The same three for a tab on a linked machine (rule 2096), where each key's result shows only after a trip there and
+/// The same three for a tab on a linked machine (rule 2111), where each key's result shows only after a trip there and
 /// back. The run stays under the session bridge's 20 s for one call.
 pub const REMOTE_QUIET_MS: u64 = 2000;
 pub const REMOTE_FORM_WAITS: u32 = 30;
 pub const REMOTE_FORM_RUN_MS: u64 = 17_000;
-/// How many looks in a row must show a wrong page before the answer stops there (about half a second): the screen of a
-/// linked machine comes in pieces, so one look can find a page half drawn. No key is pressed meanwhile.
-pub const REMOTE_WRONG_LOOKS: u32 = 4;
+/// How many looks in a row must show that the page is another one, or a wrong one, before that counts (about half a
+/// second): the screen of a linked machine comes in pieces, so one look can find a page half drawn. No key is pressed
+/// meanwhile.
+pub const REMOTE_STEADY_LOOKS: u32 = 4;
 /// How long a key may wait for its link before it is dropped.
 pub const REMOTE_KEY_MS: u64 = 2000;
 
@@ -71,21 +72,22 @@ pub struct FormRun {
     /// When this run's last key was written: typing after it is someone else's, and stops the run.
     pub last_key: std::time::Instant,
     pub deadline: std::time::Instant,
-    /// A tab on a linked machine (rule 2096): what its keys need and what became of the last one.
+    /// A tab on a linked machine (rule 2111): what its keys need and what became of the last one.
     pub far: Option<FarKeys>,
 }
 
 /// What became of a key sent to a linked machine: None until its host answered.
-pub type KeyFate = std::sync::Arc<std::sync::Mutex<Option<Result<(), String>>>>;
+pub type KeyFate =
+    std::sync::Arc<std::sync::Mutex<Option<Result<(), flare_term::remote_pty::KeyFail>>>>;
 
-/// The keys of an answer in a tab on a linked machine (rule 2096).
+/// The keys of an answer in a tab on a linked machine (rule 2111).
 pub struct FarKeys {
     /// The question's id and kind as its host reported them: the host types a key only while it still shows.
     pub id: String,
     pub kind: String,
     pub fate: KeyFate,
-    /// Looks in a row that showed a wrong page ([`REMOTE_WRONG_LOOKS`]).
-    pub wrong: u32,
+    /// Looks in a row that showed another page or a wrong one ([`REMOTE_STEADY_LOOKS`]).
+    pub steady: u32,
     /// An answer of one digit: the reply once the host typed it. Its plan has no steps.
     pub digit: Option<serde_json::Value>,
 }

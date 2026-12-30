@@ -52,8 +52,8 @@ use flare_term::handle::{RemoteMouse, RemoteMouseAct};
 use flare_term::mouse_report::MouseButton;
 use flare_term::pty::{PtyProcess, PtySpawner, SpawnSpec};
 use flare_term::remote_pty::{
-    Errand, ErrandFail, Fetched, Leaving, LinkState, RemoteIo, RemotePty, RemoteSpec, SignalStrip,
-    Upload, UploadFolder, mouse_mode_bytes, plain_snapshot, styled_snapshot,
+    Errand, ErrandFail, Fetched, KeyFail, Leaving, LinkState, RemoteIo, RemotePty, RemoteSpec,
+    SignalStrip, Upload, UploadFolder, mouse_mode_bytes, plain_snapshot, styled_snapshot,
 };
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -2064,7 +2064,7 @@ impl Worker {
                     Err(err)
                 }
             },
-            // Rule 2096: one call, never sent again, and nothing at all once it is late.
+            // Rule 2111: one call, never sent again, and nothing at all once it is late.
             Errand::Answer {
                 id,
                 kind,
@@ -2072,8 +2072,9 @@ impl Worker {
                 until,
                 done,
             } => {
+                let fail = |why: String, unsure: bool| Err(KeyFail { why, unsure });
                 if Instant::now() > until {
-                    done(Err(ErrandFail::Failed("the link was too slow".into())));
+                    done(fail("the link was too slow".into(), false));
                     return Ok(());
                 }
                 let intents: Vec<Intent> = input_batches(&[key]).into_iter().flatten().collect();
@@ -2087,11 +2088,13 @@ impl Worker {
                         Ok(())
                     }
                     Ok(_) => {
-                        done(Err(ErrandFail::Failed("the other machine did not type it".into())));
+                        done(fail("the other machine did not type it".into(), false));
                         Ok(())
                     }
                     Err(LinkError::Refused(r)) => {
-                        done(Err(ErrandFail::Failed(r.message.clone())));
+                        // Another refusal (its window did not answer in time) says nothing about the key.
+                        let sure = [code::NOT_FOUND, code::NO_TAB, code::BAD_PARAMS];
+                        done(fail(r.message.clone(), !sure.contains(&r.code.as_str())));
                         if r.code == code::NO_TAB {
                             Err(LinkError::Refused(r))
                         } else {
@@ -2099,9 +2102,10 @@ impl Worker {
                         }
                     }
                     Err(err) => {
-                        done(Err(ErrandFail::Failed(
+                        done(fail(
                             "the link broke, so it is unknown whether the last key was typed".into(),
-                        )));
+                            true,
+                        ));
                         Err(err)
                     }
                 }

@@ -12355,7 +12355,7 @@ dialog included), with the host's word for its state. That word can be behind, s
 `busy` there. The Enter waits 1200 ms, since the words show only after a trip there and back. A machine that does not
 answer is `unavailable`, checked again before the Enter. `session.read` gives such a tab's live screen rows as `screen`,
 only while Claude runs there (never a shell's rows or the history), since its transcript is on the other machine.
-`tabs.answer` for such a tab: rule 2096. Held by
+`tabs.answer` for such a tab: rule 2111. Held by
 `a_message_goes_to_a_remote_claude` (`mods_tests/plugin_answer.rs`) and `sessions_and_reads_are_shaped_and_capped`
 (`relay.rs`). Source: Max, 2026-12-27.
 
@@ -12551,13 +12551,15 @@ remote tab that resumes on its host or is brought back drop what is typed before
 open with a question, and a key from before it was on the screen must not answer it. Held by
 `typing_never_waits_for_a_tab_that_starts_an_agent`.
 
-2096. **A question on a linked machine is answered from here, a permission prompt never.** The host adds the question of
+2111. **A question on a linked machine is answered from here, a permission prompt never.** The host adds the question of
 each hidden session to `remote.status` as `asks`, what its own `tabs.list` gives (id, kind, words, options, multi), since
 the hooks run there. The viewer reads it again from known fields only, cleaned and capped, its options whole or not at all
 (`pending_question::from_host`). The digest, the plan and every key's result are read off this window's own copy of the
 screen, so a host's word that is a poll behind gives no digest and nothing is pressed. Every check of a local answer stays,
 with a trip's time added: 2 s quiet, about 3.6 s for a key's result, 17 s in all (under the bridge's 20 s a call). A page
-comes over the link in pieces, so only one that reads wrong on 4 looks in a row (about 0.5 s) stops an answer. The link
+comes over the link in pieces, so a page counts as wrong, or as
+left, only on 4 looks in a row (about 0.5 s). A question whose key was surely not typed, or that got only keys that stay
+on its page, may be answered again; one whose last key has an unknown fate may not. The link
 must be live and not silent before each key, and a key never waits for a link that comes back: it goes as
 `Errand::Answer`, one `remote.input` with the question's id and kind, dropped after 2 s. The host types it only while its
 own pending question and its screen still show that question (the "Submit answers" page counts, though it has no hint of

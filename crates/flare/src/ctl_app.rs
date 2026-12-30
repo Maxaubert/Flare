@@ -464,7 +464,7 @@ pub enum CtlOp {
         viewer: Option<String>,
     },
     /// `remote.input`: intents the call's thread checked (rule 279), typed into the tab.
-    /// With `question` (its id and kind, rule 2096) only while the tab still shows that question.
+    /// With `question` (its id and kind, rule 2111) only while the tab still shows that question.
     RemoteInput {
         tab: String,
         intents: Vec<flare_term::handle::RemoteIntent>,
