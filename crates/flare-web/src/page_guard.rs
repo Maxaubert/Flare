@@ -54,6 +54,7 @@ try{guard(window);}catch(e){}
 /// listeners, and copies after a click. Nothing that was tried outside the page stops it (measured on WebView2 159: the
 /// denial and a policy header do not count for this command, and a page that is held back until the window is Flare's
 /// still gets that frame).
+#[cfg(windows)] // the browsers of a linked computer are only there so far
 pub const REMOTE_SCRIPT: &str = r#"(function(){
 var call=Reflect.apply,def=Object.defineProperty,str=String,low=str.prototype.toLowerCase;
 var P=Promise,no=P.reject,E=DOMException,S=new WeakSet(),has=S.has,add=S.add,none=Object.create(null);
