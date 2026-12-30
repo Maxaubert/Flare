@@ -288,10 +288,12 @@ impl ProcRunner {
             Err(e) => return Err(RunOut::Failed(e.to_string())),
         };
         // Git for Windows' `git.exe` is a launcher that starts the real one: a kill-on-close job ends the whole tree
-        // when it is dropped (at a timeout, before the pipes are read, or when this call returns), so a hung program
-        // never outlives its timeout.
+        // when it is dropped, once the program ended or timed out and before the pipes are read, so a hung program never
+        // outlives its timeout and nothing a program left behind keeps the reads waiting.
         #[cfg(windows)]
-        let mut tree = flare_proc::job::guard_child(&child).ok();
+        let mut tree = flare_proc::job::guard_child(&child)
+            .map_err(|e| log::warn!("a program runs without its kill-on-close job: {e}"))
+            .ok();
         // Both pipes drain on threads of their own, so a chatty program never blocks on a full pipe. Past `max` the
         // pipe is dropped, or read on and thrown away (`rest`). Each reader hands what it read over a channel, so a
         // read that never ends can be given up on (macOS below).
@@ -363,6 +365,10 @@ impl ProcRunner {
                 Err(_) => break None,
             }
         };
+        // Windows: a program that ended on its own can leave something holding the pipes too. What it printed is in the
+        // pipes already, so the leftover is ended now.
+        #[cfg(windows)]
+        drop(tree.take());
         // macOS (audit 2026-12-23): a program that ended on its own can leave something in its group holding the
         // pipes (a login shell's `agent &` from the profile), and the reads would wait for it for good. After
         // READ_GRACE the group is killed; a leftover that left the group too is given up on (timed out).
@@ -426,7 +432,10 @@ pub struct RepoDirs {
 }
 
 /// The repo a folder sits in, found by walking up to a `.git` folder or a worktree's `.git` file. No process.
-pub fn find_repo(folder: &Path) -> Option<RepoDirs> {
+/// A `.git` file and a `commondir` are data in a folder that may be anyone's: a git folder they name on the network
+/// ([`local_folder`], `on_local_volume`, rule 1915) is never read, and there is no repo then.
+pub fn find_repo(folder: &Path, on_local_volume: fn(&Path) -> bool) -> Option<RepoDirs> {
+    let here = |p: &Path| local_folder(&p.to_string_lossy()) && on_local_volume(p);
     for dir in folder.ancestors() {
         let dot = dir.join(".git");
         let git_dir = if dot.is_dir() {
@@ -439,17 +448,22 @@ pub fn find_repo(folder: &Path) -> Option<RepoDirs> {
         } else {
             continue;
         };
-        if !git_dir.join("HEAD").is_file() {
+        if !here(&git_dir) || !git_dir.join("HEAD").is_file() {
             return None;
         }
         // sync-ok: the git marks worker
-        let common = std::fs::read_to_string(git_dir.join("commondir"))
-            .ok()
-            .map(|c| {
+        let common = match std::fs::read_to_string(git_dir.join("commondir")) {
+            Ok(c) => {
                 let p = PathBuf::from(c.trim());
                 if p.is_absolute() { p } else { git_dir.join(p) }
-            })
-            .unwrap_or_else(|| git_dir.clone());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => git_dir.clone(),
+            // Git may still read it (bytes that are no text) and follow it to where this cannot look.
+            Err(_) => return None,
+        };
+        if !here(&common) {
+            return None;
+        }
         return Some(RepoDirs {
             top: dir.to_path_buf(),
             git_dir,
@@ -462,7 +476,9 @@ pub fn find_repo(folder: &Path) -> Option<RepoDirs> {
 /// A folder the marks may be read for: not a network share (UNC) or a `\\?\` path, and not empty. A macOS network
 /// volume is a plain path: the worker skips it (rule 1915), since asking may block.
 pub fn local_folder(f: &str) -> bool {
-    !f.is_empty() && !f.starts_with("\\\\") && !f.starts_with("//")
+    // Windows takes either slash, so a mixed pair names a server too.
+    let slashes = f.chars().take_while(|c| matches!(c, '/' | '\\')).count();
+    !f.is_empty() && slashes < 2
 }
 
 /// The files whose change means the branch's counts may have moved: HEAD, the index, the branch's ref, the upstream's
@@ -479,6 +495,9 @@ fn stat_paths(r: &RepoDirs, local: Option<&LocalGit>) -> Vec<PathBuf> {
     // sync-ok: the git marks worker
     if let Ok(head) = std::fs::read_to_string(r.git_dir.join("HEAD"))
         && let Some(rf) = head.trim().strip_prefix("ref: ")
+        // `HEAD` is data too: a name git would refuse could be a whole path, on the network too, and is never looked at.
+        && rf.starts_with("refs/")
+        && !rf.contains("..")
     {
         v.push(r.common.join(rf));
     }
@@ -708,7 +727,7 @@ impl Worker {
                 // A network volume is never read (rule 1915): git and the stats would cross the network.
                 let dirs = Some(Path::new(f))
                     .filter(|p| (self.on_local_volume)(p))
-                    .and_then(find_repo);
+                    .and_then(|p| find_repo(p, self.on_local_volume));
                 let top = dirs.as_ref().map(|d| d.top.clone());
                 if let Some(d) = dirs {
                     self.repos.entry(d.top.clone()).or_insert(RepoState {
@@ -727,7 +746,8 @@ impl Worker {
 
         let mut pushed = false;
         for st in self.repos.values_mut() {
-            let sig = signature(&stat_paths(&st.dirs, st.local.as_ref()));
+            let paths = stat_paths(&st.dirs, st.local.as_ref());
+            let sig = signature(&paths);
             if !force && st.sig.as_ref() == Some(&sig) {
                 continue;
             }
@@ -764,8 +784,16 @@ impl Worker {
             }
             st.head = head;
             st.local = local;
-            // Taken after the read, so the upstream's ref is in it.
-            st.sig = Some(signature(&stat_paths(&st.dirs, st.local.as_ref())));
+            // The files after the read (the upstream's ref may be new), each as it was before it: what changed while
+            // git ran may not be in its answer, so the next pass reads again.
+            let after = stat_paths(&st.dirs, st.local.as_ref());
+            st.sig = Some(
+                signature(&after)
+                    .into_iter()
+                    .zip(&after)
+                    .map(|(new, p)| paths.iter().position(|o| o == p).map_or(new, |i| sig[i]))
+                    .collect(),
+            );
         }
         if pushed && self.want.github {
             let soon = now + AFTER_PUSH;
@@ -947,6 +975,8 @@ mod tests {
         calls: Mutex<Vec<String>>,
         /// What `gh` was last asked, in one line.
         asked: Mutex<String>,
+        /// A file something else writes while the next `git` runs.
+        meanwhile: Mutex<Option<PathBuf>>,
     }
 
     impl Runner for Fake {
@@ -955,7 +985,12 @@ mod tests {
             // One line each: nothing reaches a program that could be read as a second argument.
             assert!(!args.iter().any(|a| a.contains('\n')), "{args:?}");
             match prog {
-                "git" => RunOut::Ok(self.git.lock().unwrap().clone()),
+                "git" => {
+                    if let Some(p) = self.meanwhile.lock().unwrap().take() {
+                        std::fs::write(p, "a fetch\n").unwrap();
+                    }
+                    RunOut::Ok(self.git.lock().unwrap().clone())
+                }
                 _ => {
                     *self.asked.lock().unwrap() = args.join(" ");
                     self.gh.lock().unwrap().clone().unwrap_or(RunOut::Missing)
@@ -1168,7 +1203,7 @@ mod tests {
     fn a_worktree_finds_its_own_git_dir_and_the_common_one() {
         let t = tempfile::tempdir().unwrap();
         let wt = repo(t.path(), true);
-        let d = find_repo(&wt.join("src")).unwrap();
+        let d = find_repo(&wt.join("src"), |_| true).unwrap();
         assert_eq!(d.top, wt);
         assert!(d.git_dir.ends_with("worktrees/wt"));
         assert_eq!(
@@ -1176,7 +1211,7 @@ mod tests {
             std::fs::canonicalize(t.path().join("main/.git")).unwrap()
         );
         assert_eq!(
-            find_repo(&t.path().join("main")).unwrap().top,
+            find_repo(&t.path().join("main"), |_| true).unwrap().top,
             t.path().join("main")
         );
     }
@@ -1185,7 +1220,7 @@ mod tests {
     fn a_folder_outside_any_repo_has_none() {
         let t = tempfile::tempdir().unwrap();
         // The temp folder may itself sit in a repo on some machines: only a match inside it counts.
-        if let Some(d) = find_repo(t.path()) {
+        if let Some(d) = find_repo(t.path(), |_| true) {
             assert!(!d.top.starts_with(t.path()));
         }
     }
@@ -1195,6 +1230,8 @@ mod tests {
         assert!(!local_folder("\\\\server\\share\\x"));
         assert!(!local_folder("\\\\?\\C:\\x"));
         assert!(!local_folder("//server/share"));
+        assert!(!local_folder("/\\server/share"));
+        assert!(!local_folder("\\/server/share"));
         assert!(!local_folder(""));
         assert!(local_folder("C:\\Users\\x"));
         assert!(local_folder("/Users/x"));
@@ -1332,6 +1369,93 @@ mod tests {
         assert!(flare_proc::wait_for_exit(pid, Duration::from_secs(5)));
     }
 
+    /// Issue 478: on Windows too, what a program leaves behind with its pipes never keeps the worker waiting.
+    #[cfg(windows)]
+    #[test]
+    fn a_leftover_holding_the_pipes_does_not_keep_a_windows_run_waiting() {
+        let args = ["/c", "echo done& start /b ping -n 20 127.0.0.1"].map(str::to_string);
+        let start = Instant::now();
+        let long = Duration::from_secs(60);
+        let got = ProcRunner::run_at(Path::new("cmd.exe"), &args, None, long, None);
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            start.elapsed()
+        );
+        assert!(
+            matches!(&got, RunOut::Ok(s) if s.contains("done")),
+            "{got:?}"
+        );
+    }
+
+    /// Issue 478: a change while git ran may not be in its answer, so the next pass reads again, once.
+    #[test]
+    fn a_change_while_git_runs_is_read_at_the_next_pass() {
+        let t = tempfile::tempdir().unwrap();
+        let main = repo(t.path(), false);
+        let fake = Arc::new(Fake::default());
+        fake.set_git(STATUS);
+        *fake.meanwhile.lock().unwrap() = Some(main.join(".git/FETCH_HEAD"));
+        let (mut w, _got) = worker(&fake);
+        w.set_want(Want {
+            folders: [main.display().to_string()].into(),
+            ..Default::default()
+        });
+        for runs in [1, 2, 2] {
+            w.pass(Instant::now());
+            assert_eq!(fake.calls.lock().unwrap().len(), runs);
+        }
+    }
+
+    /// Issue 478, rule 1915: a worktree on this disk whose own or common git folder is on a network volume runs no git.
+    #[test]
+    fn a_worktree_whose_git_folder_is_on_a_network_volume_runs_no_git() {
+        let t = tempfile::tempdir().unwrap();
+        let wt = repo(t.path(), true);
+        let git_calls = |on_local_volume: fn(&Path) -> bool| {
+            let fake = Arc::new(Fake::default());
+            fake.set_git(STATUS);
+            let (mut w, _got) = worker(&fake);
+            w.on_local_volume = on_local_volume;
+            w.set_want(Want {
+                folders: [wt.display().to_string()].into(),
+                ..Default::default()
+            });
+            w.pass(Instant::now());
+            fake.calls.lock().unwrap().len()
+        };
+        assert_eq!(git_calls(|_| true), 1);
+        assert_eq!(git_calls(|p| !p.ends_with("worktrees/wt")), 0, "its own");
+        // The common folder is `<own>/../..`, as `commondir` names it.
+        assert_eq!(git_calls(|p| !p.ends_with("..")), 0, "the common one");
+    }
+
+    /// Rule 2065: git reads a `commondir` as bytes, so one that is no text can still name a folder on the network.
+    #[test]
+    fn a_commondir_that_cannot_be_read_is_no_repo() {
+        let t = tempfile::tempdir().unwrap();
+        let wt = repo(t.path(), true);
+        let own = t.path().join("main/.git/worktrees/wt");
+        std::fs::write(own.join("commondir"), b"//server/share/\xff\n").unwrap();
+        assert_eq!(find_repo(&wt, |_| true), None, "not text");
+        std::fs::remove_file(own.join("commondir")).unwrap();
+        assert_eq!(find_repo(&wt, |_| true).unwrap().common, own, "none there");
+    }
+
+    /// Issue 478: a `HEAD` that names a path instead of a ref never sends the stats out of the git folder.
+    #[test]
+    fn a_head_that_names_a_path_is_not_followed() {
+        let t = tempfile::tempdir().unwrap();
+        let main = repo(t.path(), false);
+        let dirs = find_repo(&main, |_| true).unwrap();
+        let refs = stat_paths(&dirs, None);
+        assert_eq!(refs.last(), Some(&dirs.common.join("refs/heads/feat/x")));
+        for head in ["//server/share/x", "/Volumes/share/x", "refs/../../../x"] {
+            std::fs::write(main.join(".git/HEAD"), format!("ref: {head}\n")).unwrap();
+            assert_eq!(stat_paths(&dirs, None), refs[..refs.len() - 1], "{head}");
+        }
+    }
+
     #[test]
     fn a_folder_made_a_repo_is_found_after_a_turn_ends() {
         let t = tempfile::tempdir().unwrap();
@@ -1348,7 +1472,7 @@ mod tests {
         });
         w.pass(Instant::now());
         // The temp folder may sit in a repo on some machines: only then can git have run.
-        let outside = find_repo(&plain).is_none();
+        let outside = find_repo(&plain, |_| true).is_none();
         if outside {
             assert!(fake.calls.lock().unwrap().is_empty());
         }
@@ -1832,7 +1956,7 @@ mod tests {
     fn the_pr_key_follows_the_upstream_or_falls_back_to_origin() {
         let t = tempfile::tempdir().unwrap();
         let main = repo(t.path(), false);
-        let d = find_repo(&main).unwrap();
+        let d = find_repo(&main, |_| true).unwrap();
         let l = parse_status_v2(STATUS).unwrap();
         assert_eq!(
             pr_key(&d, &l),

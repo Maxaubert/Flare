@@ -299,7 +299,7 @@ fn a_folder_on_the_network_or_in_no_repository_runs_no_git() {
     }
     let t = tempfile::tempdir().unwrap();
     // The temp folder may itself sit in a repository on some machines.
-    if find_repo(t.path()).is_none() {
+    if find_repo(t.path(), ON_LOCAL_VOLUME).is_none() {
         assert_eq!(facts(&git, &text(t.path())).unwrap_err(), NO_REPO);
     }
     assert!(git.runs().is_empty());

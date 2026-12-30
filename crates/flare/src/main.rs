@@ -27,6 +27,7 @@ mod cli_claude;
 mod cli_install;
 mod cli_open;
 mod cli_sessions;
+mod click_watch;
 mod clip_flow;
 mod code_rows;
 mod codex_usage;
@@ -59,6 +60,8 @@ mod frame_ctl;
 mod git_marks;
 mod git_review;
 mod git_watch;
+#[cfg(windows)]
+mod gpu_pace;
 #[cfg(windows)]
 mod gpu_recovery;
 #[cfg(any(windows, target_os = "macos"))]
@@ -128,6 +131,7 @@ mod remote_timing;
 mod remote_tunnel;
 mod remote_wheel;
 mod review_notes;
+mod scale_guard;
 mod scrollbar;
 mod serve_remote;
 mod session_list;

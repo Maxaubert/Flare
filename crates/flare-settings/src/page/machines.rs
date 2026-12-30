@@ -529,13 +529,13 @@ mod tests {
         let near = machine_choices(
             &[NearbyChoice {
                 id: "a1".into(),
-                name: "Max's PC".into(),
+                name: "Sam's PC".into(),
                 os: Some(MachineOs::Pc),
                 addrs: vec!["192.0.2.10".into()],
             }],
             &hosts,
         );
-        assert_eq!(near[0].label, "Max's PC");
+        assert_eq!(near[0].label, "Sam's PC");
         assert_eq!(near[0].id, format!("{NEARBY_PREFIX}a1"));
         assert_eq!(
             near[0].os,
@@ -577,7 +577,7 @@ mod tests {
         let hosts = vec![
             SshHost {
                 os: Some(MachineOs::Pc),
-                ..host("home-pc", "192.0.2.139")
+                ..host("hall-pc", "192.0.2.139")
             },
             SshHost {
                 os: Some(MachineOs::Linux),
@@ -592,7 +592,7 @@ mod tests {
         assert_eq!(
             rows,
             [
-                ("home-pc".to_string(), true, Some(MachineOs::Pc)),
+                ("hall-pc".to_string(), true, Some(MachineOs::Pc)),
                 ("pi".into(), true, Some(MachineOs::Linux)),
                 ("nas".into(), true, None),
                 ("Type an address".into(), false, None),
@@ -692,7 +692,7 @@ mod tests {
         let form = |ready: bool, code: &str, busy: bool| AddForm {
             open: true,
             pick: format!("{NEARBY_PREFIX}pc"),
-            code_for: "Max's PC".into(),
+            code_for: "Sam's PC".into(),
             code: code.into(),
             ready,
             busy,

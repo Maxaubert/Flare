@@ -30,6 +30,8 @@ pub struct TabModel {
     /// The session a tab had and that could not be resumed (rule 1609): `tabs.json` keeps it, never `SESSION_NEW`, until
     /// a Claude in the tab names its own.
     kept: HashMap<String, String>,
+    /// The agent, and its session, that left a tab by itself and is still saved ([`TabModel::agent_left`]).
+    left: HashMap<String, (AgentKind, Option<String>)>,
     /// Each local tab's extra accounts (rule 1542), as (ai, id): its shell's, saved so a restored tab runs under them.
     accounts: HashMap<String, Vec<(String, String)>>,
     /// The names the user gave (2026-12-26), by tab id: an agent's or a program's title never writes here.
@@ -92,6 +94,7 @@ impl TabModel {
             agents: HashMap::new(),
             sessions: HashMap::new(),
             kept: HashMap::new(),
+            left: HashMap::new(),
             accounts: HashMap::new(),
             names: HashMap::new(),
             remotes: HashMap::new(),
@@ -211,6 +214,7 @@ impl TabModel {
         self.agents.remove(id);
         self.sessions.remove(id);
         self.kept.remove(id);
+        self.left.remove(id);
         self.accounts.remove(id);
         self.remotes.remove(id);
         self.after_change();
@@ -320,6 +324,7 @@ impl TabModel {
         self.agents.remove(id);
         self.sessions.remove(id);
         self.kept.remove(id);
+        self.left.remove(id);
         self.accounts.remove(id);
         self.remotes.remove(id);
         true
@@ -449,6 +454,7 @@ impl TabModel {
     pub fn set_agent(&mut self, id: &str, kind: Option<AgentKind>) {
         match kind {
             Some(k) => {
+                self.left.remove(id);
                 self.agents.insert(id.to_string(), k);
             }
             None => {
@@ -465,6 +471,8 @@ impl TabModel {
                 if s != crate::restore::SESSION_NEW {
                     // Also where another tab kept it: one conversation is one tab's (rule 1609).
                     self.kept.retain(|tab, k| tab != id && *k != s);
+                    self.left
+                        .retain(|tab, l| tab != id && l.1.as_deref() != Some(&s));
                 }
                 self.sessions.insert(id.to_string(), s);
             }
@@ -493,10 +501,41 @@ impl TabModel {
         self.kept.get(id).map(String::as_str)
     }
 
+    /// Tab `id`'s agent left with no sign that the person ended it: `tabs.json` keeps it and its session until
+    /// [`TabModel::forget_left`], an agent in the tab, or another tab in that session. False when another tab is in the
+    /// session already, or keeps it (rule 1609): one conversation is one tab's, so nothing is kept.
+    pub fn agent_left(&mut self, id: &str, agent: AgentKind, session: Option<&str>) -> bool {
+        let session = session.and_then(crate::restore::saved_session);
+        let named = session
+            .as_deref()
+            .filter(|s| *s != crate::restore::SESSION_NEW);
+        let mut others = self.sessions.iter().chain(&self.kept);
+        if named.is_some_and(|s| others.any(|(t, v)| t != id && v == s)) {
+            return false;
+        }
+        self.left.insert(id.to_string(), (agent, session));
+        true
+    }
+
+    /// The agent that left tab `id`, and its session, while `tabs.json` still keeps them.
+    pub fn left(&self, id: &str) -> Option<&(AgentKind, Option<String>)> {
+        self.left.get(id)
+    }
+
+    pub fn forget_left(&mut self, id: &str) {
+        self.left.remove(id);
+    }
+
     /// The agent and session `tabs.json` saves for local tab `id`: only a Claude tab has a session (rule 1286), and one
-    /// whose resume failed keeps the session it had (rule 1609) unless another agent took the tab.
-    fn saved_agent_session(&self, id: &str) -> (Option<AgentKind>, Option<String>) {
+    /// whose resume failed keeps the session it had (rule 1609) unless another agent took the tab. An agent that just left
+    /// by itself is still saved ([`TabModel::agent_left`]).
+    pub fn saved_agent_session(&self, id: &str) -> (Option<AgentKind>, Option<String>) {
         let agent = self.agent_kind(id);
+        if agent.is_none()
+            && let Some((k, session)) = self.left(id)
+        {
+            return (Some(*k), session.clone());
+        }
         match (agent, self.kept_session(id)) {
             (None | Some(AgentKind::Claude), Some(kept)) => {
                 (Some(AgentKind::Claude), Some(kept.to_string()))
@@ -624,13 +663,11 @@ impl TabModel {
                 .hidden
                 .iter()
                 .map(|h| {
-                    let agent = self.agent_kind(&h.tab.id);
+                    let (agent, session) = self.saved_agent_session(&h.tab.id);
                     SavedHidden {
                         cwd: h.tab.cwd.clone(),
                         agent,
-                        session: (agent == Some(AgentKind::Claude))
-                            .then(|| self.session(&h.tab.id).map(str::to_string))
-                            .flatten(),
+                        session,
                         opener: h.opener.clone(),
                         open_id: h.open_id.clone(),
                         size: h.size,
@@ -1029,6 +1066,60 @@ mod tests {
         m.keep_session(&a, Some(SID));
         assert!(m.close(&a));
         assert_eq!(m.kept_session(&a), None);
+    }
+
+    /// An agent that left by itself is saved, a hidden session's too, until it is forgotten, an agent is in the tab, the
+    /// tab closes, or another tab is in its session.
+    #[test]
+    fn an_agent_that_left_is_saved_until_something_takes_its_place() {
+        const SID: &str = "3f2a9c1e-77aa-4c0d-9b1e-0a1b2c3d4e5f";
+        let claude = Some(AgentKind::Claude);
+        let mut m = TabModel::empty(0);
+        let a = m.open_tab(r"C:\a");
+        let b = m.open_tab(r"C:\b");
+        let h = m.open_hidden(r"C:\h", "Mac Mini", None, None, 0);
+        assert!(m.agent_left(&a, AgentKind::Claude, Some(SID)));
+        assert!(m.agent_left(&b, AgentKind::Codex, None));
+        assert!(m.agent_left(&h, AgentKind::Claude, Some("new")));
+        assert!(!m.has_agent(&a), "only what is saved");
+        assert_eq!(m.saved_agent_session(&a), (claude, Some(SID.into())));
+        assert_eq!(m.saved().tabs[1].agent, Some(AgentKind::Codex));
+        let hid = m.saved().hidden[0].clone();
+        assert_eq!((hid.agent, hid.session.as_deref()), (claude, Some("new")));
+        m.forget_left(&h);
+        assert_eq!(m.saved().hidden[0].agent, None);
+        // Another tab takes the session: one conversation is never in two tabs.
+        m.set_agent(&b, claude);
+        m.set_session(&b, Some(SID));
+        assert_eq!(m.saved_agent_session(&a), (None, None));
+        assert!(!m.agent_left(&a, AgentKind::Claude, Some(SID)));
+        assert_eq!(m.saved_agent_session(&a), (None, None));
+        // An agent in the tab, and a closed tab.
+        assert!(m.agent_left(&a, AgentKind::Claude, Some("new")));
+        m.set_agent(&a, Some(AgentKind::Agy));
+        m.set_agent(&a, None);
+        assert_eq!(m.saved_agent_session(&a), (None, None));
+        assert!(m.agent_left(&a, AgentKind::Agy, None));
+        assert!(m.close(&a));
+        assert_eq!(m.left(&a), None);
+    }
+
+    /// A session whose resume failed in one tab stays that tab's alone, and Codex that left a tab with such a session is
+    /// what the tab had.
+    #[test]
+    fn an_agent_that_left_and_a_kept_session_never_mix() {
+        const SID: &str = "3f2a9c1e-77aa-4c0d-9b1e-0a1b2c3d4e5f";
+        let mut m = TabModel::empty(0);
+        let a = m.open_tab(r"C:\a");
+        let b = m.open_tab(r"C:\b");
+        m.keep_session(&b, Some(SID));
+        assert!(!m.agent_left(&a, AgentKind::Claude, Some(SID)));
+        assert_eq!(m.saved_agent_session(&a), (None, None));
+        assert!(m.agent_left(&b, AgentKind::Codex, None));
+        assert_eq!(m.saved_agent_session(&b), (Some(AgentKind::Codex), None));
+        m.forget_left(&b);
+        let kept = (Some(AgentKind::Claude), Some(SID.to_string()));
+        assert_eq!(m.saved_agent_session(&b), kept);
     }
 
     #[test]
