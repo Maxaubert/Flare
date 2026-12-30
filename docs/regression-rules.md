@@ -13018,3 +13018,13 @@ talk in it. Held by `a_late_yes_is_no_answer_to_the_next_process_s_question`.
 
 2077. **A question that ends with its turn is answered with a no when an agent asked it.** Held by
 `an_agent_that_outlives_the_turn_is_not_left_waiting`.
+
+## A turning logo moves nothing else in its tab, 2026-12-30
+
+2213. **A logo that turns sits in a frame that clips.** The tab's card is clipped to its round corners, so the GPU
+renderer draws it into one picture, placed and sized by everything inside. Slint 1.18.1 adds up a turned item's bounds
+in the wrong order (`item_children_bounding_rect_transformed`), so while Codex worked the picture began at another part
+of a pixel in each frame and the tab's text shook. Slint does not look inside a frame that clips, so `AgentIcon` has one
+round the logo while it turns, with room for its corners. Any other part that turns inside a rounded, clipped card needs
+the same. Native: `AgentIcon` (`ui/tabmark.slint`). Held by `a_turning_logo_moves_nothing_else_in_its_tab`, which draws
+with the GPU renderer. Source: the owner, 2026-12-30.
