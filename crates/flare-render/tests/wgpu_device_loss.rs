@@ -21,6 +21,8 @@ const SIDE: u32 = 64;
 
 /// A device, and how often wgpu said that it is gone.
 struct Gpu {
+    instance: wgpu::Instance,
+    adapter: wgpu::Adapter,
     device: wgpu::Device,
     queue: wgpu::Queue,
     said_lost: Arc<AtomicU32>,
@@ -56,6 +58,8 @@ fn gpu() -> Option<Gpu> {
         n.fetch_add(1, SeqCst);
     });
     Some(Gpu {
+        instance,
+        adapter,
         device,
         queue,
         said_lost,
@@ -179,5 +183,132 @@ fn a_mapped_buffer_let_go_on_a_lost_device_does_not_panic() {
     g.lose();
     a.unmap();
     b.unmap();
+    g.told_once_and_dead();
+}
+
+/// A surface on a window that is never shown. The surface goes first: fields are dropped in order.
+struct Screen {
+    surface: wgpu::Surface<'static>,
+    _window: Window,
+}
+
+struct Window(windows_sys::Win32::Foundation::HWND);
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        // SAFETY: the window was made on this thread and is destroyed once.
+        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(self.0) };
+    }
+}
+
+impl Gpu {
+    fn screen(&self) -> Screen {
+        use std::ptr::{null, null_mut};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, WS_POPUP};
+        let side = SIDE as i32;
+        // SAFETY: a system window class, no parent, menu or parameters. Without WS_VISIBLE it is never on the screen.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                0,
+                windows_sys::w!("STATIC"),
+                null(),
+                WS_POPUP,
+                0,
+                0,
+                side,
+                side,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null(),
+            )
+        };
+        let window = Window(hwnd);
+        let id = std::num::NonZeroIsize::new(hwnd as isize).expect("a window");
+        // SAFETY: `Screen` drops the surface before the window.
+        let surface = unsafe {
+            self.instance
+                .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
+                    raw_display_handle: Some(wgpu::rwh::RawDisplayHandle::Windows(
+                        wgpu::rwh::WindowsDisplayHandle::new(),
+                    )),
+                    raw_window_handle: wgpu::rwh::RawWindowHandle::Win32(
+                        wgpu::rwh::Win32WindowHandle::new(id),
+                    ),
+                })
+        }
+        .expect("a surface");
+        let screen = Screen {
+            surface,
+            _window: window,
+        };
+        self.size(&screen);
+        screen
+    }
+
+    fn size(&self, screen: &Screen) {
+        let config = screen
+            .surface
+            .get_default_config(&self.adapter, SIDE, SIDE)
+            .expect("the adapter draws on the window");
+        screen.surface.configure(&self.device, &config);
+    }
+}
+
+/// wgpu may notice the loss after Flare's look at the device and before Slint asks for the frame's buffer: Flare's own
+/// `on_submitted_work_done` and the device panel's thread both can. wgpu said "validation error" then. Slint gives up
+/// its event loop at that word, so Flare ended. At "lost" it sizes the surface, asks once more and skips the frame.
+#[test]
+fn a_loss_noticed_just_before_the_frame_is_no_validation_error() {
+    let Some(g) = gpu() else { return };
+    let screen = g.screen();
+    let t = g.texture(wgpu::TextureUsages::COPY_DST);
+    g.lose();
+    g.upload(&t);
+    assert_eq!(g.said_lost.load(SeqCst), 1, "wgpu has noticed");
+    for _ in 0..2 {
+        let got = screen.surface.get_current_texture();
+        assert!(matches!(got, wgpu::CurrentSurfaceTexture::Lost), "{got:?}");
+        g.size(&screen);
+    }
+    drop(screen);
+    g.told_once_and_dead();
+}
+
+/// The frame has its buffer when the device goes, and nothing was drawn into it: the present clears it first, through
+/// the same command list as an upload.
+#[test]
+fn a_frame_presented_on_a_lost_device_does_not_panic() {
+    let Some(g) = gpu() else { return };
+    let screen = g.screen();
+    let wgpu::CurrentSurfaceTexture::Success(frame) = screen.surface.get_current_texture() else {
+        panic!("a healthy device gives a buffer");
+    };
+    g.lose();
+    g.queue.present(frame);
+    drop(screen);
+    g.told_once_and_dead();
+}
+
+/// The terminal's grid is painted before the window is: new glyphs and a new size on the lost device.
+#[test]
+fn a_grid_painted_on_a_lost_device_does_not_panic() {
+    use flare_render::color::Palette;
+    use flare_render::glyph::{FakeGlyphs, GlyphSource};
+    use flare_render::metrics::{cell_metrics, grid_dims};
+    let Some(g) = gpu() else { return };
+    let mut glyphs = FakeGlyphs::new(6, 12);
+    let mut painter = flare_render::gpu::GpuPainter::new(&g.device, &g.queue);
+    let mut paint = |w: u32, h: u32| {
+        let m = cell_metrics(&glyphs.font_units(), 1.0);
+        let (cols, rows) = grid_dims(w, h, &m);
+        let grid = flare_render::sample::sample_grid(cols, rows);
+        let scene = flare_render::scene::build_scene(&grid, &Palette::pt_default(), &m, w, h);
+        painter.paint_straight(&scene, &mut glyphs);
+    };
+    paint(120, 60);
+    g.lose();
+    paint(640, 480);
+    paint(120, 60);
     g.told_once_and_dead();
 }

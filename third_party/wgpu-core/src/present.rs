@@ -166,6 +166,14 @@ impl Surface {
         profiling::scope!("Surface::get_current_texture");
 
         let (device, config) = if let Some(ref present) = *self.presentation.lock() {
+            // Flare: on Windows a device that wgpu knows is lost gives a lost surface. Upstream's error
+            // becomes a validation status in wgpu, and Slint ends its event loop at that.
+            if cfg!(windows) && !present.device.is_valid() {
+                return Ok(ResolvedSurfaceOutput {
+                    status: Status::Lost,
+                    texture: None,
+                });
+            }
             present.device.check_is_valid()?;
             (present.device.clone(), present.config.clone())
         } else {
