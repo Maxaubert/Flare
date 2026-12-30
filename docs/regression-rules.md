@@ -12391,7 +12391,7 @@ dialog included), with the host's word for its state. That word can be behind, s
 `busy` there. The Enter waits 1200 ms, since the words show only after a trip there and back. A machine that does not
 answer is `unavailable`, checked again before the Enter. `session.read` gives such a tab's live screen rows as `screen`,
 only while Claude runs there (never a shell's rows or the history), since its transcript is on the other machine.
-`tabs.answer` stays for tabs of this machine only: no hook reports the prompt here. Held by
+`tabs.answer` for such a tab: rule 2111. Held by
 `a_message_goes_to_a_remote_claude` (`mods_tests/plugin_answer.rs`) and `sessions_and_reads_are_shaped_and_capped`
 (`relay.rs`). Source: Max, 2026-12-27.
 
@@ -12646,3 +12646,22 @@ asked one after the other on one worker, a twin with the wrong bytes does not st
 them. Held by `reuse_asks_every_neighbour_and_goes_on_after_a_bad_twin` and
 `the_neighbours_are_two_folders_beside_flares_own` (`crates/flare-dictation/tests/store.rs`). Source: the owner,
 2026-12-28.
+2111. **A question on a linked machine is answered from here, a permission prompt never.** The host adds the question of
+each hidden session to `remote.status` as `asks`, what its own `tabs.list` gives (id, kind, words, options, multi), since
+the hooks run there. The viewer reads it again from known fields only, cleaned and capped, its options whole or not at all
+(`pending_question::from_host`). The digest, the plan and every key's result are read off this window's own copy of the
+screen, so a host's word that is a poll behind gives no digest and nothing is pressed. Every check of a local answer stays,
+with a trip's time added: 2 s quiet, about 3.6 s for a key's result, 17 s in all (under the bridge's 20 s a call). A page
+comes over the link in pieces, so a page counts as wrong, or as
+left, only on 4 looks in a row (about 0.5 s). A question whose key was surely not typed, or that got only keys that stay
+on its page, may be answered again; one whose last key has an unknown fate may not. The link
+must be live and not silent before each key, and a key never waits for a link that comes back: it goes as
+`Errand::Answer`, one `remote.input` with the question's id and kind, dropped after 2 s. The host types it only while its
+own pending question and its screen still show that question (the "Submit answers" page counts, though it has no hint of
+keys: `the_forms_submit_page_still_waits`), so a late digit never lands on a permission prompt. The
+answer is told only once the host typed it. `unavailable`, with no digest listed: a permission prompt there, and a host whose older Flare sends
+no `asks`. Held by `a_form_on_a_linked_machine_is_answered_page_by_page`,
+`an_answer_to_a_linked_machine_is_refused_when_it_cannot_be_checked` (`mods_tests/plugin_answer.rs`),
+`a_hosts_question_is_read_again_from_known_fields_only` (`pending_question.rs`) and
+`remote_status_says_the_windows_own_marks_as_words` (`remote_flows.rs`), `an_answer_key_is_sent_once_or_not_at_all`
+(`remote_link_tests.rs`) and the e2e scenario `remoteAnswer`. Source: Max, 2026-12-29.

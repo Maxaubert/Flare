@@ -344,6 +344,9 @@ pub struct AgentHub {
     remote_repeat: HashSet<String>,
     /// The words of a remote tab's question, as its host read them off its screen (rule 294).
     remote_question: HashMap<String, String>,
+    /// The question a remote tab waits on as its host reports it, cleaned (`pending_question::from_host`, rule 2111).
+    /// None from an older host. Gone when the host reports none, falls silent or the tab closes.
+    remote_asks: HashMap<String, serde_json::Value>,
     /// The line of the permission prompt a remote tab's host shows. For the tooltip only: never a question's words.
     remote_permission: HashMap<String, String>,
     /// The agent a remote tab's host names in its status, idle or not (rule 1305: the opener asks before a Close while
@@ -409,6 +412,7 @@ impl AgentHub {
             remote_said: HashMap::new(),
             remote_repeat: HashSet::new(),
             remote_question: HashMap::new(),
+            remote_asks: HashMap::new(),
             remote_permission: HashMap::new(),
             remote_kind: HashMap::new(),
             hidden: HashSet::new(),
@@ -797,6 +801,9 @@ impl AgentHub {
         use crate::pending_question::{Screen as Shown, pending_json};
         if !self.ind.question_ids().contains(tab) {
             return None;
+        }
+        if let Some(q) = self.remote_asks.get(tab) {
+            return Some(q.clone());
         }
         let rec = self.question_recs.get(tab);
         let (since, seq) = rec.map_or((0, 0), |r| (r.since, r.seq));
@@ -1278,6 +1285,11 @@ impl AgentHub {
         self.ind.activity.suppress(tab, now, REMOTE_ATTACH_QUIET_MS);
     }
 
+    /// Whether the remote tab's host reports the question it waits on (rule 2111): an older host says its words only.
+    pub fn host_reports_question(&self, tab: &str) -> bool {
+        self.remote_asks.contains_key(tab)
+    }
+
     /// Whether the hub knows `tab` as a remote tab.
     pub fn is_remote(&self, tab: &str) -> bool {
         self.remote.contains(tab)
@@ -1331,6 +1343,10 @@ impl AgentHub {
             .as_deref()
             .filter(|q| !q.trim().is_empty())
             .map(str::to_string);
+        match &st.asks {
+            Some(q) => self.remote_asks.insert(tab.to_string(), q.clone()),
+            None => self.remote_asks.remove(tab),
+        };
         let asked_before = self.remote_question.get(tab).cloned();
         match &question {
             Some(q) => {
@@ -1397,6 +1413,7 @@ impl AgentHub {
         }
         let now = self.now();
         self.remote_said.remove(tab);
+        self.remote_asks.remove(tab);
         if self.remote_question.remove(tab).is_some() {
             self.changed = true;
         }
@@ -1460,6 +1477,7 @@ impl AgentHub {
         self.remote.remove(tab);
         self.remote_said.remove(tab);
         self.remote_question.remove(tab);
+        self.remote_asks.remove(tab);
         self.remote_permission.remove(tab);
         self.remote_kind.remove(tab);
         self.hidden.remove(tab);
@@ -3933,6 +3951,7 @@ mod tests {
             folder: None,
             context: None,
             compact: false,
+            asks: None,
         };
         let mut r = Rig::new();
         r.open("b", None);
@@ -3986,6 +4005,7 @@ mod tests {
             folder: None,
             context: None,
             compact: false,
+            asks: None,
         };
         let mut r = Rig::new();
         r.open("b", None);
@@ -4055,6 +4075,7 @@ mod tests {
             folder: None,
             context: None,
             compact: false,
+            asks: None,
         };
         let mut r = Rig::new();
         r.open("b", None);
@@ -4209,6 +4230,7 @@ mod tests {
             folder: None,
             context: None,
             compact: false,
+            asks: None,
         }
     }
 

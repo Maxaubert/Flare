@@ -325,9 +325,21 @@ impl AppCtl {
                 self.sync_keep_awake();
                 Ok(json!({"tab": tab, "cols": cols, "rows": rows, "seq": seq}))
             }
-            CtlOp::RemoteInput { tab, intents } => {
+            CtlOp::RemoteInput {
+                tab,
+                intents,
+                question,
+            } => {
                 if !self.model.is_hidden(&tab) {
                     return Err(closed());
+                }
+                if let Some((id, kind)) = question
+                    && !self.still_asks(&tab, &id, &kind)
+                {
+                    return Err(CtlError::new(
+                        code::NOT_FOUND,
+                        "the tab there no longer shows that question, so nothing was typed",
+                    ));
                 }
                 let handle = self.handle_of(&tab).ok_or_else(not_running)?;
                 let typed = handle.remote_input(&intents);
@@ -489,6 +501,11 @@ impl AppCtl {
                         if let Some(p) = self.hub.permission_text(id) {
                             let p: String = p.chars().take(QUESTION_MAX).collect();
                             v["permission_text"] = json!(p);
+                        }
+                        // Rule 2111: the whole question with its options, so the opener's plugins can answer it. Its key
+                        // also tells the viewer that this host reports it: an older host has none.
+                        if let Some(q) = self.hub.pending_question(id) {
+                            v["asks"] = q;
                         }
                     }
                     Some(TabState::Failed) => {

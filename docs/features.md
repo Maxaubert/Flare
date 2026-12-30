@@ -4592,3 +4592,5 @@ Rules 1989 to 2025. Spec: `docs/superpowers/specs`, the design round of 2026-12-
 - A question of an agent in a tab on another computer: words you dictate while it is open wait and go into the prompt
   after your answer, as in a local tab. When they cannot be sent they are copied and a note says so.
 - The mouse picks the right row of a program also while the view is scrolled back.
+- Session bridge: a question of a Claude session on a linked computer can be answered too (one option, several, a typed
+  answer, Submit). Both computers need this version. A permission prompt there is still answered in its tab.

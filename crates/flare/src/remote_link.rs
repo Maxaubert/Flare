@@ -52,8 +52,8 @@ use flare_term::handle::{RemoteMouse, RemoteMouseAct};
 use flare_term::mouse_report::MouseButton;
 use flare_term::pty::{PtyProcess, PtySpawner, SpawnSpec};
 use flare_term::remote_pty::{
-    Errand, ErrandFail, Fetched, Leaving, LinkState, RemoteIo, RemotePty, RemoteSpec, SignalStrip,
-    Upload, UploadFolder, mouse_mode_bytes, plain_snapshot, styled_snapshot,
+    Errand, ErrandFail, Fetched, KeyFail, Leaving, LinkState, RemoteIo, RemotePty, RemoteSpec,
+    SignalStrip, Upload, UploadFolder, mouse_mode_bytes, plain_snapshot, styled_snapshot,
 };
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -2193,6 +2193,52 @@ impl Worker {
                     Err(err)
                 }
             },
+            // Rule 2111: one call, never sent again, and nothing at all once it is late.
+            Errand::Answer {
+                id,
+                kind,
+                key,
+                until,
+                done,
+            } => {
+                let fail = |why: String, unsure: bool| Err(KeyFail { why, unsure });
+                if Instant::now() > until {
+                    done(fail("the link was too slow".into(), false));
+                    return Ok(());
+                }
+                let intents: Vec<Intent> = input_batches(&[key]).into_iter().flatten().collect();
+                match link.call(
+                    Method::RemoteInput,
+                    json!({"tab": tab, "intents": intents_json(&intents), "question": {"id": id, "kind": kind}}),
+                    self.t.call,
+                ) {
+                    Ok(v) if v["typed"].as_u64() == Some(intents.len() as u64) => {
+                        done(Ok(()));
+                        Ok(())
+                    }
+                    Ok(_) => {
+                        done(fail("the other machine did not type it".into(), false));
+                        Ok(())
+                    }
+                    Err(LinkError::Refused(r)) => {
+                        // Another refusal (its window did not answer in time) says nothing about the key.
+                        let sure = [code::NOT_FOUND, code::NO_TAB, code::BAD_PARAMS];
+                        done(fail(r.message.clone(), !sure.contains(&r.code.as_str())));
+                        if r.code == code::NO_TAB {
+                            Err(LinkError::Refused(r))
+                        } else {
+                            Ok(())
+                        }
+                    }
+                    Err(err) => {
+                        done(fail(
+                            "the link broke, so it is unknown whether the last key was typed".into(),
+                            true,
+                        ));
+                        Err(err)
+                    }
+                }
+            }
             // Rule 1581: the host's own runner compacts; this end only asks and hears its word.
             Errand::Compact { done } => {
                 match link.call(Method::RemoteCompact, json!({"tab": tab}), self.t.call) {

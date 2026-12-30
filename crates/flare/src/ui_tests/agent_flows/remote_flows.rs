@@ -267,6 +267,7 @@ fn every_remote_op_refuses_a_tab_that_is_not_hidden() {
             CtlOp::RemoteInput {
                 tab: tab.into(),
                 intents: vec![flare_term::handle::RemoteIntent::Text("x".into())],
+                question: None,
             },
             CtlOp::RemoteResize {
                 tab: tab.into(),
@@ -295,6 +296,7 @@ fn every_remote_op_refuses_a_tab_that_is_not_hidden() {
         CtlOp::RemoteInput {
             tab: id.clone(),
             intents: vec![flare_term::handle::RemoteIntent::Text("x".into())],
+            question: None,
         },
     )
     .expect("input");
@@ -500,13 +502,54 @@ fn remote_status_says_the_windows_own_marks_as_words() {
     assert_eq!(t["kind"], "claude");
     assert_eq!(t["folder"], "C:\\there");
     assert_eq!(t["sized"], "viewer", "its opener sizes it from birth");
-    assert!(t.get("question_text").is_none());
+    assert!(t.get("question_text").is_none() && t.get("asks").is_none());
+    // A hidden session's own hooks report what it asks, and its opener gets the whole question (rule 2111).
+    let report = crate::pending_question::HookQuestion::from_params(
+        &serde_json::json!({"kind": "choice", "questions": [{"text": "Pick a colour?", "options": [{"label": "Red"}, {"label": "Blue"}]}]}),
+    );
+    let hooks = CtlOp::HookQuestion {
+        tab: id.clone(),
+        question: report.expect("a report"),
+        plan: None,
+    };
+    ask(&f, hooks).expect("the report");
     f.say("C:\\there", Q);
     f.say("C:\\there", &paint_owned(&screens("run2-01-question-1")));
     until(&f, "the question's words", |f| {
         let v = ask(f, CtlOp::RemoteStatus).expect("the status");
         v["tabs"][0]["state"] == "question" && v["tabs"][0]["question_text"] == "Pick a colour?"
     });
+    let v = ask(&f, CtlOp::RemoteStatus).expect("the status");
+    let st = crate::remote_status::status_of(&v, &id).expect("read by the opener");
+    let asks = st.asks.expect("the question");
+    assert_eq!(asks, v["tabs"][0]["asks"], "nothing lost on the way");
+    assert_eq!(asks["text"], "Pick a colour?");
+    assert_eq!(
+        asks["options"],
+        serde_json::json!([{"label": "Red"}, {"label": "Blue"}])
+    );
+    // An answer's key is typed only while that question shows here: never at another one, nor at a permission prompt
+    // that came up on the way.
+    let key = |id: &str, kind: &str| {
+        ask(
+            &f,
+            CtlOp::RemoteInput {
+                tab: v["tabs"][0]["tab"].as_str().unwrap().into(),
+                intents: vec![flare_term::handle::RemoteIntent::Text("1".into())],
+                question: Some((id.into(), kind.into())),
+            },
+        )
+    };
+    let qid = asks["id"].as_str().unwrap();
+    let typed = || f.shell("C:\\there").written();
+    let before = typed();
+    assert!(key("q0", "choice").is_err() && key(qid, "review").is_err());
+    f.say("C:\\there", &paint(&PERMISSION_BOX));
+    assert!(key(qid, "choice").is_err(), "a permission prompt shows now");
+    assert_eq!(typed(), before);
+    f.say("C:\\there", &paint_owned(&screens("run2-01-question-1")));
+    until(&f, "the digit", |_| key(qid, "choice").is_ok());
+    until(&f, "the digit in the shell", |_| typed().ends_with(b"1"));
     // The words go to the opener only: nothing is said to Sonara on this machine (rule 1304).
     for _ in 0..10 {
         f.step(100);
@@ -1477,6 +1520,7 @@ fn a_click_from_the_opener_picks_an_option_in_the_hidden_sessions_menu() {
             CtlOp::RemoteInput {
                 tab: id.clone(),
                 intents: vec![click(RemoteMouseAct::Press), click(RemoteMouseAct::Release)],
+                question: None,
             },
         )
         .expect("the input")

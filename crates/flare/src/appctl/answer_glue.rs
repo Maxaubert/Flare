@@ -2,7 +2,7 @@
 //! window. The call's thread checked the params and the rate (`ctl_app`); here everything that can have changed is
 //! checked again, just before a key is written, and every outcome is logged (`plugin_answer`).
 //!
-//! - **Answer.** The tab is a strip shell tab of this machine where Claude runs, the plugin is still on in the
+//! - **Answer.** The tab is a strip shell tab where Claude runs (on a linked machine too, see below), the plugin is still on in the
 //!   generation that was checked and holds `input`, `tabs` and `sessions`, and this run keeps an actions log. The tab's
 //!   pending question still has the id the caller names, and is of the kind it names. The live rows show a prompt of
 //!   that kind whose digest is the one `tabs.list` gave (`flare_agent::live_prompt`), with the same words. That prompt
@@ -21,6 +21,10 @@
 //!   the plugin and Claude checked again, nobody else typed since the last key, the screen shows that key's result,
 //!   then the next key. Anything else stops the plan with nothing more pressed, logged as refused. While a plan runs
 //!   the tab takes no other answer, message or input from a plugin.
+//! - **A linked machine** (rule 2111). Its Flare reports the question in `remote.status`; the digest, the plan and every
+//!   key's result are read off this window's copy of the screen, with longer waits. Each key goes once over the link,
+//!   never kept for later, and its host types it only while the question still shows there ([`AppCtl::still_asks`]). A permission prompt there is never
+//!   answered from here, and no key is written while the link is down or silent.
 //! - **Send.** The tab is a Claude tab, here or on a linked machine (rule 2041), that asks nothing, with Claude's prompt
 //!   box on screen and empty (a grey suggestion is empty, rule 2040). The
 //!   log line is written first, then the text goes as a paste; its Enter follows after [`ENTER_AFTER_MS`] only if
@@ -31,8 +35,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use flare_agent::form_widget::{
-    FormCursor, FormInput, FormPage, FormPlan, FormScreen, StepCheck, check_step, plan_multi,
-    plan_review, plan_text, read_form,
+    Expect, FormCursor, FormInput, FormPage, FormPlan, FormScreen, StepCheck, check_step,
+    plan_multi, plan_review, plan_text, read_form,
 };
 use flare_agent::kinds::{AgentKind, DetectedAgent};
 use flare_agent::live_prompt::{
@@ -42,13 +46,15 @@ use flare_agent::question::{looks_like_question, prompt_text};
 use flare_ctl::text::clean_text;
 use flare_ctl::{CtlError, Permission, code};
 use flare_term::handle::PluginInput;
+use flare_term::remote_pty::{Errand, LinkState};
 use serde_json::{Value, json};
 
 use super::{AppCtl, UiMsg};
 use crate::mods_ctl::{ModsMsg, ModsMsgBox};
 use crate::pending_question::{DETAIL_MAX, TEXT_MAX};
 use crate::plugin_answer::{
-    self, ANSWER_QUIET_MS, ANSWERED_KEPT, AnswerReq, FORM_RUN_MS, FORM_WAITS, FormRun,
+    self, ANSWER_QUIET_MS, ANSWERED_KEPT, AnswerReq, FORM_RUN_MS, FORM_WAITS, FarKeys, FormRun,
+    KeyFate, REMOTE_FORM_RUN_MS, REMOTE_FORM_WAITS, REMOTE_QUIET_MS,
 };
 use crate::plugin_sessions::ENTER_AFTER_MS;
 
@@ -64,6 +70,8 @@ enum Planned {
         label: String,
         detail: Option<String>,
         rows: Vec<String>,
+        /// The form's page, for a question's option.
+        page: Option<FormScreen>,
     },
     /// A form answer's keys.
     Form { plan: FormPlan, rows: Vec<String> },
@@ -119,13 +127,14 @@ impl AppCtl {
                 return r;
             }
         };
-        let (key, label, detail, rows) = match plan {
+        let (key, label, detail, rows, page) = match plan {
             Planned::Key {
                 key,
                 label,
                 detail,
                 rows,
-            } => (key, label, detail, rows),
+                page,
+            } => (key, label, detail, rows, page),
             Planned::Form { plan, rows } => {
                 return self.start_form_run(plugin, tab, id, digest, what, plan, rows, generation);
             }
@@ -145,6 +154,11 @@ impl AppCtl {
                 "the actions log could not be written, so nothing was pressed",
             ));
         }
+        if self.hub.is_remote(&tab) {
+            return self.start_far_digit(
+                plugin, tab, id, digest, what, key, page, extra, done, generation,
+            );
+        }
         let pressed = self
             .handle_of(&tab)
             .is_some_and(|h| h.plugin_input(PluginInput::Choose(key)));
@@ -157,12 +171,140 @@ impl AppCtl {
         done
     }
 
+    /// One digit for a tab on a linked machine (rule 2111): sent once, and the answer is told only when its host typed it
+    /// (`{"running": n}` till then).
+    #[allow(clippy::too_many_arguments)]
+    fn start_far_digit(
+        &mut self,
+        plugin: String,
+        tab: String,
+        id: String,
+        digest: String,
+        what: String,
+        key: u8,
+        page: Option<FormScreen>,
+        extra: Value,
+        done: Result<Value, CtlError>,
+        generation: u64,
+    ) -> Result<Value, CtlError> {
+        let far = self.far_keys(&tab, done.ok());
+        let sent = far
+            .as_ref()
+            .is_some_and(|far| self.press_far(&tab, far, &[b'0' + key]));
+        let (Some(start), true, Some(m)) = (page, sent, self.mods.as_mut()) else {
+            let r = Err(refuse(code::UNAVAILABLE, "the key could not be written"));
+            let _ = self.log_plugin_action(&plugin, &tab, "answer", &what, &extra, &r);
+            return r;
+        };
+        m.form_seq += 1;
+        let run = m.form_seq;
+        let now = Instant::now();
+        m.form_runs.insert(
+            tab.clone(),
+            FormRun {
+                run,
+                plugin,
+                generation,
+                what,
+                digest: digest.clone(),
+                plan: FormPlan {
+                    steps: Vec::new(),
+                    start,
+                    text_row: None,
+                    picked: Vec::new(),
+                },
+                next: 0,
+                waits: 0,
+                last_key: now,
+                deadline: now + Duration::from_millis(REMOTE_FORM_RUN_MS),
+                far,
+            },
+        );
+        self.remember_answered(tab, id, digest);
+        Ok(json!({"running": run}))
+    }
+
+    /// What the keys of an answer to `tab`'s question need when it runs on a linked machine; None for a tab here.
+    fn far_keys(&self, tab: &str, digit: Option<Value>) -> Option<FarKeys> {
+        if !self.hub.is_remote(tab) {
+            return None;
+        }
+        let q = self.hub.pending_question(tab)?;
+        Some(FarKeys {
+            id: q["id"].as_str()?.to_string(),
+            kind: q["kind"].as_str()?.to_string(),
+            fate: KeyFate::default(),
+            steady: 0,
+            digit,
+        })
+    }
+
+    /// Sends one key (or a text) of an answer to a linked machine: once, dropped when it is late, never kept for a link
+    /// that comes back (rule 2111). What became of it lands in `far.fate`.
+    fn press_far(&self, tab: &str, far: &FarKeys, bytes: &[u8]) -> bool {
+        let mut keys = flare_term::remote_pty::decode_typing(bytes);
+        let (Some(key), true) = (keys.pop(), keys.is_empty()) else {
+            return false;
+        };
+        let (Some(live), Some(h)) = (self.model.remote_live(tab), self.handle_of(tab)) else {
+            return false;
+        };
+        let lock = |f: &KeyFate, r| {
+            *f.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = r;
+        };
+        lock(&far.fate, None);
+        let fate = Arc::clone(&far.fate);
+        h.plugin_types_far();
+        live.send_errand(Errand::Answer {
+            id: far.id.clone(),
+            kind: far.kind.clone(),
+            key,
+            until: Instant::now() + Duration::from_millis(plugin_answer::REMOTE_KEY_MS),
+            done: Box::new(move |r| {
+                lock(&fate, Some(r));
+            }),
+        });
+        true
+    }
+
+    /// Whether the question `id` of `kind` still shows in a tab here, for a key of an answer that came over a link
+    /// (rule 2111): by the hub's pending question and by the screen now, which can be ahead of it.
+    pub(super) fn still_asks(&self, tab: &str, id: &str, kind: &str) -> bool {
+        let Some(q) = self.hub.pending_question(tab) else {
+            return false;
+        };
+        let Some(live) = self
+            .handle_of(tab)
+            .and_then(|h| live_prompt(&h.question_rows()))
+        else {
+            return false;
+        };
+        q["id"] == id
+            && q["kind"] == kind
+            && live.kind.name() == kind
+            && match live.kind {
+                PromptKind::Choice => {
+                    q["text"].as_str() == Some(clean_text(&live.text, TEXT_MAX).as_str())
+                }
+                PromptKind::Review => true,
+                PromptKind::Permission => false,
+            }
+    }
+
     fn remember_answered(&mut self, tab: String, id: String, digest: String) {
         if let Some(m) = self.mods.as_mut() {
             if m.answered.len() >= ANSWERED_KEPT {
                 m.answered.pop_front();
             }
             m.answered.push_back((tab, id, digest));
+        }
+    }
+
+    /// The answer `r` to a linked machine's question surely did not settle it (rule 2111): it may be answered again.
+    fn forget_answered(&mut self, tab: &str, r: &FormRun) {
+        if let (Some(m), Some(far)) = (self.mods.as_mut(), &r.far) {
+            m.answered
+                .retain(|(t, q, d)| !(t == tab && *q == far.id && *d == r.digest));
         }
     }
 
@@ -228,7 +370,8 @@ impl AppCtl {
         let Some(first) = plan.steps.first().map(|s| s.input.clone()) else {
             return Err(refuse(code::BAD_PARAMS, "there is nothing to press"));
         };
-        if !self.press_form_input(&tab, &first) {
+        let far = self.far_keys(&tab, None);
+        if !self.press_form_input(&tab, &first, far.as_ref()) {
             let r = Err(refuse(code::UNAVAILABLE, "the key could not be written"));
             let mut extra = extra;
             extra["pressed"] = json!(0);
@@ -242,6 +385,11 @@ impl AppCtl {
         m.form_seq += 1;
         let run = m.form_seq;
         let now = Instant::now();
+        let time = if self.hub.is_remote(&tab) {
+            REMOTE_FORM_RUN_MS
+        } else {
+            FORM_RUN_MS
+        };
         m.form_runs.insert(
             tab,
             FormRun {
@@ -254,14 +402,22 @@ impl AppCtl {
                 next: 0,
                 waits: 0,
                 last_key: now,
-                deadline: now + Duration::from_millis(FORM_RUN_MS),
+                deadline: now + Duration::from_millis(time),
+                far,
             },
         );
         Ok(json!({"running": run}))
     }
 
     /// One key of a form answer, as a plugin's typing.
-    fn press_form_input(&self, tab: &str, input: &FormInput) -> bool {
+    fn press_form_input(&self, tab: &str, input: &FormInput, far: Option<&FarKeys>) -> bool {
+        if self.hub.is_remote(tab) {
+            let bytes = match input {
+                FormInput::Key(k) => k.bytes(false),
+                FormInput::Text(t) => t.as_bytes(),
+            };
+            return far.is_some_and(|far| self.press_far(tab, far, bytes));
+        }
         self.handle_of(tab).is_some_and(|h| match input {
             FormInput::Key(k) => h.plugin_input(PluginInput::Key(*k)),
             FormInput::Text(t) => h.plugin_input(PluginInput::Type(t)),
@@ -303,15 +459,62 @@ impl AppCtl {
         if h.last_typed().is_some_and(|t| t > r.last_key) {
             return Err(self.stop_form_run(&tab, &r, "someone else typed into the tab", pressed));
         }
+        // A key sent to a linked machine: first its host's word that it was typed (rule 2111).
+        if let Some(far) = &r.far {
+            let fate = far
+                .fate
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            match (fate, &far.digit) {
+                (Some(Err(fail)), _) => {
+                    if !fail.unsure {
+                        self.forget_answered(&tab, &r);
+                    }
+                    return Err(self.stop_form_run(&tab, &r, &fail.why, r.next));
+                }
+                (Some(Ok(())), Some(done)) => return Ok(done.clone()),
+                (Some(Ok(())), None) => {}
+                (None, _) => {
+                    r.waits += 1;
+                    if r.waits > REMOTE_FORM_WAITS {
+                        let why = "the other machine did not say whether it typed the last key";
+                        return Err(self.stop_form_run(&tab, &r, why, pressed));
+                    }
+                    if let Some(m) = self.mods.as_mut() {
+                        m.form_runs.insert(tab, r);
+                    }
+                    return Ok(json!({"running": run}));
+                }
+            }
+        }
         let rows = h.question_rows();
         let now = read_form(&rows);
         // The form is over only on a positive reading (rule 1510): Claude's prompt box is up under the transcript. Not
         // `prompt_text` (any two rules: a question page has them too), nor the indicator (another hook can move it).
         let gone = now.is_none() && flare_agent::question::prompt_box_up(&rows);
-        match check_step(&r.plan, r.next, now.as_ref(), gone) {
+        let mut check = check_step(&r.plan, r.next, now.as_ref(), gone);
+        if let Some(far) = r.far.as_mut() {
+            // One look can find a page half drawn: only a reading that stays says that the page is wrong, or left.
+            let left = r.plan.steps.get(r.next).map(|s| &s.expect) == Some(&Expect::Left);
+            match check {
+                StepCheck::Wrong(_) => far.steady += 1,
+                StepCheck::Done if left && !gone => far.steady += 1,
+                _ => far.steady = 0,
+            }
+            if (1..plugin_answer::REMOTE_STEADY_LOOKS).contains(&far.steady) {
+                check = StepCheck::Wait;
+            }
+        }
+        match check {
             StepCheck::Wait => {
                 r.waits += 1;
-                if r.waits > FORM_WAITS {
+                let most = if self.hub.is_remote(&tab) {
+                    REMOTE_FORM_WAITS
+                } else {
+                    FORM_WAITS
+                };
+                if r.waits > most {
                     let why = if r.next + 1 == r.plan.steps.len() {
                         "the result of the last key is unknown (the screen showed neither the form nor Claude's \
                          prompt box)"
@@ -322,8 +525,17 @@ impl AppCtl {
                     return Err(self.stop_form_run(&tab, &r, &why, pressed));
                 }
             }
-            StepCheck::Wrong(why) => return Err(self.stop_form_run(&tab, &r, &why, pressed)),
+            StepCheck::Wrong(why) => {
+                // Only keys that stay on the page were typed: the question there is still to be answered.
+                if r.far.is_some() && r.next + 1 < r.plan.steps.len() {
+                    self.forget_answered(&tab, &r);
+                }
+                return Err(self.stop_form_run(&tab, &r, &why, pressed));
+            }
             StepCheck::Done => {
+                if let Some(far) = r.far.as_mut() {
+                    far.steady = 0;
+                }
                 r.next += 1;
                 r.waits = 0;
                 if r.next == r.plan.steps.len() {
@@ -344,7 +556,7 @@ impl AppCtl {
                     return done;
                 }
                 let input = r.plan.steps[r.next].input.clone();
-                if !self.press_form_input(&tab, &input) {
+                if !self.press_form_input(&tab, &input, r.far.as_ref()) {
                     // Keys 1 to `next` were written; this one was not.
                     let pressed = r.next;
                     return Err(self.stop_form_run(
@@ -404,7 +616,7 @@ impl AppCtl {
             format!(
                 "stopped after {pressed} of {} keys: {why}. Nothing more was pressed: list the sessions again to see \
                  where the form stands",
-                r.plan.steps.len()
+                r.plan.steps.len().max(1)
             ),
         );
         let _ = self.log_plugin_action(
@@ -500,14 +712,41 @@ impl AppCtl {
         self.mods.as_ref().and_then(|m| m.actions_logs.clone())
     }
 
-    /// [`AppCtl::plugin_scope`] for an answer, which only a tab of this machine takes: a remote tab's prompt has no
-    /// hooks' report here to check a digest against.
+    /// [`AppCtl::plugin_scope`] for an answer. A remote tab's machine must answer on a live link now, before every key
+    /// (rule 2111): a link that is down keeps what is typed and would press it later, on whatever shows then.
     fn answer_scope(&self, plugin: &str, tab: &str, generation: u64) -> Result<(), CtlError> {
         self.plugin_scope(plugin, tab, generation)?;
-        if self.hub.is_remote(tab) {
+        if self.hub.is_remote(tab)
+            && self
+                .model
+                .remote_live(tab)
+                .is_none_or(|l| l.silent() || l.link() != LinkState::Live)
+        {
             return Err(refuse(
                 code::UNAVAILABLE,
-                "that tab runs on another machine: its question is answered in its tab, though it takes messages",
+                "the other machine does not answer now, so nothing was pressed",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Whether a plugin may answer the question `q` of `tab`. A remote tab's needs its host's report of it (an older
+    /// Flare there sends none), and a permission prompt there is answered in its tab only (rule 2111).
+    fn answerable(&self, tab: &str, q: &Value) -> Result<(), CtlError> {
+        if !self.hub.is_remote(tab) {
+            return Ok(());
+        }
+        if !self.hub.host_reports_question(tab) {
+            return Err(refuse(
+                code::UNAVAILABLE,
+                "that tab runs on another machine whose Flare does not report its question: answer it in its tab, or \
+                 update Flare there",
+            ));
+        }
+        if !matches!(q["kind"].as_str(), Some("choice" | "review")) {
+            return Err(refuse(
+                code::UNAVAILABLE,
+                "a permission prompt on another machine is answered in its tab only",
             ));
         }
         Ok(())
@@ -566,6 +805,7 @@ impl AppCtl {
             .hub
             .pending_question(tab)
             .ok_or_else(|| refuse(code::NOT_FOUND, "the tab asks nothing now"))?;
+        self.answerable(tab, &pending)?;
         if pending["id"].as_str() != Some(id) {
             return Err(refuse(
                 code::NOT_FOUND,
@@ -616,8 +856,13 @@ impl AppCtl {
                 "that prompt was answered already, so nothing was pressed: list the tabs again",
             ));
         }
+        let quiet = if self.hub.is_remote(tab) {
+            REMOTE_QUIET_MS
+        } else {
+            ANSWER_QUIET_MS
+        };
         if h.last_typed()
-            .is_some_and(|t| t.elapsed() < Duration::from_millis(ANSWER_QUIET_MS))
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(quiet))
         {
             return Err(refuse(
                 code::BUSY,
@@ -740,6 +985,7 @@ impl AppCtl {
             key,
             label,
             detail: pending["detail"].as_str().map(str::to_string),
+            page: read_form(&rows),
             rows: live.rows,
         })
     }
@@ -782,9 +1028,10 @@ impl AppCtl {
     /// (a `tabs.answer` names it), `screen`, the rows the digest covers (the whole box: decide on these, not on the
     /// hooks' `detail`), `detail_cut` when the hooks' preview was cut, and for a permission prompt the `answers` its
     /// choices allow (`allow_once`, `deny`). Only when the live prompt is of the question's kind and has its words;
-    /// never for a tab on another machine.
+    /// for a tab on another machine only a question its host reports and that may be answered from here (rule 2111), read
+    /// off this window's own copy of its screen.
     pub(super) fn add_live_prompt(&self, tab: &str, q: &mut Value) {
-        if self.hub.is_remote(tab) {
+        if self.answerable(tab, q).is_err() {
             return;
         }
         let Some(rows) = self.handle_of(tab).map(|h| h.question_rows()) else {
