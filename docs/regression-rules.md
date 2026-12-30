@@ -10621,6 +10621,14 @@ and is tried again. What must not be forgotten:
       Slint's exact version, and the cast is read again at every Slint update.
     - femtovg wrote its viewport buffer with `create_buffer_init`, which panics in a frame that loses the device
       (`third_party/femtovg/FLARE-PATCH.md`, change 3).
+    - A device can go in the middle of a frame, where the look before the frame cannot see it. So Flare uses a patched
+      wgpu-core (`third_party/wgpu-core/FLARE-PATCH.md`) with two changes. An upload is often the first call to meet the
+      loss, and wgpu-core 30.0.1 unwraps there (`PendingWrites::activate`); the copy reports the loss, the upload does
+      nothing and the device-lost callback starts the recovery. Any other error still panics. wgpu may also see the loss
+      just before Slint asks for the frame's buffer. It said "validation error" then, at which Slint ends its event
+      loop; on Windows the copy says "lost", so Slint skips the frame. Not on macOS, which has no recovery. The copy
+      must have the version that `wgpu` takes: when cargo says that the patch is not used, both faults are back. Held by
+      `crates/flare-render/tests/wgpu_device_loss.rs`.
 Held by `gpu_recovery::tests`, `a_lost_gpu_device_leaves_the_last_frame_to_be_drawn_on_the_next_one`,
 `a_region_stays_mapped_for_a_lost_device_of_the_cpu_adapter` and `no_ring_is_made_on_a_device_the_renderer_let_go`
 (`device_region.rs`),
@@ -12550,3 +12558,12 @@ behind the person's words. Held by `the_first_prompt_after_early_typing_is_not_a
 remote tab that resumes on its host or is brought back drop what is typed before their session exists: the agent can
 open with a question, and a key from before it was on the screen must not answer it. Held by
 `typing_never_waits_for_a_tab_that_starts_an_agent`.
+
+## A crash ends once, 2026-12-30
+
+2201. **After a panic of the UI thread the process ends without a second crash.** `main` runs the window inside
+`or_end`, which ends the process with code 101 after the unwind, so nothing that the thread still holds is dropped while
+Windows ends the process. `PipeServer` joins nothing once the process is ending, because Windows has stopped its thread
+already and the join would panic. Held by `a_panic_ends_the_process_without_dropping_what_the_thread_holds`
+(`crates/flare/src/main.rs`) and `a_server_still_held_when_the_process_ends_does_not_crash_it` (`crates/flare-win`).
+Source: a crash after a driver reset, 2026-12-29.
