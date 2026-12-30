@@ -12366,21 +12366,21 @@ led the person over to the other browser an empty page goes there.** The browser
 own, and a redirect has the word of what it follows, so a public page that Flare opened could send the person on to the
 computer with no click. `Page.navigate` and its redirects are no click (measured on WebView2 159, 2026-12-29). But to
 the server it is the person's own way: `SameSite=Strict` cookies go along and `Sec-Fetch-Site` is `none`, also with a
-referrer and `transitionType` `link`. So for a page's way over, `about:blank` (an opaque origin) runs
-`location.replace` with no user gesture, and only when it is there: the server gets `cross-site` and no strict cookie,
-as within one browser (measured on WebView2 159, 2026-12-30). It leaves no step in the history, the window is told
-nothing of it, and Flare's own way elsewhere takes the address away, also one that still waits for `pump`. Never fall
-back to `Page.navigate` there. Until a page shows, Back and Stop bring the page before back, Forward does nothing and
-Reload asks again, still as from another site. When the person goes elsewhere in the same view the empty page does stay
-in the history: a step to it goes on to the page behind it (`step_past`). A navigation that another one took the place of
-ends too, and that is no reason to go back (`Over::way`). No mark or guess about Flare's own navigation is kept. The one
-exception is a link to a new window that opens in the panel (`PopupPlan::InPlace`): it uses `Navigate`, and only after a
-real click. Held by
+referrer and `transitionType` `link`. So for a page's way over, `about:blank` (an opaque origin) runs `location.replace`
+with no user gesture, and only when it is there: the server gets `cross-site` and no strict cookie, as within one
+browser (measured on WebView2 159, 2026-12-30). It leaves no step in the history, the window is told nothing of it, and
+Flare's own way elsewhere takes the address away, also one that still waits for `pump`. Never fall back to
+`Page.navigate` there. Until a page shows, Back and Stop bring the page before back, Forward does nothing and Reload
+asks again, still as from another site. After a Stop it asks for nothing: never reload `View::url` there, which can be
+the page's address. When the person goes elsewhere in the same view the empty page does stay in the history: a step to
+it goes on to the page behind it (`step_past`). A navigation that another one took the place of ends too, and that is no
+reason to go back (`Over::way`). No mark or guess about Flare's own navigation is kept. The one exception is a link to a
+new window that opens in the panel (`PopupPlan::InPlace`): it uses `Navigate`, and only after a real click. Held by
 `flares_own_visit_is_never_taken_for_a_click`, `a_public_server_never_sends_flares_own_visit_on_to_the_computer`,
 `only_a_page_goes_to_a_server_as_from_another_site`, `a_server_sees_that_a_page_of_the_other_side_sent_the_person`,
 `the_first_public_server_leads_to_no_other_page_of_the_computer`, `flares_own_way_wins_over_a_page_that_leads_over`,
 `flares_own_way_during_a_way_over_leaves_the_history_as_it_was`,
-`a_step_during_a_way_over_never_ends_on_the_empty_page`,
+`a_step_during_a_way_over_never_ends_on_the_empty_page`, `a_reload_during_a_way_over_is_not_the_persons_own_way`,
 `an_address_of_the_person_wins_over_a_way_over_that_waits_its_turn` and
 `a_page_that_flare_opens_gets_the_sign_in_that_only_its_own_site_may_use`. Source: the plan of the browser in remote
 tabs, 2026-12-29 and 2026-12-30.
