@@ -12452,8 +12452,10 @@ answer, so the next pass reads again; only a file that is new in the list is sta
 2065. **A `.git` file, `commondir` or `HEAD` never sends the git marks to the network.** `find_repo` checks the git
 folder and the common folder with `local_folder` and the volume check (rule 1915) before it reads them; any two
 leading slashes, mixed too, name a server. A `HEAD` ref is followed only when it starts with `refs/` and holds no
-`..`. Held by `a_worktree_whose_git_folder_is_on_a_network_volume_runs_no_git`, `unc_and_verbatim_paths_are_skipped`
-and `a_head_that_names_a_path_is_not_followed` (`git_watch.rs`). Source: issue #478, 2026-12-28.
+`..`. A `commondir` that is there and cannot be read (bytes that are no text) means no repo: git would still follow
+it. Held by `a_worktree_whose_git_folder_is_on_a_network_volume_runs_no_git`, `unc_and_verbatim_paths_are_skipped`,
+`a_commondir_that_cannot_be_read_is_no_repo` and `a_head_that_names_a_path_is_not_followed` (`git_watch.rs`).
+Source: issue #478, 2026-12-28, and a security review, 2026-12-30.
 
 2066. **Windows: what a git or gh run leaves behind ends with the program, before its pipes are read.** Otherwise a
 leftover that holds the pipes keeps the marks worker waiting. Held by
