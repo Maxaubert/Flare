@@ -312,7 +312,10 @@ fn a_message_that_was_taken_back_before_an_answer_is_not_there() {
     let end = End::Failed(CUT_OFF.into());
     let took = |n: usize| matches!(&items[n], Item::Answer { end: Some(e), .. } if *e == end);
     assert_eq!(items.len(), 4);
-    assert_eq!((&items[0], &items[2]), (&me("b", "Hello"), &me("c", "Again")));
+    assert_eq!(
+        (&items[0], &items[2]),
+        (&me("b", "Hello"), &me("c", "Again"))
+    );
     assert!(took(1) && took(3));
 }
 
