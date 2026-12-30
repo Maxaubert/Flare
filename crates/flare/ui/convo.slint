@@ -44,6 +44,9 @@ export struct ConvoNoteRow {
 export global ConvoInk {
     in property <color> added: SettingsFixed.copied;
     in property <color> removed: Theme.danger-fill;
+    // The two signs on a selected line: the same hues, moved until they read on the selection.
+    in property <color> added-lit: Theme.text;
+    in property <color> removed-lit: Theme.text;
 }
 
 // The side panel's fading scroll thumb (scrollbar.slint).
@@ -306,8 +309,8 @@ component DiffView inherits Rectangle {
             width: flick.content-width;
             visible: self.n < root.count;
             background: self.r.kind == 3 ? ConvoInk.added.with-alpha(0.16) : (self.r.kind == 2 ? ConvoInk.removed.with-alpha(0.16) : (self.r.kind == 0 ? Theme.hover : transparent));
-            // A selected line, on every row it has: over its tint, under its text. Its numbers and its sign take the
-            // text's inks: their own cannot be read on the selection.
+            // A selected line, on every row it has: over its tint, under its text. Its numbers take the text's ink and
+            // its sign an ink made for the selection: their own cannot be read there.
             property <bool> lit: root.sel-a >= 0 && self.r.line >= root.sel-a && self.r.line <= root.sel-b;
             Rectangle {
                 width: parent.width;
@@ -374,7 +377,7 @@ component DiffView inherits Rectangle {
                 font-family: SettingsFixed.font-mono;
                 font-size: 12px;
                 font-weight: 700;
-                color: parent.lit ? Theme.text : (parent.r.kind == 3 ? ConvoInk.added : ConvoInk.removed);
+                color: parent.r.kind == 3 ? (parent.lit ? ConvoInk.added-lit : ConvoInk.added) : (parent.lit ? ConvoInk.removed-lit : ConvoInk.removed);
             }
             if self.r.kind == 1 || self.r.kind == 2 || self.r.kind == 3: Text {
                 x: root.text-x;

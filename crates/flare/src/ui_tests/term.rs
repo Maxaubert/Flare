@@ -718,6 +718,7 @@ mod flow {
         remote: Arc<flare_term::fake::FakeRemote>,
         /// The handle the grid shows now (the window's set_grid_source).
         slot: Rc<RefCell<Option<Arc<TermHandle>>>>,
+        sessions: Arc<flare_term::session::SessionManager>,
     }
 
     fn ctrl(key: &str, code: &str) -> KeyEvent {
@@ -807,6 +808,7 @@ mod flow {
                 waker,
                 None,
             );
+            let sessions = tab_host.manager();
             let clip = Arc::new(MemoryClipboard::new());
             let openers = Arc::new(RecordingOpeners::new());
             let agent = Rc::new(TestAgent(Cell::new(None)));
@@ -966,6 +968,7 @@ mod flow {
                 scale,
                 remote,
                 slot,
+                sessions,
             };
             // The first render lays the window out, which tells the grid its size.
             let _ = wx.h.render();
@@ -3407,6 +3410,8 @@ mod flow {
         w.pump_until("the remote tab in front", |w| {
             w.slot.borrow().as_ref().is_some_and(|h| h.id() == id)
         });
+        // The link is made a moment before its session is kept, and what is typed in between goes nowhere.
+        w.pump_until("the remote session", |w| w.sessions.is_remote(&id));
         let live = w
             .ctl
             .borrow()
@@ -4588,9 +4593,9 @@ mod flow {
         let w = Wx::new(1.0);
         let pc = crate::machines::Machine {
             id: "pc".into(),
-            name: "home-pc".into(),
+            name: "hall-pc".into(),
             kind: Some(flare_tabs::tabs::Os::Pc),
-            ssh: "home-pc".into(),
+            ssh: "hall-pc".into(),
             user: None,
             flare: "flare".into(),
             ..Default::default()

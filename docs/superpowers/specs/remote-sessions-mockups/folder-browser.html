@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html><head><meta charset="utf-8"><title>Flare: pick a folder on home-pc</title>
+<html><head><meta charset="utf-8"><title>Flare: pick a folder on hall-pc</title>
 <style>
 :root{--ground:#171717;--secondary:#0d0d0d;--text:#dedacf;--text-soft:#c2bfb5;--dim:#929089;--dim2:#716f6a;--side-flat:#1f1f1e;--divider:#ffffff12;--line:#ffffff17;--hover:#ffffff0f;--accent:#fe8f34;--lime:#a6d94a}
 body{margin:0;background:#101010;color:var(--text);font-family:"Segoe UI",system-ui,sans-serif;font-size:13px;padding:22px 28px}
@@ -45,33 +45,33 @@ h1{font-size:18px;margin:0 0 4px;font-weight:600}
 .btn.pri{background:var(--accent);color:#0b0b0f;font-weight:600}
 .row2{display:flex;gap:16px}
 </style></head><body>
-<h1>home-pc in the New tab menu: open a folder there, not only the home folder</h1>
+<h1>hall-pc in the New tab menu: open a folder there, not only the home folder</h1>
 <p class="sub">Issue 2 of the 2026-11-17 Mac report. Panels use the real ContextMenu look (side-flat #1f1f1e, 28 px rows, 12 px text, 13 px icons, 10.5 px hints) and the Dialog look. Red dashes: rows that look alike today. Green dashes: how each option tells them apart.</p>
 
 <div class="row2">
 <div class="block" style="flex:none">
   <h2><span class="opt cur">Now</span>One flat list</h2>
-  <p class="cap">"Admin  home-pc" (a folder) and "home-pc" (a machine)<br>draw the same: lime logo, label, nothing after it.</p>
+  <p class="cap">"Admin  hall-pc" (a folder) and "hall-pc" (a machine)<br>draw the same: lime logo, label, nothing after it.</p>
   <div class="stage"><div class="menu" id="m-now"></div></div>
 </div>
 <div class="block" style="flex:1">
   <h2><span class="opt">A</span>Machine row with a chevron and a submenu</h2>
-  <p class="cap">Hover home-pc: open in the home folder, choose a folder there (the browser in B), or one of its recent folders.<br>The machine's recent folders move into its submenu, so the main list has one row per machine.</p>
+  <p class="cap">Hover hall-pc: open in the home folder, choose a folder there (the browser in B), or one of its recent folders.<br>The machine's recent folders move into its submenu, so the main list has one row per machine.</p>
   <div class="stage"><div class="menu" id="m-a"></div><div class="menu fly" id="m-a2" style="margin-top:95px"></div></div>
 </div>
 </div>
 
 <div class="block">
   <h2><span class="opt">B</span>Flare-drawn folder browser for the machine</h2>
-  <p class="cap">Clicking home-pc opens this dialog at the host's home folder (Open here at once is today's behaviour). Folders first, files dimmed and not pickable, breadcrumbs to go up. Never the OS dialog.<br>Recent remote folders stay in the main menu but get the folder glyph and "on home-pc", so only the machine row carries the logo.</p>
+  <p class="cap">Clicking hall-pc opens this dialog at the host's home folder (Open here at once is today's behaviour). Folders first, files dimmed and not pickable, breadcrumbs to go up. Never the OS dialog.<br>Recent remote folders stay in the main menu but get the folder glyph and "on hall-pc", so only the machine row carries the logo.</p>
   <div class="stage">
     <div class="menu" id="m-b"></div>
     <div class="dlg">
-      <div class="t">Choose a folder on home-pc</div>
+      <div class="t">Choose a folder on hall-pc</div>
       <div class="bar">
         <div class="ib" title="Back" id="i-back"></div>
         <div class="ib" title="Home folder" id="i-home"></div>
-        <div class="crumbs"><span class="c">home-pc</span><span class="sep">›</span><span class="c">C:</span><span class="sep">›</span><span class="c">Users</span><span class="sep">›</span><span class="c last">Admin</span></div>
+        <div class="crumbs"><span class="c">hall-pc</span><span class="sep">›</span><span class="c">C:</span><span class="sep">›</span><span class="c">Users</span><span class="sep">›</span><span class="c last">Admin</span></div>
       </div>
       <div class="list" id="list"></div>
       <div class="foot">
@@ -102,17 +102,17 @@ function r(icon,label,hint='',o={}){return `<div class="mi${o.lit?' lit':''}${o.
 const rule='<div class="rule"></div>';
 document.getElementById('m-now').innerHTML=
  r(choose,'Choose a folder…')+'<div class="hair"></div>'+r(fol,'Flare','~\\Projects')+'<div class="hair"></div>'+r(fol,'Documents','~\\Documents')+rule+
- r(pcNow,'Admin','home-pc',{cls:'bad'})+'<div class="hair"></div>'+r(pcNow,'projects','home-pc')+rule+r(pcNow,'home-pc','',{cls:'bad'});
+ r(pcNow,'Admin','hall-pc',{cls:'bad'})+'<div class="hair"></div>'+r(pcNow,'projects','hall-pc')+rule+r(pcNow,'hall-pc','',{cls:'bad'});
 document.getElementById('m-a').innerHTML=
  r(choose,'Choose a folder…')+'<div class="hair"></div>'+r(fol,'Flare','~\\Projects')+'<div class="hair"></div>'+r(fol,'Documents','~\\Documents')+rule+
- r(pc(true),'home-pc','',{lit:true,tail:chev(true),cls:'good'})+'<div class="hair"></div>'+r(F("M3.5 4.5h17v11h-17zM9 19.5h6M12 15.5v4",13,'transparent',.85).replace('fill="transparent"','fill="none" stroke="#c2bfb5" stroke-width="1.7" stroke-linejoin="round"'),'studio-mac','',{tail:chev(false)});
+ r(pc(true),'hall-pc','',{lit:true,tail:chev(true),cls:'good'})+'<div class="hair"></div>'+r(F("M3.5 4.5h17v11h-17zM9 19.5h6M12 15.5v4",13,'transparent',.85).replace('fill="transparent"','fill="none" stroke="#c2bfb5" stroke-width="1.7" stroke-linejoin="round"'),'studio-mac','',{tail:chev(false)});
 document.getElementById('m-a2').innerHTML=
- r(S(G.home,13,SOFT),'Open in home folder','C:\\Users\\Admin',{lit:true})+'<div class="hair"></div>'+r(choose,'Choose a folder on home-pc…')+rule+
+ r(S(G.home,13,SOFT),'Open in home folder','C:\\Users\\Admin',{lit:true})+'<div class="hair"></div>'+r(choose,'Choose a folder on hall-pc…')+rule+
  '<div class="ghdr">RECENT ON HOME-PC</div>'+r(fol,'Admin','C:\\Users',{cls:'good'})+'<div class="hair"></div>'+r(fol,'projects','C:\\Users\\Admin')+'<div class="hair"></div>'+r(fol,'Flare','D:\\src');
-const onpc=`on home-pc`;
+const onpc=`on hall-pc`;
 document.getElementById('m-b').innerHTML=
  r(choose,'Choose a folder…')+'<div class="hair"></div>'+r(fol,'Flare','~\\Projects')+'<div class="hair"></div>'+r(fol,'Documents','~\\Documents')+rule+
- r(fol,'Admin',onpc,{cls:'good'})+'<div class="hair"></div>'+r(fol,'projects',onpc)+rule+r(pc(true),'home-pc','choose folder',{lit:true,cls:'good'});
+ r(fol,'Admin',onpc,{cls:'good'})+'<div class="hair"></div>'+r(fol,'projects',onpc)+rule+r(pc(true),'hall-pc','choose folder',{lit:true,cls:'good'});
 document.getElementById('i-back').innerHTML=S(G.back,14,SOFT,1.8,1);
 document.getElementById('i-home').innerHTML=S(G.home,14,SOFT,1.7,1);
 const L=document.getElementById('list');

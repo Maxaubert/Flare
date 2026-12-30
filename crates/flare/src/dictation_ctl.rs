@@ -330,6 +330,8 @@ pub enum TimerKey {
     WidgetHide,
     /// A hook that died is armed again (N15).
     SvcRearm,
+    /// The hook is ready while this window records: a look at whether the recording has ended.
+    HookReady,
     /// The chip's frame clock while it listens or transcribes (16 ms, or 390 ms with reduced motion).
     ChipFrame,
     /// The chip's end face has held long enough: it leaves.
@@ -355,6 +357,7 @@ impl TimerKey {
             TimerKey::SvcPick => "dictation.pick",
             TimerKey::WidgetHide => "dictation.widget-hide",
             TimerKey::SvcRearm => "dictation.hook-rearm",
+            TimerKey::HookReady => "dictation.hook-ready",
             TimerKey::ChipFrame => "dictation.chip-frame",
             TimerKey::ChipLeave => "dictation.chip-leave",
             TimerKey::ChipGone => "dictation.chip-gone",
@@ -364,7 +367,7 @@ impl TimerKey {
         }
     }
 
-    fn all() -> [TimerKey; 13] {
+    fn all() -> [TimerKey; 14] {
         [
             TimerKey::WindowKey,
             TimerKey::Partial,
@@ -373,6 +376,7 @@ impl TimerKey {
             TimerKey::SvcPick,
             TimerKey::WidgetHide,
             TimerKey::SvcRearm,
+            TimerKey::HookReady,
             TimerKey::ChipFrame,
             TimerKey::ChipLeave,
             TimerKey::ChipGone,
@@ -793,6 +797,8 @@ pub struct Dict {
     /// The gate the deliveries of held words hold: closed when the holds end (a cancel, a switch-off, a quit) or the
     /// link threads are let go.
     held_gate: Arc<AtomicBool>,
+    /// The hook said ready while this window's own recording ran: told to the service when that has ended.
+    ready_waits: bool,
 }
 
 /// Prism Terminal's second lock against an Enter (`pasteSpokenText`, parity 576): every run of line breaks (CR, LF,
@@ -817,6 +823,8 @@ fn one_line(text: &str) -> String {
 /// A failed recording can be sent again for this long. Then it is let go, with its message.
 pub const RETRY_MS: u64 = 180_000;
 
+/// How often a ready hook looks whether this window's own recording has ended.
+const HOOK_READY_LOOK_MS: u64 = 250;
 /// The level reaches the widget at most this often (N20).
 const LEVEL_EVERY_MS: f64 = 66.0;
 
@@ -878,6 +886,7 @@ impl Dict {
             paste_end: None,
             held_clock: false,
             held_gate: Arc::new(AtomicBool::new(false)),
+            ready_waits: false,
         }
     }
 
@@ -891,6 +900,11 @@ impl Dict {
 
     pub fn role(&self) -> Role {
         self.ctl.role()
+    }
+
+    /// Whether the keyboard hook is in and does not hear the dictation key (issue 492).
+    pub fn hook_deaf(&self) -> bool {
+        self.svc.as_ref().is_some_and(Service::hook_deaf)
     }
 
     // ---- preferences ----
@@ -1229,6 +1243,11 @@ impl Dict {
             }
             TimerKey::SvcKey => self.svc_on(SvcEvent::Timer(TimerId::KeyTick)),
             TimerKey::SvcRearm => self.svc_on(SvcEvent::Timer(TimerId::HookRearm)),
+            TimerKey::HookReady => {
+                if std::mem::take(&mut self.ready_waits) {
+                    self.on_hook(HookEvent::Ready);
+                }
+            }
             TimerKey::SvcPick => self.svc_on(SvcEvent::Timer(TimerId::Pick)),
             TimerKey::WidgetHide => {
                 self.widget = None;
@@ -1333,7 +1352,7 @@ impl Dict {
                 let fx = self.ctl_on(Event::Heard { id, result });
                 self.run(fx);
             }
-            DictMsg::Hook(h) => self.svc_on(SvcEvent::Hook(h)),
+            DictMsg::Hook(h) => self.on_hook(h),
             DictMsg::Media { seq, token } => self.on_media(seq, token),
             DictMsg::Tabs(remote) => {
                 let all = self.merged_tabs(&remote);
@@ -1906,7 +1925,50 @@ impl Dict {
     }
     // ---- the service's effects ----
 
+    /// A line of the hook. A recording this window's key began is ended by this window's key: a hook that gets ready
+    /// meanwhile (it was deaf, or another copy held the lock) takes the key only once that recording is over, or
+    /// its first press would be a start that is refused and nothing would end the recording.
+    fn on_hook(&mut self, h: HookEvent) {
+        match h {
+            HookEvent::Ready
+                if self.window_reads_key()
+                    && (self.ctl.recording() || self.key.phase == KeyPhase::Arming) =>
+            {
+                self.ready_waits = true;
+                self.host
+                    .set_timer(TimerKey::HookReady, HOOK_READY_LOOK_MS, false);
+                return;
+            }
+            HookEvent::Ready | HookEvent::Failed | HookEvent::Waiting | HookEvent::NoDesktop => {
+                self.drop_ready()
+            }
+            HookEvent::Miss(m) => {
+                if m.deaf {
+                    self.drop_ready();
+                }
+            }
+            // The window has the key until then.
+            _ if self.ready_waits => return,
+            _ => {}
+        }
+        self.svc_on(SvcEvent::Hook(h));
+    }
+
+    fn drop_ready(&mut self) {
+        self.ready_waits = false;
+        self.host.clear_timer(TimerKey::HookReady);
+    }
+
     fn svc_on(&mut self, e: SvcEvent) {
+        let was = self.hook_deaf();
+        self.svc_step(e);
+        if self.hook_deaf() != was {
+            // Posted: the page asks this very state as it draws.
+            post_ui(page_changed);
+        }
+    }
+
+    fn svc_step(&mut self, e: SvcEvent) {
         let now = self.host.now_ms();
         let Some(s) = self.svc.as_mut() else {
             return;
@@ -1965,6 +2027,7 @@ impl Dict {
                 SvcEffect::NoteFront => self.rec_session = self.host.front_session(),
                 SvcEffect::HookStart => self.hook_start(),
                 SvcEffect::HookStop => {
+                    self.drop_ready();
                     if let Some(p) = self.parts.as_mut() {
                         p.hook_stop();
                     }
@@ -2757,6 +2820,17 @@ pub fn page_left() {
 /// Whether the engine fell back to the CPU for this session (the GPU row says so).
 pub fn gpu_fell_back() -> bool {
     with_dict(|d| d.parts.as_ref().is_some_and(|p| p.gpu_fell_back())).unwrap_or(false)
+}
+
+/// What the "Dictate from any app" row says when Windows does not hand the key to the hook.
+pub const HOOK_DEAF: &str =
+    "This key only works in Flare because Windows does not pass it on from other apps.";
+
+/// `HOOK_DEAF` while the hook does not hear the key.
+pub fn hook_problem() -> Option<&'static str> {
+    with_dict(|d| d.hook_deaf())
+        .unwrap_or(false)
+        .then_some(HOOK_DEAF)
 }
 
 /// A press anywhere in the window (PT: `pointerdown` in the capture phase, but not on the field itself).
@@ -6368,6 +6442,72 @@ mod tests {
         r.d.on_timer(TimerKey::SvcRearm);
         assert_eq!(r.count("hook_start"), 2);
     }
+
+    /// Issue 492: with a hook that hears nothing the window reads the key, and the hook's late lines start nothing.
+    #[test]
+    fn a_deaf_hook_leaves_the_key_to_the_window() {
+        let mut r = any_app_rig();
+        r.d.on_msg(DictMsg::Hook(HookEvent::Miss(
+            flare_dictation::keyfeed::Miss {
+                kind: flare_dictation::keyfeed::MissKind::Silent,
+                own_front: true,
+                seen: 0,
+                quiet_ms: 5000,
+                late_ms: 0,
+                removed: false,
+                again: 0,
+                deaf: true,
+            },
+        )));
+        r.pump();
+        assert!(r.d.hook_deaf());
+        assert!(r.d.window_reads_key(), "the key works in the window");
+        assert!(!HOOK_DEAF.contains(','), "a sub text has no commas");
+        r.d.on_msg(DictMsg::Hook(HookEvent::Ready));
+        r.pump();
+        assert!(!r.d.hook_deaf() && !r.d.window_reads_key());
+    }
+
+    /// The window's recording is on when the hook gets ready (deaf before, or it waited for another copy): the
+    /// window's key still ends it, and only then does the hook have the key.
+    #[test]
+    fn a_hook_that_gets_ready_during_the_windows_recording_waits_for_its_end() {
+        let mut r = Rig::on_with_model(false);
+        r.set("flare.dictation.anywhere", "1");
+        r.set("flare.dictation.mode", "toggle");
+        r.d.apply_prefs();
+        r.d.on_msg(DictMsg::Hook(HookEvent::Waiting));
+        let tap = |r: &mut Rig, at: f64| {
+            r.at(at);
+            r.key("AltRight", false);
+            r.at(at + 50.0);
+            r.key("AltRight", true);
+        };
+        tap(&mut r, 1000.0);
+        assert!(r.d.ctl.recording(), "the window's key began it");
+        r.d.on_msg(DictMsg::Hook(HookEvent::Ready));
+        assert!(r.d.window_reads_key(), "the window still has the key");
+        for down in [true, false] {
+            r.d.on_msg(DictMsg::Hook(HookEvent::Key {
+                down,
+                code: "AltRight".into(),
+                front: None,
+            }));
+        }
+        assert!(r.d.ctl.recording());
+        r.d.on_timer(TimerKey::HookReady);
+        assert!(r.d.window_reads_key(), "looked, and it still runs");
+        let done = r.s.done.borrow_mut().take().expect("open_mic gave a done");
+        done(Ok(Box::new(FakeCapture)));
+        r.pump();
+        tap(&mut r, 3000.0);
+        r.pump();
+        assert!(!r.d.ctl.recording(), "the window's key ended it");
+        r.d.on_timer(TimerKey::HookReady);
+        assert!(!r.d.window_reads_key(), "now the hook has the key");
+        assert!(!r.host.timers.borrow().contains_key(&TimerKey::HookReady));
+    }
+
     #[test]
     fn the_hook_never_starts_with_anywhere_off() {
         let mut r = Rig::new(false);

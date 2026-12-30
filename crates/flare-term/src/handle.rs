@@ -15,7 +15,7 @@ use flare_agent::reveal::{self, RevealState};
 use flare_render::decor::Decor;
 use flare_shells::env::PluginEnv;
 use std::num::NonZeroU32;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Instant;
 
@@ -200,6 +200,12 @@ pub enum Typist {
     Remote,
 }
 
+/// Whether these typed bytes can end an agent: a line that was sent, Ctrl+C or Ctrl+D. Not an escape sequence, so not a
+/// bracketed paste either.
+fn may_end_agent(bytes: &[u8]) -> bool {
+    !bytes.starts_with(b"\x1b") && bytes.iter().any(|b| matches!(b, b'\r' | 3 | 4))
+}
+
 const TYPIST_NONE: u8 = 0;
 const TYPIST_LOCAL: u8 = 1;
 const TYPIST_REMOTE: u8 = 2;
@@ -259,6 +265,12 @@ struct Shared {
     cursor_log: Mutex<Vec<CursorStop>>,
     /// Who typed last (`TYPIST_*`), read by the tab host's size owner (rule 282).
     typist: AtomicU8,
+    /// The tab was started as a remote one: known before its session is there, for a paste made in that time.
+    starts_remote: AtomicBool,
+    /// Something typed before the session was there waits for the shell's first prompt, where it lands.
+    typed_early: AtomicBool,
+    /// How many times something was typed that can end an agent ([`may_end_agent`]).
+    end_keys: AtomicU64,
 }
 
 impl Shared {
@@ -319,8 +331,20 @@ impl Shared {
                         lk(&self.events).push(TermEvent::Bell);
                     }
                 }
+                // The first prompt after early typing holds that typing: it is told again after the prompt, so nobody
+                // takes the prompt for an empty one and types a line of Flare's own behind it (rule 1381).
+                TermEvent::Cwd(_) if self.typed_early.swap(false, Ordering::SeqCst) => {
+                    lk(&self.events).extend([ev, TermEvent::Typed]);
+                }
                 other => lk(&self.events).push(other),
             }
+        }
+    }
+
+    /// Counts the typed `bytes` that can end an agent, before their `Typed` is queued ([`TermHandle::end_keys`]).
+    fn note_end_key(&self, bytes: &[u8]) {
+        if may_end_agent(bytes) {
+            self.end_keys.fetch_add(1, Ordering::SeqCst);
         }
     }
 
@@ -498,6 +522,9 @@ impl TermHandle {
             clock: Mutex::new(None),
             cursor_log: Mutex::new(Vec::new()),
             typist: AtomicU8::new(TYPIST_NONE),
+            starts_remote: AtomicBool::new(false),
+            typed_early: AtomicBool::new(false),
+            end_keys: AtomicU64::new(0),
         });
         Arc::new(Self { sh, emu })
     }
@@ -549,6 +576,21 @@ impl TermHandle {
         // Claimed HERE, before the worker exists: a tab closed in between still finds the id and its
         // kill is remembered, so the worker starts no shell nobody can reach (review #32).
         let reserved = sh.mgr.reserve(&sh.id);
+        sh.starts_remote
+            .store(opts.remote.is_some(), Ordering::SeqCst);
+        // What the person types before the session is there waits for it, in a tab that shows a plain prompt. A tab
+        // that starts an agent keeps nothing: the agent can open with a question (trust this folder, another
+        // account), and a key from before it was on the screen must not answer it. The same for a remote tab that is
+        // brought back: what runs on its host now is not known here.
+        let starts_agent = agent.is_some()
+            || opts.fork
+            || opts
+                .remote
+                .as_ref()
+                .is_some_and(|r| r.resume.is_some() || r.live.host_tab().is_some());
+        if reserved && !starts_agent {
+            sh.mgr.keep_typing(&sh.id);
+        }
         let r = std::thread::Builder::new()
             .name("flare-start".into())
             .spawn(move || {
@@ -706,6 +748,23 @@ impl TermHandle {
         self.key_by(ev, Typist::Local)
     }
 
+    /// The person's own typing waits for a session that is still starting; a remote viewer's never does.
+    fn write_by(&self, bytes: &[u8], by: Typist) {
+        match by {
+            Typist::Local => {
+                if self.sh.mgr.write_typed(&self.sh.id, bytes) {
+                    self.sh.typed_early.store(true, Ordering::SeqCst);
+                }
+            }
+            Typist::Remote => self.sh.mgr.write(&self.sh.id, bytes),
+        }
+    }
+
+    /// Whether typing here reaches a session: a running one, or one that is starting and gets it once it is there.
+    pub fn takes_typing(&self) -> bool {
+        self.sh.mgr.takes_typing(&self.sh.id)
+    }
+
     fn key_by(&self, ev: &KeyEvent, by: Typist) -> bool {
         let app_cursor = self.mode().app_cursor;
         let Some(bytes) = crate::key_encode::encode_key(ev, app_cursor) else {
@@ -713,7 +772,8 @@ impl TermHandle {
         };
         self.sh.finish_reveal();
         self.sh.snap_to_bottom();
-        self.sh.mgr.write(&self.sh.id, &bytes);
+        self.write_by(&bytes, by);
+        self.sh.note_end_key(&bytes);
         self.sh.mark_typed_by(by);
         let data = String::from_utf8_lossy(&bytes);
         if flare_agent::question::answers_question(&data) {
@@ -733,15 +793,23 @@ impl TermHandle {
         }
         self.sh.finish_reveal();
         self.sh.snap_to_bottom();
-        self.sh.mgr.write(&self.sh.id, text.as_bytes());
+        self.write_by(text.as_bytes(), by);
+        self.sh.note_end_key(text.as_bytes());
         self.sh.mark_typed_by(by);
     }
 
     /// A paste the caller already sanitised; bracketed only when the program asked. On a remote tab it is always
     /// framed: the link sends it as one paste and the host brackets it with its own mode (rule 279). This emulator's
     /// mode is no guide there, since a snapshot carries none of the host's modes (rule 292).
+    ///
+    /// While the shell is still starting nobody knows whether it brackets, so a line end in the text could run a
+    /// command that the person never saw at a prompt: it goes as one line that waits for Enter.
     pub fn paste(&self, text: &str) {
-        self.write_paste(text, self.mode().bracketed_paste || self.is_remote());
+        if !self.pastes_framed() && self.sh.mgr.keeps_typing(&self.sh.id) {
+            self.write_paste(&flare_shells::paste::one_line(text), false);
+            return;
+        }
+        self.write_paste(text, self.mode().bracketed_paste || self.pastes_framed());
     }
 
     /// A sanitised paste that must wait at the prompt for the person to send ("Ask agent", #33). Bracketed when the
@@ -752,8 +820,13 @@ impl TermHandle {
         if bracketed {
             self.write_paste(text, true);
         } else {
-            self.write_paste(&flare_shells::paste::one_line(text), self.is_remote());
+            self.write_paste(&flare_shells::paste::one_line(text), self.pastes_framed());
         }
+    }
+
+    /// Whether a paste is framed whatever this emulator's mode says: a remote tab, one whose session is starting too.
+    fn pastes_framed(&self) -> bool {
+        self.is_remote() || self.sh.starts_remote.load(Ordering::SeqCst)
     }
 
     fn is_remote(&self) -> bool {
@@ -771,7 +844,8 @@ impl TermHandle {
         let bytes = flare_shells::paste::paste_bytes(text, bracketed);
         self.sh.finish_reveal();
         self.sh.snap_to_bottom();
-        self.sh.mgr.write(&self.sh.id, &bytes);
+        self.write_by(&bytes, by);
+        self.sh.note_end_key(&bytes);
         self.sh.mark_typed_by(by);
     }
 
@@ -949,7 +1023,8 @@ impl TermHandle {
         match input {
             PluginInput::Paste(text) => {
                 let text = flare_shells::paste::sanitize_paste(text);
-                if text.is_empty() {
+                // Only a session that is there: a plugin's words never wait for one that is starting.
+                if text.is_empty() || self.shell_id().is_none() {
                     return false;
                 }
                 self.paste(&text);
@@ -958,6 +1033,7 @@ impl TermHandle {
                 self.sh.finish_reveal();
                 self.sh.snap_to_bottom();
                 self.sh.mgr.write(&self.sh.id, b"\r");
+                self.sh.note_end_key(b"\r");
                 self.sh.mark_typed();
             }
             PluginInput::Choose(n) => {
@@ -977,6 +1053,7 @@ impl TermHandle {
                 self.sh.finish_reveal();
                 self.sh.snap_to_bottom();
                 self.sh.mgr.write(&self.sh.id, bytes);
+                self.sh.note_end_key(bytes);
                 self.sh.mark_typed();
             }
             PluginInput::Type(text) => {
@@ -1031,6 +1108,7 @@ impl TermHandle {
         self.sh.finish_reveal();
         self.sh.snap_to_bottom();
         self.sh.mgr.write(&self.sh.id, bytes);
+        self.sh.note_end_key(bytes);
         self.sh.mark_typed();
         true
     }
@@ -1083,6 +1161,11 @@ impl TermHandle {
         let mut evs = lk(&self.sh.events);
         self.sh.output_pending.store(false, Ordering::SeqCst);
         std::mem::take(&mut *evs)
+    }
+
+    /// How many times something was typed that can end an agent: a line sent, Ctrl+C or Ctrl+D. Only the count is kept.
+    pub fn end_keys(&self) -> u64 {
+        self.sh.end_keys.load(Ordering::SeqCst)
     }
 
     /// How many times something was typed that [`TermHandle::drain_events`] did not hand out yet: typing wakes nobody,
@@ -1600,6 +1683,209 @@ mod tests {
         assert_eq!(sent(), vec![RemoteIntent::Paste("one two".into())]);
         // A line of Flare's own is never typed into a remote tab.
         assert!(!h.session_key(SessionKey::Line(FixedLine::Continue)));
+    }
+
+    // Typing before the session is there.
+
+    fn gated() -> (Arc<TermHandle>, Arc<FakeSpawner>, crate::fake::Opener) {
+        let sp = FakeSpawner::new();
+        let (shells, opener) = FakeShells::gated();
+        let mgr = SessionManager::new(sp.clone(), shells, SessionOptions::default());
+        (TermHandle::new("a", mgr, 80, 24), sp, opener)
+    }
+
+    /// Keys, committed text and a paste made while the shell starts arrive in order; a plugin's input, Flare's own
+    /// words, a remote viewer's typing and a mouse report do not wait for it.
+    #[test]
+    fn only_the_persons_typing_waits_for_a_starting_shell() {
+        let (h, sp, opener) = gated();
+        h.start(start_opts());
+        assert!(h.takes_typing());
+        assert!(h.send_key(&key_a()));
+        h.send_text("b");
+        assert!(!h.plugin_input(PluginInput::Paste("P")));
+        h.plugin_input(PluginInput::Enter);
+        h.plugin_input(PluginInput::Choose(1));
+        h.session_key(SessionKey::Enter);
+        h.write_report(b"R");
+        h.remote_input(&[RemoteIntent::Text("V".into())]);
+        h.paste("c d");
+        opener.open();
+        wait_until("the shell", || h.shell_id().is_some());
+        h.send_text("e");
+        let f = sp.made()[0].clone();
+        wait_until("the typing", || f.written().ends_with(b"e"));
+        assert_eq!(f.written(), b"abc de");
+    }
+
+    /// Nobody knows yet whether a starting shell brackets a paste, so no line of an early one may run by itself.
+    #[test]
+    fn a_paste_with_lines_never_runs_in_a_starting_shell() {
+        let (h, sp, opener) = gated();
+        h.start(start_opts());
+        h.paste("rm -rf build\r\nmake\n");
+        opener.open();
+        wait_until("the shell", || h.shell_id().is_some());
+        h.send_text("|");
+        let f = sp.made()[0].clone();
+        wait_until("the typing", || f.written().ends_with(b"|"));
+        let got = String::from_utf8(f.written()).unwrap();
+        assert!(!got.contains(['\r', '\n']), "{got:?}");
+        assert!(got.starts_with("rm -rf build make"), "{got:?}");
+    }
+
+    /// A sent line, Ctrl+C and Ctrl+D can end an agent; letters, arrows and a bracketed paste cannot.
+    #[test]
+    fn only_a_line_and_the_end_keys_count_as_an_end() {
+        let t = T::started();
+        t.h.send_text("exit");
+        assert!(t.h.send_key(&key_a()));
+        assert!(t.h.send_key(&KeyEvent::new("ArrowUp", "ArrowUp")));
+        t.h.write_paste("a\rb", true);
+        assert_eq!(t.h.end_keys(), 0);
+        assert!(t.h.send_key(&KeyEvent::new("Enter", "Enter")));
+        assert!(t.h.send_key(&KeyEvent::new("c", "KeyC").text("c").ctrl()));
+        assert!(t.h.send_key(&KeyEvent::new("d", "KeyD").text("d").ctrl()));
+        t.h.send_text("/exit\r");
+        assert!(t.h.session_key(SessionKey::Enter));
+        assert_eq!(t.h.end_keys(), 5);
+    }
+
+    /// Early typing lands at the first prompt, so that prompt is not told as an empty one (rule 1381); the next one is.
+    #[test]
+    fn the_first_prompt_after_early_typing_is_not_an_empty_one() {
+        let (h, sp, opener) = gated();
+        h.start(start_opts());
+        h.send_text("abc");
+        assert!(h.drain_events().contains(&TermEvent::Typed));
+        opener.open();
+        wait_until("the shell", || h.shell_id().is_some());
+        let told = |feed: &[u8]| {
+            sp.made()[0].feed(feed);
+            let mut got = Vec::new();
+            let end = Instant::now() + Duration::from_secs(3);
+            while !got.iter().any(|e| matches!(e, TermEvent::Cwd(_))) && Instant::now() < end {
+                got.extend(h.drain_events());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            got.retain(|e| matches!(e, TermEvent::Cwd(_) | TermEvent::Typed));
+            got
+        };
+        let cwd = |p: &str| TermEvent::Cwd(p.into());
+        assert_eq!(
+            told(b"\x1b]9;9;C:\\one\x07> "),
+            [cwd("C:\\one"), TermEvent::Typed]
+        );
+        assert_eq!(told(b"\x1b]9;9;C:\\two\x07> "), [cwd("C:\\two")]);
+    }
+
+    /// A key typed before an agent's tab has its session is dropped: it could answer a question nobody has seen.
+    #[test]
+    fn typing_never_waits_for_a_tab_that_starts_an_agent() {
+        let resume = |fork| StartOptions {
+            resume: Some(RID.into()),
+            fork,
+            ..start_opts()
+        };
+        let (h, sp, opener) = gated();
+        h.start(resume(false));
+        assert!(!h.takes_typing());
+        h.send_text("1");
+        h.send_text("\r");
+        h.paste("y");
+        opener.open();
+        wait_until("the shell", || h.shell_id().is_some());
+        h.send_text("later");
+        let f = sp.made()[0].clone();
+        wait_until("the typing", || f.written().ends_with(b"later"));
+        assert_eq!(f.written(), b"later");
+        // A fork, and a remote tab that resumes on its host, start an agent too.
+        let on_host = StartOptions {
+            remote: Some(crate::remote_pty::RemoteSpec {
+                machine: "studio".into(),
+                folder: "/srv/proj".into(),
+                resume: Some(RID.into()),
+                past: None,
+                live: crate::remote_pty::RemoteLive::default(),
+            }),
+            ..start_opts()
+        };
+        let (h, _sp, opener) = gated();
+        h.start(resume(true));
+        assert!(!h.takes_typing());
+        opener.open();
+        let remote = crate::fake::FakeRemote::new();
+        remote.hold();
+        let sp = Arc::new(crate::pty::RoutingSpawner {
+            local: FakeSpawner::new(),
+            remote: remote.clone(),
+        });
+        let mgr = SessionManager::new(sp, FakeShells::new(), SessionOptions::default());
+        let h = TermHandle::new("r", mgr, 80, 24);
+        h.start(on_host);
+        assert!(!h.takes_typing());
+        remote.release();
+        // A remote tab that is brought back shows whatever runs on its host now, an agent's question too.
+        let remote = crate::fake::FakeRemote::new();
+        remote.hold();
+        let sp = Arc::new(crate::pty::RoutingSpawner {
+            local: FakeSpawner::new(),
+            remote: remote.clone(),
+        });
+        let mgr = SessionManager::new(sp, FakeShells::new(), SessionOptions::default());
+        let h = TermHandle::new("b", mgr, 80, 24);
+        h.start(StartOptions {
+            remote: Some(crate::remote_pty::RemoteSpec {
+                machine: "studio".into(),
+                folder: "/srv/proj".into(),
+                resume: None,
+                past: None,
+                live: crate::remote_pty::RemoteLive::new(Some("t1".into()), 0, None),
+            }),
+            ..start_opts()
+        });
+        assert!(!h.takes_typing());
+        remote.release();
+    }
+
+    /// A paste made before a remote tab has its session still crosses as one paste (rule 292).
+    #[test]
+    fn a_paste_before_the_remote_session_is_there_crosses_as_one_paste() {
+        let remote = crate::fake::FakeRemote::new();
+        remote.hold();
+        let sp = Arc::new(crate::pty::RoutingSpawner {
+            local: FakeSpawner::new(),
+            remote: remote.clone(),
+        });
+        let mgr = SessionManager::new(sp, FakeShells::new(), SessionOptions::default());
+        let h = TermHandle::new("r", mgr, 80, 24);
+        h.start(StartOptions {
+            remote: Some(crate::remote_pty::RemoteSpec {
+                machine: "studio".into(),
+                folder: "/srv/proj".into(),
+                resume: None,
+                past: None,
+                live: crate::remote_pty::RemoteLive::default(),
+            }),
+            ..start_opts()
+        });
+        wait_until("the spawn", || !remote.made().is_empty());
+        h.send_text("a");
+        h.paste("one\ntwo");
+        remote.release();
+        let io = remote.made()[0].1.clone();
+        let mut got = Vec::new();
+        let end = Instant::now() + Duration::from_secs(3);
+        while got.len() < 2 && Instant::now() < end {
+            got.extend(io.take_outgoing(Duration::from_millis(20)).intents);
+        }
+        assert_eq!(
+            got,
+            vec![
+                RemoteIntent::Text("a".into()),
+                RemoteIntent::Paste("one\rtwo".into())
+            ]
+        );
     }
 
     // The resume reveal.

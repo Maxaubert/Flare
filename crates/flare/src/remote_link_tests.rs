@@ -2,6 +2,7 @@
 //! the real one does (a ring with a start, `gap` when a viewer asks for what fell out of it). No ssh, no other machine.
 
 use super::*;
+use crate::remote_closes::{self, Closes};
 use flare_ctl::remote::parse_intents;
 use flare_term::remote_pty::FolderFile;
 use std::collections::{HashMap, HashSet};
@@ -578,7 +579,18 @@ fn rig_seen_on(
     timing: Timing,
     pc: bool,
 ) -> Rig {
-    let sp = RemoteSpawner::new(
+    rig_kept(host, live, timing, pc, None)
+}
+
+/// A rig whose closes are remembered in `closes` (rule 2078).
+fn rig_kept(
+    host: FakeHost,
+    live: flare_term::remote_pty::RemoteLive,
+    timing: Timing,
+    pc: bool,
+    closes: Option<Arc<Closes>>,
+) -> Rig {
+    let mut sp = RemoteSpawner::new(
         Arc::new(FakeConnector {
             host: host.clone(),
             conns: AtomicU64::new(1),
@@ -586,6 +598,9 @@ fn rig_seen_on(
         timing,
     )
     .on_a_pc(pc);
+    if let Some(c) = closes {
+        sp = sp.with_closes(c);
+    }
     let spec = SpawnSpec {
         exe: String::new(),
         args: Vec::new(),
@@ -1432,7 +1447,7 @@ fn the_ssh_command_is_argv_items_quoted_for_the_hosts_shell() {
 fn a_paired_machines_ssh_uses_its_address_port_key_and_known_hosts_as_argv_items() {
     let paired = Machine {
         id: "pc".into(),
-        name: "Max's PC".into(),
+        name: "Sam's PC".into(),
         kind: Some(Os::Pc),
         ssh: "192.0.2.139".into(),
         user: Some("max".into()),
@@ -1657,7 +1672,7 @@ fn flares_key_is_made_private_before_ssh_runs_with_it() {
 #[test]
 fn machines_json_reads_and_writes_the_address_port_key_and_known_hosts() {
     let raw = r#"{"machines":[
-        {"id":"pc","name":"Max's PC","kind":"pc","host":"192.0.2.139","port":2222,"user":"max",
+        {"id":"pc","name":"Sam's PC","kind":"pc","host":"192.0.2.139","port":2222,"user":"max",
          "key":"C:/Flare/id_flare_ed25519","known_hosts":"C:/Flare/known_hosts"},
         {"id":"bad-port","ssh":"x","port":70000},
         {"id":"zero-port","ssh":"x","port":0},
@@ -3170,4 +3185,298 @@ fn an_open_a_restoring_host_refuses_goes_again_with_its_id() {
     assert_eq!(opens.len(), 2);
     assert_eq!(opens[0]["open_id"], opens[1]["open_id"]);
     assert_eq!(lk(&r.host).tabs.len(), 1);
+}
+
+// ---- rule 2078: a close the host did not hear is told later ----
+
+/// The remembered closes over the fake host, trying again every few ms.
+fn closes_at(dir: &Path, host: &FakeHost) -> Arc<Closes> {
+    Closes::new(
+        dir,
+        Arc::new(FakeConnector {
+            host: host.clone(),
+            conns: AtomicU64::new(1000),
+        }),
+        remote_closes::Times {
+            own_link: Duration::from_secs(5),
+            first: Duration::from_millis(20),
+            longest: Duration::from_millis(80),
+            call: Duration::from_secs(1),
+            open_may_land: Duration::from_secs(120),
+        },
+    )
+}
+
+/// A host with one session, `h3`, that open id `o-1` made.
+fn host_with_o1() -> FakeHost {
+    let host = FakeHost::default();
+    {
+        let mut st = lk(&host);
+        st.next = 3;
+        st.tabs.insert("h3".into(), HostTab::default());
+        st.open_ids.insert("o-1".into(), "h3".into());
+    }
+    host
+}
+
+fn o1(host_tab: Option<&str>) -> flare_term::remote_pty::RemoteLive {
+    flare_term::remote_pty::RemoteLive::new(host_tab.map(str::to_string), 0, Some("o-1".into()))
+}
+
+/// What the window does with a close: written down, then the pty ends.
+fn close(r: &mut Rig, c: &Closes) {
+    c.add("mac", "o-1", r.live.host_tab().is_some());
+    r.pty.kill();
+}
+
+/// The case of 2026-12-28: the host started again and could not be reached while its tabs were closed on the other PC.
+#[test]
+fn a_tab_closed_while_its_host_was_away_ends_there_once_it_is_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host_with_o1();
+    let c = closes_at(dir.path(), &host);
+    c.start(Vec::new());
+    let mut r = rig_kept(host, o1(Some("h3")), fast(), true, Some(Arc::clone(&c)));
+    r.live_on();
+    lk(&r.host).refuse = true;
+    r.host.restart();
+    wait_for("the link down", || r.live.link() == LinkState::Down);
+    close(&mut r, &c);
+    wait_for("the worker's end", || r.live.link() == LinkState::Ended);
+    std::thread::sleep(Duration::from_millis(100)); // sync-ok: test code only, some tries that fail
+    assert_eq!(c.pending().len(), 1, "no try reached the host");
+    assert!(lk(&r.host).tabs.contains_key("h4"), "it still runs there");
+    lk(&r.host).refuse = false;
+    wait_for("the close", || lk(&r.host).closed == ["h4"]);
+    wait_for("the end of the list", || c.pending().is_empty());
+}
+
+/// Flare quit before the host was back: the next run tells it.
+#[test]
+fn a_close_not_delivered_goes_out_after_a_restart_of_this_flare() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host_with_o1();
+    lk(&host).refuse = true;
+    let c = closes_at(dir.path(), &host);
+    // Never started: the quit alone writes it.
+    c.add("mac", "o-1", true);
+    c.flush();
+    lk(&host).refuse = false;
+    let again = closes_at(dir.path(), &host);
+    again.start(Vec::new());
+    wait_for("the close", || lk(&host).closed == ["h3"]);
+    wait_for("the end of the list", || again.pending().is_empty());
+    again.flush();
+    let third = closes_at(dir.path(), &host);
+    third.add("mac", "o-9", true);
+    third.flush();
+    assert_eq!(third.pending().len(), 1, "o-1 is not in the file any more");
+}
+
+/// A saved close never ends the session of a tab that is open here.
+#[test]
+fn a_tab_open_here_wins_over_a_remembered_close() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host_with_o1();
+    let c = closes_at(dir.path(), &host);
+    c.add("mac", "o-1", true);
+    c.add("mac", "o-2", true);
+    c.flush();
+    let again = closes_at(dir.path(), &host);
+    again.start(vec!["o-1".into()]);
+    wait_for("o-2 told", || {
+        host.calls("remote.find") == 1 && again.pending().is_empty()
+    });
+    assert!(lk(&host).tabs.contains_key("h3"));
+    assert_eq!(host.calls("remote.close"), 0);
+}
+
+/// The quit and a link that breaks write nothing down, and nothing ends.
+#[test]
+fn a_quit_or_a_broken_link_ends_no_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host_with_o1();
+    let c = closes_at(dir.path(), &host);
+    c.start(Vec::new());
+    let mut r = rig_kept(host, o1(Some("h3")), fast(), true, Some(Arc::clone(&c)));
+    r.live_on();
+    r.host.cut();
+    wait_for("a second link", || lk(&r.host).connects >= 2);
+    r.live_on();
+    r.pty.leave();
+    wait_for("the worker's end", || r.live.link() == LinkState::Ended);
+    std::thread::sleep(Duration::from_millis(100)); // sync-ok: test code only
+    assert!(c.pending().is_empty());
+    assert_eq!(r.host.calls("remote.close"), 0);
+    assert!(lk(&r.host).tabs.contains_key("h3"));
+}
+
+/// A host that still brings its tabs back says `unavailable`: the close waits for it, on the closed tab's own link too.
+#[test]
+fn a_close_while_the_host_restores_its_tabs_is_told_when_they_are_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host_with_o1();
+    lk(&host).find_not_yet = u32::MAX;
+    let c = closes_at(dir.path(), &host);
+    c.start(Vec::new());
+    let mut r = rig_kept(host, o1(Some("h-old")), fast(), true, Some(Arc::clone(&c)));
+    wait_for("the look for it", || r.host.calls("remote.find") >= 1);
+    close(&mut r, &c);
+    wait_for("the worker's end", || r.live.link() == LinkState::Ended);
+    assert_eq!(c.pending().len(), 1);
+    lk(&r.host).find_not_yet = 0;
+    wait_for("the close", || lk(&r.host).closed == ["h3"]);
+}
+
+/// The open's answer was lost, so the tab never knew its host tab: its close still ends what the open made.
+#[test]
+fn a_close_after_a_lost_open_answer_ends_the_session_it_made() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = FakeHost::default();
+    lk(&host).lose_open_answers = 1;
+    let slow = Timing {
+        backoff_min: Duration::from_secs(2),
+        ..fast()
+    };
+    let c = closes_at(dir.path(), &host);
+    c.start(Vec::new());
+    let mut r = rig_kept(host, o1(None), slow, true, Some(Arc::clone(&c)));
+    wait_for("the link down", || r.live.link() == LinkState::Down);
+    assert_eq!(r.live.host_tab(), None);
+    close(&mut r, &c);
+    wait_for("the close", || lk(&r.host).closed == ["h1"]);
+    wait_for("the end of the list", || c.pending().is_empty());
+}
+
+/// "Not there" is not believed yet for an open that was never answered: it can still land on the host.
+#[test]
+fn an_open_that_lands_after_its_close_is_ended_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = FakeHost::default();
+    let c = closes_at(dir.path(), &host);
+    c.start(Vec::new());
+    c.add("mac", "o-1", false);
+    c.free("o-1");
+    wait_for("some looks", || host.calls("remote.find") >= 2);
+    assert_eq!(c.pending().len(), 1);
+    {
+        let mut st = lk(&host);
+        st.tabs.insert("h3".into(), HostTab::default());
+        st.open_ids.insert("o-1".into(), "h3".into());
+    }
+    wait_for("the close", || lk(&host).closed == ["h3"]);
+}
+
+/// The link breaks under the close itself.
+#[test]
+fn a_close_the_link_broke_under_is_told_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host_with_o1();
+    let c = closes_at(dir.path(), &host);
+    c.start(Vec::new());
+    let slow = Timing {
+        poll_max: Duration::from_secs(1),
+        poll_min: Duration::from_secs(1),
+        ..fast()
+    };
+    let mut r = rig_kept(host, o1(Some("h3")), slow, true, Some(Arc::clone(&c)));
+    r.live_on();
+    // The worker waits for its next poll: the first call over the dead link is the close.
+    std::thread::sleep(Duration::from_millis(50)); // sync-ok: test code only
+    r.host.cut();
+    close(&mut r, &c);
+    wait_for("the close", || lk(&r.host).closed == ["h3"]);
+    wait_for("the end of the list", || c.pending().is_empty());
+}
+
+/// Seven tabs closed at once while the host was away go over one link.
+#[test]
+fn many_closes_for_one_machine_go_over_one_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = FakeHost::default();
+    {
+        let mut st = lk(&host);
+        for i in 0..7 {
+            st.tabs.insert(format!("h{i}"), HostTab::default());
+            st.open_ids.insert(format!("o-{i}"), format!("h{i}"));
+        }
+        st.tabs.insert("h-other".into(), HostTab::default());
+    }
+    let c = closes_at(dir.path(), &host);
+    for i in 0..7 {
+        c.add("mac", &format!("o-{i}"), true);
+    }
+    c.flush();
+    let again = closes_at(dir.path(), &host);
+    again.start(Vec::new());
+    wait_for("the end of the list", || {
+        again.pending().is_empty() && lk(&host).closed.len() == 7
+    });
+    assert_eq!(lk(&host).connects, 1);
+    assert!(
+        lk(&host).tabs.contains_key("h-other"),
+        "only what was closed"
+    );
+}
+
+/// A tab whose link reaches the machine lets the waiting closes go at once.
+#[test]
+fn a_link_that_reaches_the_machine_sends_the_waiting_closes_now() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host_with_o1();
+    lk(&host).refuse = true;
+    let c = Closes::new(
+        dir.path(),
+        Arc::new(FakeConnector {
+            host: host.clone(),
+            conns: AtomicU64::new(1000),
+        }),
+        remote_closes::Times {
+            first: Duration::from_secs(600),
+            ..remote_closes::Times::default()
+        },
+    );
+    c.start(Vec::new());
+    c.add("mac", "o-1", true);
+    c.free("o-1");
+    lk(&host).refuse = false;
+    let other = flare_term::remote_pty::RemoteLive::new(None, 0, Some("o-2".into()));
+    let r = rig_kept(host, other, fast(), true, Some(Arc::clone(&c)));
+    wait_for("the close", || lk(&r.host).closed == ["h3"]);
+    r.live_on();
+}
+
+/// An older host gives a tab id again after a restart: a late close by id could end another session, so none goes.
+#[test]
+fn an_older_host_is_never_told_late_by_tab_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host_with_o1();
+    lk(&host).no_find = true;
+    let c = closes_at(dir.path(), &host);
+    c.start(Vec::new());
+    c.add("mac", "o-1", true);
+    c.free("o-1");
+    wait_for("the end of the list", || c.pending().is_empty());
+    assert_eq!(host.calls("remote.close"), 0);
+}
+
+/// The host is asked without starting a Flare there.
+#[test]
+fn a_quiet_link_never_starts_a_flare_on_the_host() {
+    let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let ssh = v(&["ssh", "--", "pc", "cmd /c \"C:\\f.exe\" --serve-remote"]);
+    assert_eq!(
+        no_start_argv(&ssh, false),
+        v(&[
+            "ssh",
+            "--",
+            "pc",
+            "cmd /c \"C:\\f.exe\" --serve-remote --no-start"
+        ])
+    );
+    let own = v(&["flare", "--serve-remote"]);
+    assert_eq!(
+        no_start_argv(&own, true),
+        v(&["flare", "--serve-remote", "--no-start"])
+    );
 }

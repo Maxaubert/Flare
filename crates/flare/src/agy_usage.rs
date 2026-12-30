@@ -427,12 +427,19 @@ mod tree {
             // SAFETY: null attributes and a null name make an unnamed job with the default security.
             let h = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
             if h.is_null() {
+                let e = std::io::Error::last_os_error();
+                log::warn!("a status program runs without a job, none was made: {e}");
                 return None;
             }
             let t = Tree(h);
             // SAFETY: both handles are live: the job just made, the process owned by `child`.
             let ok = unsafe { AssignProcessToJobObject(t.0, child.as_raw_handle().cast()) };
-            (ok != 0).then_some(t)
+            if ok == 0 {
+                let e = std::io::Error::last_os_error();
+                log::warn!("a status program runs without its job: {e}");
+                return None;
+            }
+            Some(t)
         }
 
         /// Ends every process in the job.

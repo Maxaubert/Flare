@@ -288,7 +288,7 @@ Run these between Max's PC and Max's Mac on the home network, with Computer shar
 (the PR 2 lines above). Note both Flare versions, the macOS version and whether the Windows account is an
 administrator.
 
-- [ ] PC sharing on, Mac opens Add a machine: "Max's PC" (or the PC's name) shows first in the drop-down with the
+- [ ] PC sharing on, Mac opens Add a machine: "Sam's PC" (or the PC's name) shows first in the drop-down with the
   Windows logo, within a few seconds. On the Mac's first browse, macOS asks to find devices on the local network
   (Flare.app's `NSLocalNetworkUsageDescription`); after Allow, the PC shows.
 - [ ] Windows: the first announcement shows no firewall "allow access" dialog (PR 2's `Flare-Pairing-In` rule covers
@@ -320,7 +320,7 @@ administrator.
   it again: busy for 2 minutes now, then 10. A typo and then the right code pairs with no wait.
 - [ ] `ncat <PC> <pairing port>` and type nothing: within 5 s the PC closes it, and meanwhile the Mac can still pick
   the PC and gets its code.
-- [ ] A Windows account whose name has a space ("Max Aubert"): pairing works and the remote tab opens; the Mac's
+- [ ] A Windows account whose name has a space ("Ada Smith"): pairing works and the remote tab opens; the Mac's
   `machines.json` holds the name as written.
 - [ ] Pair from the Mac, and turn sharing off on the PC while its UAC prompt for the key is up. After Yes: the key is
   not left in `administrators_authorized_keys`, the Linked list stays empty, and the turn off's own prompt follows.

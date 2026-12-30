@@ -292,6 +292,7 @@ pub fn choose_feed(ship: &Ship, env: &dyn Fn(&str) -> Option<String>) -> FeedCho
             preset_offer: Some(Offer {
                 version: "99.0.0".into(),
                 notes,
+                size: 38_000_000,
                 mock: false,
                 token: 0,
             }),

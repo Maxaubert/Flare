@@ -142,6 +142,10 @@ impl Screen for HandleScreen<'_> {
     fn host_holds(&self, tab: &str) -> bool {
         self.blind.contains(tab) && self.said.contains_key(tab)
     }
+
+    fn host_works(&self, tab: &str) -> bool {
+        self.blind.contains(tab) && self.said.get(tab).is_some_and(|s| s == "working")
+    }
 }
 
 /// The question watch's rows, read from one handle.
@@ -249,6 +253,8 @@ struct QuestionRec {
     seq: u64,
     /// The last words seen on screen (the widget's question or the permission line), and when they first showed.
     words: Option<(String, u64)>,
+    /// What the tab's tooltip was last told ([`AgentHub::asked_words`]): any other words, or none, are a change to draw.
+    asked: Option<String>,
     /// The words a read of the screen gave a plugin before the watch looked (`AgentHub::read_now`), and when: the next
     /// sync takes them as the words seen, so another question after them gets its own id.
     given: std::cell::RefCell<Option<(String, u64)>>,
@@ -263,6 +269,11 @@ struct FreshRead {
     question: Option<ShownQuestion>,
     permission: Option<String>,
 }
+
+/// How long after a key an agent's end is still that key's: the poll's slowest look (20 s) and a slow exit.
+const END_KEY_MS: u64 = 30_000;
+/// An agent's report that comes this soon after a key may be from before it.
+const LATE_REPORT_MS: u64 = 2_000;
 
 /// What the hub counted in one tab for the automatic messages: each count only goes up, so a change since an earlier
 /// read shows.
@@ -307,6 +318,9 @@ pub struct AgentHub {
     prompt_fresh: HashSet<String>,
     /// The tabs in which something was typed or pasted since their shell started (rule 1608).
     typed_since_start: HashSet<String>,
+    /// Each tab's last typed line, Ctrl+C or Ctrl+D: the handle's count of them, and when, until the agent
+    /// works after it (then it did not end the agent).
+    end_keys: HashMap<String, (u64, Option<u64>)>,
     /// How many prompt reports each tab's shell has made (rule 1381: an end is done at the next one).
     prompts_seen: HashMap<String, u64>,
     /// Each tab's agent folder: the folder its Claude session works in, as its hooks last named it (`panel.state`
@@ -330,6 +344,8 @@ pub struct AgentHub {
     remote_repeat: HashSet<String>,
     /// The words of a remote tab's question, as its host read them off its screen (rule 294).
     remote_question: HashMap<String, String>,
+    /// The line of the permission prompt a remote tab's host shows. For the tooltip only: never a question's words.
+    remote_permission: HashMap<String, String>,
     /// The agent a remote tab's host names in its status, idle or not (rule 1305: the opener asks before a Close while
     /// one is there). Gone with the tab.
     remote_kind: HashMap<String, DetectedAgent>,
@@ -383,6 +399,7 @@ impl AgentHub {
             bridge_seq: 0,
             prompt_fresh: HashSet::new(),
             typed_since_start: HashSet::new(),
+            end_keys: HashMap::new(),
             prompts_seen: HashMap::new(),
             agent_folders: HashMap::new(),
             agent_start_folders: HashMap::new(),
@@ -392,6 +409,7 @@ impl AgentHub {
             remote_said: HashMap::new(),
             remote_repeat: HashSet::new(),
             remote_question: HashMap::new(),
+            remote_permission: HashMap::new(),
             remote_kind: HashMap::new(),
             hidden: HashSet::new(),
             question_recs: HashMap::new(),
@@ -598,6 +616,7 @@ impl AgentHub {
                         since: now,
                         seq: self.question_count,
                         words: None,
+                        asked: None,
                         given: std::cell::RefCell::default(),
                         unread_logged: std::cell::RefCell::default(),
                     },
@@ -617,6 +636,18 @@ impl AgentHub {
                         .entry(t.clone())
                         .or_insert_with(|| QuestionWatch::new(QUESTION_SETTLE_MS))
                         .on_output(now);
+                }
+            }
+            // The tooltip shows the words: other ones, or none, are a change to draw; the same ones wrapped elsewhere are not.
+            let asked = self.asked_words(t);
+            if let Some(rec) = self.question_recs.get_mut(t) {
+                let same = match (&rec.asked, &asked) {
+                    (Some(a), Some(b)) => same_but_blanks(a, b),
+                    (a, b) => a.is_none() && b.is_none(),
+                };
+                if !same {
+                    rec.asked = asked;
+                    self.changed = true;
                 }
             }
             let Some(words) = self.shown_words(t) else {
@@ -959,6 +990,27 @@ impl AgentHub {
         }
     }
 
+    /// The "Do you want to ...?" line of the permission prompt `tab` shows now, as the last look at its screen read it; a
+    /// remote tab's is its host's.
+    pub fn permission_text(&self, tab: &str) -> Option<String> {
+        if self.remote.contains(tab) {
+            return self.remote_permission.get(tab).cloned();
+        }
+        match self.shown(tab) {
+            crate::pending_question::Screen::Permission(l) => Some(l.to_string()),
+            _ => None,
+        }
+    }
+
+    /// The words of what `tab` asks, for its tooltip: its question's, else its permission prompt's line. None when the
+    /// screen gave none. The same for a local and a remote tab.
+    pub fn asked_words(&self, tab: &str) -> Option<String> {
+        match self.shown(tab) {
+            crate::pending_question::Screen::Choice(t) => Some(t.to_string()),
+            _ => self.permission_text(tab),
+        }
+    }
+
     /// A question box is up in the tab: the agent's hooks say so, or the screen's watch has read one.
     pub fn question_up(&self, tab: &str) -> bool {
         self.ind.question_ids().contains(tab)
@@ -1062,6 +1114,17 @@ impl AgentHub {
                                     .push((id.clone(), DecorGone::SessionChanged));
                             }
                         }
+                        // The agent went on after the key, so the key did not end it. A report may still be on its way
+                        // when the key ends the agent: only a new turn counts at once.
+                        let new_turn =
+                            signal.state == HookState::Working && signal.session.is_some();
+                        if let Some(k) = self.end_keys.get_mut(id)
+                            && k.1.is_some_and(|at| {
+                                new_turn || now.saturating_sub(at) >= LATE_REPORT_MS
+                            })
+                        {
+                            k.1 = None;
+                        }
                         let not_asked = signal.state != flare_agent::signal::HookState::Question;
                         self.ind_handle(
                             now,
@@ -1119,6 +1182,11 @@ impl AgentHub {
                 HostEvent::Typed { id } => {
                     self.prompt_fresh.remove(id);
                     self.typed_since_start.insert(id.clone());
+                    let ends = (self.deps.handle)(id).map_or(0, |h| h.end_keys());
+                    let last = self.end_keys.entry(id.clone()).or_default();
+                    if last.0 != ends {
+                        *last = (ends, Some(now));
+                    }
                     self.counts.entry(id.clone()).or_default().typed += 1;
                     self.ind.activity.mark_touched(id, now);
                 }
@@ -1157,6 +1225,7 @@ impl AgentHub {
         // A new shell has shown no prompt yet: the old shell's prompt report says nothing about it (rule 1583).
         self.prompt_fresh.remove(tab);
         self.typed_since_start.remove(tab);
+        self.end_keys.remove(tab);
         // Nor does the old Claude's Remote Control report, even when the new one resumes its session (rule 1799).
         self.bridge.remove(tab);
         let resumed = valid_resume(resume);
@@ -1275,6 +1344,19 @@ impl AgentHub {
             // The notifier reads the words: a change is worth a look.
             self.changed = true;
         }
+        let line = st
+            .permission
+            .as_ref()
+            .filter(|p| !p.trim().is_empty())
+            .cloned();
+        if self.remote_permission.get(tab) != line.as_ref() {
+            // The tooltip shows it.
+            self.changed = true;
+            match line {
+                Some(l) => self.remote_permission.insert(tab.to_string(), l),
+                None => self.remote_permission.remove(tab),
+            };
+        }
         if let Some(s) = st.session.as_deref().filter(|s| is_session_id(s)) {
             let old = self.sessions.insert(tab.to_string(), s.to_string());
             if old.as_deref() != Some(s) {
@@ -1318,6 +1400,7 @@ impl AgentHub {
         if self.remote_question.remove(tab).is_some() {
             self.changed = true;
         }
+        self.remote_permission.remove(tab);
         self.ind.activity.suppress(tab, now, REMOTE_ATTACH_QUIET_MS);
         self.ind.remote_silent(now, tab);
         self.settle(now);
@@ -1377,6 +1460,7 @@ impl AgentHub {
         self.remote.remove(tab);
         self.remote_said.remove(tab);
         self.remote_question.remove(tab);
+        self.remote_permission.remove(tab);
         self.remote_kind.remove(tab);
         self.hidden.remove(tab);
         self.question_recs.remove(tab);
@@ -1398,6 +1482,7 @@ impl AgentHub {
         self.bridge.remove(tab);
         self.prompt_fresh.remove(tab);
         self.typed_since_start.remove(tab);
+        self.end_keys.remove(tab);
         self.prompts_seen.remove(tab);
         self.agent_folders.remove(tab);
         self.agent_start_folders.remove(tab);
@@ -1693,6 +1778,13 @@ impl AgentHub {
     /// Something was typed or pasted in the tab since its shell started (rule 1608).
     pub fn typed_since_start(&self, tab: &str) -> bool {
         self.typed_since_start.contains(tab)
+    }
+
+    /// The person (or a row of Flare's) ended the tab's agent that just left, as far as the keys say: a line, Ctrl+C or
+    /// Ctrl+D was typed at most [`END_KEY_MS`] ago and the agent did not work after it.
+    pub fn ended_by_key(&self, tab: &str) -> bool {
+        let at = self.end_keys.get(tab).and_then(|k| k.1);
+        at.is_some_and(|at| self.now().saturating_sub(at) <= END_KEY_MS)
     }
 
     /// How many prompt reports the tab's shell has made.
@@ -3835,6 +3927,7 @@ mod tests {
             agent: Some("claude".into()),
             session: Some(SID.into()),
             question: question.map(str::to_string),
+            permission: None,
             failed: None,
             host_sized: false,
             folder: None,
@@ -3887,6 +3980,7 @@ mod tests {
             agent: agent.map(str::to_string),
             session: None,
             question: None,
+            permission: None,
             failed: None,
             host_sized: false,
             folder: None,
@@ -3955,6 +4049,7 @@ mod tests {
             agent: Some("claude".into()),
             session: None,
             question: Some(question.into()),
+            permission: None,
             failed: None,
             host_sized: false,
             folder: None,
@@ -4029,6 +4124,28 @@ mod tests {
         assert!(r.hub.question_tabs().is_empty() && r.hub.working("r"));
     }
 
+    /// Rule 2043: after a restart the host's word and the restored title come 30 ms apart, and the title is no end of the
+    /// work: the tab stays at work, with no Finished mark, until the host says something else.
+    #[test]
+    fn a_restored_title_does_not_end_the_work_the_host_reports() {
+        let mut r = Rig::new();
+        r.open("b", None);
+        r.open_remote("r");
+        r.hub.set_looking(Some("b"), true);
+        r.hub.on_remote_status("r", &host_status("working", None));
+        r.push_remote(b"\x1b]0;claude\x07");
+        r.push_remote("\x1b]0;\u{2733} Claude Code\x07".as_bytes());
+        for _ in 0..4 {
+            r.advance(100);
+            r.pump();
+        }
+        assert!(r.hub.working("r"));
+        assert!(!r.hub.indicator().done_ids().contains("r"));
+        r.hub.on_remote_status("r", &host_status("done", None));
+        assert!(!r.hub.working("r"));
+        assert!(r.hub.indicator().done_ids().contains("r"));
+    }
+
     /// Rule 1814: a question mark that differs from the host's last word is put right by that word said twice, never by
     /// one poll that may be old; a tab that came back in step in between starts the count again.
     #[test]
@@ -4086,6 +4203,7 @@ mod tests {
             agent: Some("claude".into()),
             session: None,
             question: question.map(str::to_string),
+            permission: None,
             failed: None,
             host_sized: false,
             folder: None,
@@ -4235,6 +4353,87 @@ mod tests {
             "   2. No".to_string(),
         ]
         .to_vec()
+    }
+
+    /// Issue #393: what a tab asks is given for its tooltip the same way for a local tab, a hidden session and a remote
+    /// tab. A remote permission prompt's line is never a question's words, comes and goes with the host's status, and
+    /// each change of it is a change to draw. An older host sends none.
+    #[test]
+    fn a_permission_prompts_line_reaches_the_tooltip_local_or_remote() {
+        let mut r = claude_rig();
+        r.print(
+            "a",
+            &paint(&permission_rows("ls", "Do you want to proceed?")),
+        );
+        r.hub.on_host_events(&[signal("a", "question")]);
+        r.hub.take_changed();
+        r.advance(150);
+        assert!(r.hub.take_changed(), "the look read it");
+        r.advance(150);
+        assert!(!r.hub.take_changed(), "read again: nothing new");
+        assert_eq!(
+            r.hub.asked_words("a").as_deref(),
+            Some("Do you want to proceed?")
+        );
+        assert_eq!(r.hub.question_text("a"), None, "no question tool's words");
+        // The next prompt asks in words the reader does not know: the old line does not stay in the tooltip.
+        r.print(
+            "a",
+            &paint(&permission_rows("ls", "Would you like to proceed?")),
+        );
+        r.hub.take_changed();
+        r.advance(150);
+        assert_eq!(r.hub.asked_words("a"), None);
+        assert!(r.hub.take_changed(), "the line went");
+
+        // A plugin's read of the screen came before the look: the look is still news for the tooltip.
+        let mut p = claude_rig();
+        p.print(
+            "a",
+            &paint(&permission_rows("ls", "Do you want to proceed?")),
+        );
+        p.hub.on_host_events(&[signal("a", "question")]);
+        p.clock.set(p.clock.get() + QUESTION_SETTLE_MS);
+        assert_eq!(
+            p.hub.pending_question("a").expect("asking")["text"],
+            "Do you want to proceed?"
+        );
+        p.hub.take_changed();
+        p.advance(150);
+        assert_eq!(
+            p.hub.asked_words("a").as_deref(),
+            Some("Do you want to proceed?")
+        );
+        assert!(p.hub.take_changed(), "the look is news");
+
+        r.open_remote("r");
+        let st = |line: Option<&str>| flare_term::remote_pty::HostStatus {
+            permission: line.map(str::to_string),
+            ..host_status("question", None)
+        };
+        r.hub.on_remote_status("r", &st(None));
+        assert_eq!(r.hub.asked_words("r"), None, "an older host");
+        r.hub.take_changed();
+        r.hub
+            .on_remote_status("r", &st(Some("Do you want to proceed?")));
+        assert!(r.hub.take_changed(), "the tooltip has news");
+        assert_eq!(
+            r.hub.asked_words("r").as_deref(),
+            Some("Do you want to proceed?")
+        );
+        assert_eq!(r.hub.question_text("r"), None);
+        assert_eq!(
+            r.hub.pending_question("r").expect("asking")["kind"],
+            "unknown",
+            "a plugin hears no more than before"
+        );
+        r.hub
+            .on_remote_status("r", &host_status("question", Some("Which colour?")));
+        assert_eq!(r.hub.asked_words("r").as_deref(), Some("Which colour?"));
+        r.hub
+            .on_remote_status("r", &st(Some("Do you want to go on?")));
+        r.hub.on_remote_silent("r");
+        assert_eq!(r.hub.asked_words("r"), None);
     }
 
     /// Rules 1440 and 1442, on a local tab as it runs: the state hook, the screen's permission line and the hook's report

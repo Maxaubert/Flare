@@ -13,6 +13,7 @@ fn found(version: &str, notes: &str) -> Found {
     Found {
         version: version.into(),
         notes: notes.into(),
+        size: 0,
     }
 }
 

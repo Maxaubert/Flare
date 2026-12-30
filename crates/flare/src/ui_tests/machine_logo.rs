@@ -196,7 +196,7 @@ fn a_machines_logo_in_the_menu_wears_the_label_ink_not_the_folder_colour() {
             paint(&h, look);
             h.comp.set_menu_rows(ModelRc::new(VecModel::from(vec![
                 folder_row("Flare"),
-                logo_row("home-pc"),
+                logo_row("hall-pc"),
             ])));
             h.comp.set_menu_x(40.0);
             h.comp.set_menu_y(40.0);

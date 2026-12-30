@@ -322,11 +322,25 @@ impl Tz for Utc {
 #[cfg(windows)]
 const FILETIME_EPOCH_MS: i64 = 11_644_473_600_000;
 
-/// macOS: phase 3 of the port plan (the local zone through CoreFoundation). UTC until then.
-#[cfg(not(windows))]
+#[cfg(unix)]
 impl Tz for WinLocal {
     fn local(&self, ms: i64) -> [i32; 7] {
-        utc_fields(ms)
+        let secs: libc::time_t = ms.div_euclid(1000);
+        // SAFETY: `tm` is plain data (its zone name a pointer that may be null); all zeros is a valid value.
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        // SAFETY: both pointers are to live locals; the time is only read and the `tm` written.
+        if unsafe { libc::localtime_r(&secs, &mut tm) }.is_null() {
+            return utc_fields(ms);
+        }
+        [
+            tm.tm_year + 1900,
+            tm.tm_mon + 1,
+            tm.tm_mday,
+            tm.tm_hour,
+            tm.tm_min,
+            tm.tm_sec,
+            ms.rem_euclid(1000) as i32,
+        ]
     }
 }
 
@@ -669,11 +683,26 @@ fn summary(raw: &Map<String, Value>) -> String {
                 })
                 .collect();
             let c = calls.join(", ");
-            if c.is_empty() {
-                format!("{}ms, no IPC call around it", g("ms"))
-            } else {
-                format!("{}ms, calls: {c}", g("ms"))
+            let mut out = format!("{}ms", g("ms"));
+            if truthy(raw.get("in")) {
+                out.push_str(&format!(" in {}", g("in")));
             }
+            if raw.get("cpu").is_some() {
+                out.push_str(&format!(", {}ms of processor time", g("cpu")));
+            }
+            if truthy(raw.get("late")) {
+                out.push_str(&format!(", the whole PC was {}ms late", g("late")));
+            }
+            if c.is_empty() {
+                out.push_str(", no IPC call around it");
+            } else {
+                out.push_str(&format!(", calls: {c}"));
+            }
+            if truthy(raw.get("stack")) {
+                out.push('\n');
+                out.push_str(&indent(&g("stack"), 6));
+            }
+            out
         }
         "ipc-slow" => format!(
             "{} {}ms{} args {}",
@@ -1280,6 +1309,20 @@ mod tests {
         let two = render(&opts(&["--n", "2"]), "d", &lines, now, &Utc);
         assert!(two.contains("\"b\"") && two.contains("\"c\""), "{two}");
         assert!(!two.contains("\"a\""), "{two}");
+    }
+
+    #[test]
+    fn a_lag_line_says_where_the_time_went() {
+        let lines = vec![line(
+            "2026-12-27T09:00:01.000Z",
+            r#"{"src":"main","k":"main-lag","ms":300,"inflight":[],"cpu":15,"late":120,"in":"d3d12.dll","stack":"d3d12.dll+0x3\nflare.exe+0x4"}"#,
+        )];
+        let out = render(&opts(&["--kinds", "main-lag"]), "d", &lines, 0, &Utc);
+        assert!(
+            out.contains("300ms in d3d12.dll, 15ms of processor time, the whole PC was 120ms late"),
+            "{out}"
+        );
+        assert!(out.contains("flare.exe+0x4"), "{out}");
     }
 
     #[test]

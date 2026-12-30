@@ -9,9 +9,9 @@ use std::time::{Duration, Instant};
 use flare_update::engine::{
     CHECK_EVERY_MS, Calls, Engine, Events, Fld, Mode, QUIT_AFTER_MS, Sleeper, mode_for,
 };
-use flare_update::feed::{FakeFeed, Latch};
+use flare_update::feed::{FakeFeed, FeedError, Latch};
 use flare_update::preview::{Waiter, preview_update};
-use flare_update::types::Offer;
+use flare_update::types::{Fail, Offer, Outcome};
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -138,6 +138,11 @@ fn live(feed: FakeFeed) -> Rig {
     rig_with(Mode::Live, feed, None)
 }
 
+/// Both steps, as a person takes them: the download, then the restart. True when the app quits.
+fn install(engine: &Engine, token: Option<u64>) -> bool {
+    engine.download(token) == Outcome::Ready && engine.restart(token, &|| {}).is_none()
+}
+
 fn offered(version: &str) -> FakeFeed {
     FakeFeed::new().offering(version, "notes")
 }
@@ -225,9 +230,7 @@ fn a_preview_offer_appears_at_once_and_never_replaces_a_real_one() {
     let r = rig_with(Mode::Preview, FakeFeed::new(), None);
     let real = Offer {
         version: "2.0.0".into(),
-        notes: String::new(),
-        mock: false,
-        token: 0,
+        ..Offer::default()
     };
     r.engine.set_offer(real);
     r.engine.preview_if_none();
@@ -306,11 +309,11 @@ fn installs_only_the_current_offer() {
     let r = live(offered("1.2.0"));
     r.engine.tick();
     let token = r.engine.offer().expect("offer").token;
-    assert!(!r.engine.install(None, &|| {}));
-    assert!(!r.engine.install(Some(token + 1), &|| {}));
+    assert!(!install(&r.engine, None));
+    assert!(!install(&r.engine, Some(token + 1)));
     assert_eq!(r.feed.downloads(), 0);
     assert_eq!(r.engine.calls().installs, 0);
-    assert!(r.engine.install(Some(token), &|| {}));
+    assert!(install(&r.engine, Some(token)));
     assert_eq!(r.feed.downloads(), 1);
     assert_eq!(r.engine.calls().installs, 1);
 }
@@ -319,23 +322,56 @@ fn pcts_of(feed: FakeFeed) -> Vec<u8> {
     let r = live(feed);
     r.engine.tick();
     let token = r.engine.offer().expect("offer").token;
-    assert!(r.engine.install(Some(token), &|| {}));
+    assert!(install(&r.engine, Some(token)));
     lock(&r.rec.pcts).clone()
 }
 
 #[test]
-fn progress_is_capped_at_99_while_downloading_then_100() {
-    let mut want: Vec<u8> = (0..=19).map(|i| i * 5).collect();
-    want.extend([99, 100]);
+fn progress_is_what_the_feed_says_and_100_is_the_last_byte() {
+    let want: Vec<u8> = (0..=20).map(|i| i * 5).collect();
     assert_eq!(pcts_of(offered("1.2.0")), want);
+    assert_eq!(pcts_of(offered("1.2.0").progress(&[50, 100])), [50, 100]);
+}
+
+/// Rule 2029: a finished download waits. Nothing is applied and nothing quits before the restart is asked for, no check
+/// takes the package's place meanwhile, and a restart with no package, or for another offer, does nothing.
+#[test]
+fn a_finished_download_waits_for_the_restart() {
+    let r = live(offered("1.2.0"));
+    r.engine.tick();
+    let token = r.engine.offer().expect("offer").token;
+    assert_eq!(r.engine.restart(Some(token), &|| {}), Some(Fail::Install));
+    assert_eq!(r.engine.download(Some(token)), Outcome::Ready);
+    assert_eq!(r.feed.applies(), 0);
+    assert!(lock(&r.rec.quits).is_empty());
+    assert!(r.feed.files_left(), "the package stays");
+    r.feed.next_offering("1.3.0", "newer");
+    r.engine.tick();
+    assert_eq!(r.engine.offer().expect("offer").version, "1.2.0");
     assert_eq!(
-        pcts_of(offered("1.2.0").progress(&[50, 100])),
-        [50, 99, 100]
+        r.engine.restart(Some(token + 1), &|| {}),
+        Some(Fail::Install)
     );
-    assert_eq!(
-        pcts_of(offered("1.2.0").progress(&[0, 35, 70, 100])),
-        [0, 35, 70, 99, 100]
-    );
+    assert_eq!(r.feed.applies(), 0);
+    assert_eq!(r.engine.restart(Some(token), &|| {}), None);
+    assert_eq!(r.feed.applies(), 1);
+    assert_eq!(lock(&r.rec.quits).len(), 1);
+}
+
+/// The window says why: no answer, a damaged file and anything else are told apart.
+#[test]
+fn a_failed_download_says_why() {
+    for (error, fail) in [
+        (FeedError::Offline("x".into()), Fail::Offline),
+        (FeedError::Damaged("x".into()), Fail::Damaged),
+        (FeedError::Failed("busy".into()), Fail::Busy),
+        (FeedError::Failed("disk full".into()), Fail::Download),
+    ] {
+        let r = live(offered("1.2.0").fail_download_with(error));
+        r.engine.tick();
+        let token = r.engine.offer().expect("offer").token;
+        assert_eq!(r.engine.download(Some(token)), Outcome::Failed(fail));
+    }
 }
 
 #[test]
@@ -343,7 +379,7 @@ fn a_failed_download_discards_and_answers_false_with_no_quit() {
     let r = live(offered("1.2.0").fail_download_at(40));
     r.engine.tick();
     let token = r.engine.offer().expect("offer").token;
-    assert!(!r.engine.install(Some(token), &|| {}));
+    assert!(!install(&r.engine, Some(token)));
     assert_eq!(r.feed.discards(), 1);
     assert!(lock(&r.rec.quits).is_empty());
     assert_eq!(r.feed.applies(), 0);
@@ -355,24 +391,24 @@ fn cancel_wins_even_after_the_last_byte() {
     let r = live_cancel_at_end();
     r.engine.tick();
     let token = r.engine.offer().expect("offer").token;
-    assert!(!r.engine.install(Some(token), &|| {}));
+    assert!(!install(&r.engine, Some(token)));
     assert_eq!(r.feed.discards(), 1);
     assert_eq!(r.feed.applies(), 0);
 }
 
-/// A rig whose events cancel the engine the moment the raw 100 percent step is reported as 99.
+/// A rig whose events cancel the engine the moment the last byte is reported.
 fn live_cancel_at_end() -> Rig {
-    struct CancelAt99 {
+    struct CancelAtEnd {
         rec: Arc<Rec>,
         engine: Mutex<Option<Arc<Engine>>>,
     }
-    impl Events for CancelAt99 {
+    impl Events for CancelAtEnd {
         fn offer(&self, o: Offer) {
             self.rec.offer(o);
         }
         fn progress(&self, pct: u8) {
             self.rec.progress(pct);
-            if pct == 99
+            if pct == 100
                 && let Some(e) = lock(&self.engine).as_ref()
             {
                 e.cancel();
@@ -389,7 +425,7 @@ fn live_cancel_at_end() -> Rig {
         }
     }
     let rec = Arc::new(Rec::default());
-    let hook = Arc::new(CancelAt99 {
+    let hook = Arc::new(CancelAtEnd {
         rec: rec.clone(),
         engine: Mutex::new(None),
     });
@@ -420,7 +456,7 @@ fn a_cancel_during_the_download_leaves_nothing() {
     r.engine.tick();
     let token = r.engine.offer().expect("offer").token;
     let engine = r.engine.clone();
-    let worker = thread::spawn(move || engine.install(Some(token), &|| {}));
+    let worker = thread::spawn(move || install(&engine, Some(token)));
     wait_until("the download to start", || r.feed.downloads() == 1);
     r.engine.cancel();
     latch.open();
@@ -438,7 +474,7 @@ fn an_apply_that_cannot_start_counts_as_failed_and_the_app_does_not_quit() {
     let r = live(offered("1.2.0").fail_apply());
     r.engine.tick();
     let token = r.engine.offer().expect("offer").token;
-    assert!(!r.engine.install(Some(token), &|| {}));
+    assert!(!install(&r.engine, Some(token)));
     assert_eq!(r.feed.discards(), 1);
     assert!(lock(&r.rec.quits).is_empty());
 }
@@ -456,7 +492,9 @@ fn a_successful_install_pre_answers_the_close_question_at_the_quit() {
             r.feed.downloads(),
         ));
     };
-    assert!(r.engine.install(Some(token), &agree));
+    assert_eq!(r.engine.download(Some(token)), Outcome::Ready);
+    assert!(seen.lock().unwrap().is_empty(), "not at the download");
+    assert_eq!(r.engine.restart(Some(token), &agree), None);
     // Called once, after the hand-off (1 apply), before the quit was scheduled (0 quits).
     assert_eq!(*seen.lock().unwrap(), vec![(1, 0, 1)]);
     assert_eq!(*lock(&r.rec.quits), vec![QUIT_AFTER_MS]);
@@ -468,7 +506,7 @@ fn the_app_quits_400_ms_after_a_successful_handoff() {
     let r = live(offered("1.2.0"));
     r.engine.tick();
     let token = r.engine.offer().expect("offer").token;
-    assert!(r.engine.install(Some(token), &|| {}));
+    assert!(install(&r.engine, Some(token)));
     assert_eq!(*lock(&r.rec.quits), vec![400]);
 }
 
@@ -477,7 +515,7 @@ fn restart_args_carry_the_profile_only_when_the_running_copy_had_one() {
     let r = rig_with(Mode::Live, offered("1.2.0"), Some("C:\\p q"));
     r.engine.tick();
     let token = r.engine.offer().expect("offer").token;
-    assert!(r.engine.install(Some(token), &|| {}));
+    assert!(install(&r.engine, Some(token)));
     assert_eq!(
         r.feed.applied_args(),
         Some(vec!["--user-data-dir=C:\\p q".to_string()])
@@ -485,7 +523,7 @@ fn restart_args_carry_the_profile_only_when_the_running_copy_had_one() {
     let r = live(offered("1.2.0"));
     r.engine.tick();
     let token = r.engine.offer().expect("offer").token;
-    assert!(r.engine.install(Some(token), &|| {}));
+    assert!(install(&r.engine, Some(token)));
     assert_eq!(r.feed.applied_args(), Some(Vec::new()));
 }
 
@@ -493,7 +531,7 @@ fn restart_args_carry_the_profile_only_when_the_running_copy_had_one() {
 fn a_whole_preview_leaves_the_counters_at_zero() {
     let r = rig_with(Mode::Preview, FakeFeed::new(), None);
     r.engine.set_offer(preview_update("1.0.0"));
-    assert!(!r.engine.install(Some(0), &|| {}));
+    assert!(!install(&r.engine, Some(0)));
     assert_eq!(r.engine.calls(), zero());
     assert_eq!(r.feed.checks() + r.feed.downloads() + r.feed.applies(), 0);
     assert_eq!(r.feed.discards(), 0);
@@ -517,9 +555,9 @@ fn one_install_at_a_time() {
     r.engine.tick();
     let token = r.engine.offer().expect("offer").token;
     let engine = r.engine.clone();
-    let worker = thread::spawn(move || engine.install(Some(token), &|| {}));
+    let worker = thread::spawn(move || install(&engine, Some(token)));
     wait_until("the download to start", || r.feed.downloads() == 1);
-    assert!(!r.engine.install(Some(token), &|| {}));
+    assert!(!install(&r.engine, Some(token)));
     latch.open();
     assert!(worker.join().expect("worker"));
 }
@@ -532,14 +570,15 @@ fn no_check_runs_while_an_install_runs() {
     let token = r.engine.offer().expect("offer").token;
     assert_eq!((r.feed.checks(), r.engine.calls().checks), (1, 1));
     let engine = r.engine.clone();
-    let worker = thread::spawn(move || engine.install(Some(token), &|| {}));
+    let worker = thread::spawn(move || install(&engine, Some(token)));
     wait_until("the download to start", || r.feed.downloads() == 1);
     r.engine.tick();
     assert_eq!((r.feed.checks(), r.engine.calls().checks), (1, 1));
     latch.open();
     assert!(worker.join().expect("worker"));
+    // Nor with the package on its way to the updater.
     r.engine.tick();
-    assert_eq!((r.feed.checks(), r.engine.calls().checks), (2, 2));
+    assert_eq!((r.feed.checks(), r.engine.calls().checks), (1, 1));
 }
 
 #[test]
@@ -550,7 +589,7 @@ fn a_recheck_of_the_same_version_keeps_the_offer_and_its_token() {
     r.engine.tick();
     assert_eq!(lock(&r.rec.offers).len(), 1);
     assert_eq!(r.engine.offer().expect("offer").token, first.token);
-    assert!(r.engine.install(Some(first.token), &|| {}));
+    assert!(install(&r.engine, Some(first.token)));
 }
 
 #[test]
@@ -561,8 +600,8 @@ fn the_install_hands_the_feed_the_offered_version() {
     r.feed.next_offering("1.3.0", "newer");
     r.engine.tick();
     assert_eq!(r.engine.offer().expect("offer").token, 2);
-    assert!(!r.engine.install(Some(1), &|| {}));
-    assert!(r.engine.install(Some(2), &|| {}));
+    assert!(!install(&r.engine, Some(1)));
+    assert!(install(&r.engine, Some(2)));
     assert_eq!(r.engine.offer().expect("offer").version, "1.3.0");
     assert_eq!(r.feed.downloads(), 1);
     assert_eq!(r.feed.refused(), 0);
@@ -590,7 +629,7 @@ fn an_install_waits_for_a_check_already_in_flight() {
     wait_until("the second check to start", || r.feed.checks() == 2);
     let installer = {
         let engine = r.engine.clone();
-        thread::spawn(move || engine.install(Some(token), &|| {}))
+        thread::spawn(move || install(&engine, Some(token)))
     };
     checker.join().expect("checker");
     latch.open();
@@ -625,7 +664,7 @@ fn a_cancel_ends_an_install_that_waits_for_a_stalled_check() {
     wait_until("the second check to start", || r.feed.checks() == 2);
     let installer = {
         let engine = r.engine.clone();
-        thread::spawn(move || engine.install(Some(token), &|| {}))
+        thread::spawn(move || install(&engine, Some(token)))
     };
     // Asked again each time: a cancel before the run is current does nothing.
     wait_until("the cancelled install to return", || {
