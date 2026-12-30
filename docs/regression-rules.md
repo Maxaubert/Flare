@@ -12344,29 +12344,45 @@ browser instead, or not at all. A page whose walls cannot be put up is not shown
 them. A wall against a public page belongs in the proxy. Source: the plan of the browser in remote tabs, 2026-12-29.
 
 2099. **A public page gets to the linked computer only by a top-level navigation after a click on the page** (also
-where that click's server redirects to), or, with no click, back to the one origin of the computer that sent the
-person there. That way back ends when Flare itself goes elsewhere. Anything else is refused and said in the panel: a
-script, a form, a refresh, a reload, a step in the history. Held by
-`a_public_server_never_sends_flares_own_visit_on_to_the_computer` and
-`the_way_back_to_the_computer_ends_when_flare_goes_elsewhere`. Source: the plan of the browser in remote tabs,
-2026-12-29.
+where that click's server redirects to), or, with no click, back to the one origin of the computer that sent the person
+there. That way back belongs to the sign-in: to the public site that the computer's page led to and to the sites it
+goes on to by itself (a redirect, a script, a posted form). A site that the person clicked on to, or came to by a step
+in the history, has none, but it may send the person back to the sign-in's site, which goes on. The way back is used
+once, ends when Flare itself goes elsewhere, and is not there while a pop-up is over the page: a pop-up can send its
+opener on, and the browser does not say who did. Anything else is refused and said in the panel: a script, a form, a
+refresh, a reload, a step in the history. Held by `a_public_server_never_sends_flares_own_visit_on_to_the_computer`,
+`the_way_back_to_the_computer_ends_when_flare_goes_elsewhere`,
+`a_site_that_the_person_clicked_on_to_has_no_way_back_to_the_computer`, `the_way_back_to_the_computer_is_used_once`,
+`a_pop_up_of_the_sign_in_site_does_not_send_the_person_to_the_computer` and
+`a_sign_in_that_goes_over_a_second_site_by_itself_comes_back`. Source: the plan of the browser in remote tabs,
+2026-12-29; the sign-in's own sites, 2026-12-30.
 
-2100. **In a linked computer's browser Flare goes to a page with `Page.navigate`, not with `Navigate`.** The browser
-calls every `Navigate` the person's own, and a redirect has the word of what it follows, so a public page that Flare
-opened could send the person on to the computer with no click. `Page.navigate` and its redirects are no click
-(measured on WebView2 159, 2026-12-29). No mark or guess about Flare's own navigation is kept. The one exception is a
-link to a new window that opens in the panel (`PopupPlan::InPlace`): it uses `Navigate`, and only after a real click.
-Held by `flares_own_visit_is_never_taken_for_a_click` and
-`a_public_server_never_sends_flares_own_visit_on_to_the_computer`. Source: the plan of the browser in remote tabs,
-2026-12-29.
+2100. **In a linked computer's browser Flare goes to a page with `Page.navigate`, not with `Navigate`, and where a page
+led the person over to the other browser an empty page goes there.** The browser calls every `Navigate` the person's
+own, and a redirect has the word of what it follows, so a public page that Flare opened could send the person on to the
+computer with no click. `Page.navigate` and its redirects are no click (measured on WebView2 159, 2026-12-29). But to
+the server it is the person's own way: `SameSite=Strict` cookies go along and `Sec-Fetch-Site` is `none`, also with a
+referrer and `transitionType` `link`. So for a page's way over, `about:blank` (an opaque origin) runs
+`location.replace` with no user gesture, and only when it is there: the server gets `cross-site` and no strict cookie,
+as within one browser (measured on WebView2 159, 2026-12-30). It leaves no step in the history, the window is told
+nothing of it, and Flare's own way elsewhere takes the address away. Never fall back to `Page.navigate` there. No mark
+or guess about Flare's own navigation is kept. The one exception is a link to a new window that opens in the panel
+(`PopupPlan::InPlace`): it uses `Navigate`, and only after a real click. Held by
+`flares_own_visit_is_never_taken_for_a_click`, `a_public_server_never_sends_flares_own_visit_on_to_the_computer`,
+`only_a_page_goes_to_a_server_as_from_another_site`, `a_server_sees_that_a_page_of_the_other_side_sent_the_person`,
+`flares_own_way_wins_over_a_page_that_leads_over` and
+`a_page_that_flare_opens_gets_the_sign_in_that_only_its_own_site_may_use`. Source: the plan of the browser in remote
+tabs, 2026-12-29 and 2026-12-30.
 
 2101. **A script that Flare runs in a linked computer's page is never a click:** it runs without a user gesture.
 `ExecuteScript` counts as one and is not used there. Source: the plan of the browser in remote tabs, 2026-12-29.
 
 2102. **The computer's page waits hidden, silent and unheard behind a public page it led to,** and is found again with
-its history and sessionStorage. Back from the first public page leads to it. While it waits it gets no file picker and
-no screen share, and when it shows again it has only what the window allows at that moment. Held by
-`a_page_that_waits_does_nothing_over_the_one_in_front` and
+its history and sessionStorage. Back from the first public page leads to it, also after a way back to the computer that
+showed no page there (a redirect to a public site, a file). While it waits it gets no file picker and no screen share,
+and when it shows again it has only what the window allows at that moment. Held by
+`a_page_that_waits_does_nothing_over_the_one_in_front`,
+`the_page_that_waited_is_found_after_a_way_back_that_showed_no_page` and
 `a_page_that_waited_has_the_file_picker_only_as_the_window_says_now`. Source: the plan of the browser in remote tabs,
 2026-12-29.
 
