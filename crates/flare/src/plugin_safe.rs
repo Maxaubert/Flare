@@ -106,8 +106,15 @@ pub fn shift_held() -> bool {
     (state as u16) & 0x8000 != 0
 }
 
-/// macOS: phase 3 of the port plan (NSEvent modifierFlags). Never held until then.
-#[cfg(not(windows))]
+/// Whether Shift is held now, as AppKit reads the keyboard (no event is needed).
+#[cfg(target_os = "macos")]
+pub fn shift_held() -> bool {
+    use objc2_app_kit::{NSEvent, NSEventModifierFlags};
+    NSEvent::modifierFlags_class().contains(NSEventModifierFlags::Shift)
+}
+
+/// Never held on any other system.
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn shift_held() -> bool {
     false
 }

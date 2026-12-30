@@ -173,7 +173,10 @@ writes. Source: src/main/update.ts; design spec; audit 275-4 (2026-12-25).
 Amended 2026-12-25 (audit 475-8): A check that does not answer within 60 s counts as offline (`velopack_feed::within`;
 Velopack's HTTP sources have no timeout), and a cancel also ends an install that waits for a check in flight. Held by
 `a_cancel_ends_an_install_that_waits_for_a_stalled_check` and `a_wait_for_a_stalled_check_is_bounded`.
+Amended 2026-12-26 (issue #502, rule 2029): the question is asked and pre-answered at the restart, not at the download.
 104. **Release notes are plain text, never HTML, markdown or a link; the chip is accent-filled with the selection token and its width never changes; the window stays up for the install.** Native: a Slint Text fed a plain `String`; contrast test on fill and label; fixed chip width; popup close-on-outside and Escape disabled while not idle. Source: core/renderer/components/UpdateDialog.tsx, UpdateChip.tsx.
+Amended 2026-12-26 (issue #502): the button keeps its width while a percentage counts, but its words change with the
+stage and it fills while it downloads; a download can be put away, and only the restart keeps the window up.
 105. **The installer ends the running app before touching files.** Native: the Velopack hook ends the process before replacement; tab state is already saved (within 0.5 s). Source: build/installer.nsh customInit.
 106. **Explorer verbs are per user, via argument vectors, on folders and the folder background, never on files, never from a dev or test build.** A dev build once pointed the installed app's verb at a throwaway binary. Native: registry writes gated by `packaged && !test_flag` on every write including the Settings toggle, plus a writes counter the test asserts is zero. Source: src/main/shellVerb.ts; verbSwitch.ts.
 107. **The one stored fact for the verb is the NO; the label is read by its REG_SZ type; the uninstaller removes every key.** Native: an off-marker file in the profile; parse `reg query` output for the REG_SZ column, not "(Default)"; one Rust constant of keys checked by a test that reads the installer script. Source: verbSwitch.ts; shellVerb.ts readLabel; shellVerbParity.test.
@@ -10579,6 +10582,8 @@ window, the shells and the web views stay. On the CPU adapter, or on another car
 better one after 5 s, then ever more seldom, down to once a minute (ten looks on a real GPU, without end on the CPU
 adapter). An error on a healthy device still panics, except while a window is fitted: a refused surface counts as a loss
 and is tried again. What must not be forgotten:
+    - wgpu unloads Direct3D 12 with its last instance. A raw device that is let go after that ends Flare with an access
+      violation, so the library is pinned at the first raw device (`keep_direct3d`).
     - Direct3D 12 has one device per adapter in a process, and Windows gives no new one (`0x887A0005`) while ANYTHING
       holds the removed one. A held device sends Flare to another card, then to the CPU adapter, then nowhere. A PC that
       lists one card more than once hides the fault, so the tests compare the adapter's LUID and not its name.
@@ -12255,6 +12260,114 @@ own grey. An id never changes its colour: a saved pick keeps its name. Held by
 `every_list_runs_from_black_to_white_and_then_through_the_rainbow` and
 `the_background_has_very_dark_greys_below_flares_own` (`named_colours.rs`).
 
+## Logs that name a cause, 2026-12-27
+
+2045. **A stutter's line says where the time went.** Of 1,243 `main-lag` lines of one week, 1,229 named no work of 50 ms
+or more, so nobody could tell a slow driver from a slow Flare. The watchdog now takes the UI thread's stack as soon as
+the beat is late enough for a lag (before, only after 2 s), at most once for a lag and never in a minute that already has
+its 20 lines. The line carries `in` (the library the thread was in, without Windows' own plumbing), `stack` (12 frames),
+`cpu` (the processor time the thread used, Windows only) and `late` (the watchdog was late too, so the whole PC was).
+Held by `a_lag_names_the_library_the_thread_waited_in_and_the_time_it_worked`,
+`a_lag_of_the_whole_pc_says_how_late_the_watchdog_was` and `a_lag_line_never_blames_the_plumbing` (`stall_flow.rs`).
+
+2046. **A click that did nothing leaves a line, and never what was on the screen.** A left click after which no handler of
+the window ran within 250 ms writes a `click-dead` crumb: a fixed word for the area, the place in the window, the number
+of the try on that spot, and in `lost` the handler that was dropped because the app was busy. That drop was silent. A
+plain click in a terminal is never one. Held by the tests of `click_watch.rs` and
+`only_a_handler_of_a_click_counts_as_an_answer` (`diag_ctl.rs`).
+
+2047. **A failed resume says why.** `resume-failed` carries `why` (`not-found`: the agent said so itself, `no-screen`: it
+never showed, `ended-early`: it ended before anything was typed) and `ms` since the tab's shell started. Held by
+`a_failed_resume_has_a_fixed_reason` (`accounts_glue.rs`).
+
+2034. **A graphics card that does not answer gets no more frames.** Issue #495 (2026-12-26): the card hung, every frame
+took one second and Flare grew by 1 GB a minute until the PC was restarted. wgpu waits one second for the swap chain, and
+its Direct3D 12 code then drops the answer "timed out" and goes on as if it had a buffer (`acquire_texture` in wgpu-hal
+30.0.1 and 30.0.2), so whole frames went to a queue that stood still, and wgpu keeps what a frame uses until the card is
+done with it. Native (`gpu_pace.rs`, Windows, GPU renderer): `hold_frame` counts the frames the card has not finished
+(`on_submitted_work_done`). With two of them out and the oldest over 250 ms old, no frame reaches Slint until the card
+answers; the window asks again every 50 ms and the UI thread stays free. A wait for the buffer that ran into wgpu's second
+is followed by a pause of 0.5 s, doubled up to 2 s. The crumbs `gpu-stall` and `gpu-stall-end` are in the diagnostics log.
+A new size of a window waits as well (`hold_resize`): wgpu sizes a surface only when the card is done with everything and
+has no time limit there. Windows tells the size again (`flare_win::size_again`) before the next frame.
+`ready` does not ask this: a window that is to be shown for the first time is only held back when there is no device. At
+every wgpu update read `acquire_texture` again. macOS gets a real "timed out" from wgpu, so it piles up nothing. Held by
+`frames_go_on_while_the_card_keeps_up`, `a_card_that_falls_behind_gets_nothing_until_it_answers`,
+`a_screen_that_takes_no_frame_is_asked_with_a_growing_pause` and `a_real_queue_that_stands_still_gets_no_more_frames`
+(`gpu_pace.rs`).
+
+2029. **An update's download ends in "ready", and nothing restarts before the press.** Issue #502 (2026-12-26). One press
+used to download, install and quit. Now Download only downloads: it asks nothing and stops no agent, and the tabs keep
+running. The restart is a press of its own and asks first when an agent works. No stage that comes by itself takes the
+keyboard's Enter, so a key meant for something else never restarts Flare, cancels a download or starts a cancelled one
+again. A check for a newer
+version never takes the place of a package that is ready. Held by `the_download_ends_in_ready_and_the_app_goes_on`,
+`enter_never_presses_a_button_of_a_stage_that_came_by_itself`, `a_finished_download_waits_for_the_restart` and
+`the_update_restart_asks_first_when_an_agent_works`; for real by `update_apply` in `tools/e2e`.
+
+2030. **The words on the update button read at 4.5 to 1 on both of its parts, in every state, on every look.** The button
+fills behind its label while it downloads, so the label stands on two grounds at once. Held by
+`the_words_read_in_every_state_on_every_theme`.
+
+2031. **A release's words come from `CHANGELOG.md`, and a version without a section fails the tests.** GitHub's generated
+notes are pull request titles, which mean nothing to a user. `tools/release/notes.ps1` takes the section whose heading is
+exactly the version and asks GitHub only when there is none. Held by
+`the_release_notes_are_the_versions_section_of_the_changelog` and
+`the_changelog_has_words_for_this_version_and_fits_the_update_window`.
+
+2036. **The panel button never lies on a program's close mark.** A program that uses the mouse can draw its own X in the
+terminal's top right corner, where the round panel button (rule 1384) sits. While a lone cross stands in the cells under
+the button, with only blanks or a border to its right, the button and its menu are gone, and the X takes the press. It is
+looked at after every output (`launcher_corner_changed`, `Emulator::close_mark_in`). Words, a cross inside a line and a
+program without the mouse change nothing. Held by
+`a_close_mark_is_a_lone_cross_at_the_rows_end_of_a_mouse_program` (`emulator.rs`),
+`the_button_shows_only_where_a_panel_could_open_and_none_is_open` (`launcher.rs`) and
+`the_button_gives_way_to_a_programs_close_mark` (`launcher_tests.rs`). Source: issue #498, 2026-12-26.
+
+## Claude's plan in the side panel, 2026-12-27 (issue #498)
+
+2038. **The Plan panel presses a key only for the question that is on the screen, and never types over the person.** The
+hook's report of `ExitPlanMode` brings the plan; the panel opens only once the live rows show "Would you like to
+proceed?" with only that question's own footer below it. A plan whose steps cannot be named by number for certain (one
+list, numbered 1, 2, 3 by Claude) or shown whole stays in the terminal. An answer is one key at a time, each after the rows show what the
+one before it did: every step is Claude's first "Yes"; fewer steps are "Tell Claude what to change", the words that name
+the steps, and Shift+Tab once these words are on the row. On that row a digit would be typed as a word, so the cursor
+leaves it first. Typing in the tab, or 4 seconds without the next screen, stops it with a note. The panel goes with the
+question and what it showed before is back; a web page, an app or a device keeps its panel; a plan is never stored.
+Held by `appctl/tests/plan_tests.rs` and the tests in `flare-agent/src/plan.rs`.
+
+2043. **Work on a remote tab ends with the host's word.** After a restart the host said "working", and 30 ms later the
+title of the restored screen read as "starting": the tab went to Finished while its workflow ran on. A Stop did the same
+for a second, since the workflow's row is on the host's screen only. While the host's last word is "working", a title, a
+Stop or quiet output here no longer ends the work; the host's next word does. A question and a failure still show at
+once. Held by `work_the_host_still_reports_ends_only_with_the_hosts_word` (`indicator.rs`) and
+`a_restored_title_does_not_end_the_work_the_host_reports` (`agent_hub.rs`). Source: Max, 2026-12-27.
+
+2044. **A workflow that runs for more than an hour is still work.** Claude writes `7/8 · 11m03s` and, after the first
+hour, `101/105 · 23h08m`. The reader wanted seconds, so such a workflow counted as over once the title went idle. Held by
+`a_workflow_is_seen_however_long_it_runs` (`background.rs`). Source: Max's screenshot, 2026-12-27.
+
+2040. **Claude's grey suggestion is not a draft.** `tabs.send` read the prompt box's plain rows, so the suggestion Claude
+shows there after a turn (Tab takes it) read as words the person had typed, and every message to that waiting session was
+`busy`. The box now also counts as empty when the measured prompt reader (`review_glue::prompt_refusal`, which knows grey
+and dim text and the caret) says so; a real draft is still `busy`. Held by `a_grey_suggestion_takes_a_message`
+(`mods_tests/plugin_answer.rs`). Source: Max, 2026-12-27.
+
+2041. **A plugin's message goes to a remote tab too, and its screen can be read.** `tabs.send` takes a tab on a linked
+machine under the same checks, read off this window's own copy of its screen (a Remote Control panel and the account
+dialog included), with the host's word for its state. That word can be behind, so a text that could be a key is always
+`busy` there. The Enter waits 1200 ms, since the words show only after a trip there and back. A machine that does not
+answer is `unavailable`, checked again before the Enter. `session.read` gives such a tab's live screen rows as `screen`,
+only while Claude runs there (never a shell's rows or the history), since its transcript is on the other machine.
+`tabs.answer` stays for tabs of this machine only: no hook reports the prompt here. Held by
+`a_message_goes_to_a_remote_claude` (`mods_tests/plugin_answer.rs`) and `sessions_and_reads_are_shaped_and_capped`
+(`relay.rs`). Source: Max, 2026-12-27.
+
+2042. **`tabs.list` says which workflows run and how far they are.** For a caller that may read questions, a Claude tab has
+`workflows` (`name`, `done`, `total`, `time`), read from the progress rows under the prompt box only; the bridge passes
+it on in `list_sessions`. Held by `a_running_workflow_says_its_name_and_progress` (`background.rs`) and
+`a_grey_suggestion_takes_a_message`. Source: Max, 2026-12-27.
+
 2035. **A selected line of the Changes view keeps a green plus and a red minus.** Their own colours cannot be read on the
 selection, so each is moved toward white or black, the least it takes to have a contrast of 3 there (`sign_inks` in
 `chrome_apply.rs`). Held by `the_signs_of_a_selected_line_read_in_every_theme_and_keep_their_colour`.
@@ -12305,6 +12418,56 @@ click or a right-click just after "Open here" went to a window that was already 
 card, list and the area behind follow `open`, not what is still drawn. Held by
 `a_window_that_fades_out_lets_every_press_through` (`ui_tests/folder_window.rs`) and the Mac end to end test, which
 right-clicks the new tab at once.
+2085. **A recent folder's tooltip on the start screen is right of its row.** It stood below the row, over the next
+folder (the owner, 2026-12-28). `StartScreen.tip` goes through `start-tip`, which asks for `TipSide::Right`, as a sidebar
+row's does. In a window with no room there it goes left, and below only when neither side has room. Held by
+`a_recent_folders_tip_is_right_of_its_row` (`appctl/tests/tip_tests.rs`).
+
+## Checked fixes from the Mac audits, 2026-12-28
+
+2058. **macOS: one look at a refused control client is bounded.** The accept thread reads and drops at most 16 blocks
+of what a refused client sent, then goes on; the next poll reads more, until the 5 second hold ends it. A client that
+never stopped writing held the thread for good. Held by `one_look_at_a_refused_client_is_bounded` (`flare-ctl`
+`uds.rs`). Source: issue #478, 2026-12-28.
+
+2059. **macOS: nothing is put back over a keyed profile file that cannot be set aside.** When the profile key changes
+and `Cookies` or `Login Data` cannot be moved, it stays in place and its journal stays with it. Held by
+`a_file_that_could_not_be_set_aside_is_never_replaced` (`flare-cef` `profile_key.rs`). Source: issue #478, 2026-12-28.
+
+2060. **macOS: the quarantine scan of a plugin folder (rule 1058) covers 200,000 entries and 512 levels.** It stopped
+at 4096 entries or 32 levels and called the rest clean. A plugin is never refused only because it is large. Held by
+`mac_a_quarantined_file_is_found_in_a_large_or_deep_folder` (`flare-mods` `helper.rs`). Source: issue #478,
+2026-12-28.
+
+2061. **macOS: a folder report counts as this Mac's by the first host label only when the report has no domain or is
+`<label>.local`.** The full name always counts. A server with the same first label in another domain is another
+machine. Held by `the_same_first_label_in_another_domain_is_another_machine` (`flare-shells` `macos/osc7.rs`). Source:
+issue #478, 2026-12-28.
+
+2062. **macOS: a script asked of a browser panel is answered also when the panel closes first.** `drop_view` takes out
+the closed view's calls and answers each script with an error, as `run_script` does without a view. Held by
+`a_closed_views_scripts_are_named_and_only_its_calls_go` (`flare-web` `macos/host.rs`). Source: issue #478,
+2026-12-28.
+
+2063. **While another Claude account is live, the default account's status is read from its parked folder.** The home
+then holds the live account's login. With no switch, or with the default live, no folder is set. Held by
+`a_parked_default_accounts_status_reads_its_parked_folder` (`accounts.rs`). Source: issue #478, 2026-12-28.
+
+2064. **The git marks keep each file's time from before git ran.** A change during `git status` may not be in its
+answer, so the next pass reads again; only a file that is new in the list is statted after the run. Held by
+`a_change_while_git_runs_is_read_at_the_next_pass` (`git_watch.rs`). Source: issue #478, 2026-12-28.
+
+2065. **A `.git` file, `commondir` or `HEAD` never sends the git marks to the network.** `find_repo` checks the git
+folder and the common folder with `local_folder` and the volume check (rule 1915) before it reads them; any two
+leading slashes, mixed too, name a server. A `HEAD` ref is followed only when it starts with `refs/` and holds no
+`..`. A `commondir` that is there and cannot be read (bytes that are no text) means no repo: git would still follow
+it. Held by `a_worktree_whose_git_folder_is_on_a_network_volume_runs_no_git`, `unc_and_verbatim_paths_are_skipped`,
+`a_commondir_that_cannot_be_read_is_no_repo` and `a_head_that_names_a_path_is_not_followed` (`git_watch.rs`).
+Source: issue #478, 2026-12-28, and a security review, 2026-12-30.
+
+2066. **Windows: what a git or gh run leaves behind ends with the program, before its pipes are read.** Otherwise a
+leftover that holds the pipes keeps the marks worker waiting. Held by
+`a_leftover_holding_the_pipes_does_not_keep_a_windows_run_waiting` (`git_watch.rs`). Source: issue #478, 2026-12-28.
 
 ## Dictation: a hook that is ready hears the key, 2026-12-28
 
@@ -12398,6 +12561,15 @@ remote tab that resumes on its host or is brought back drop what is typed before
 open with a question, and a key from before it was on the screen must not answer it. Held by
 `typing_never_waits_for_a_tab_that_starts_an_agent`.
 
+2200. **A window whose scale changes and whose pixels do not keeps its layout inside the window.** Slint 1.18.1 takes the
+new scale and keeps the old logical size until a new size comes, and none has to come (a maximised window, a screen that
+wakes at another scale). With the software renderer the next frame at a larger scale ends the app. So
+`scale_guard::follow` tells the main window and the dictation widget their size at the new scale before Slint hears of
+the event, also when the GPU does not draw them. It sets the layout only: a `Resized` of Slint also sizes the
+surface, which can wait for the graphics card without end (rule 2034). In the main window it comes after the saved size is set again. It does
+nothing when `SLINT_SCALE_FACTOR` is set, since Slint does not follow the system then. Held by
+`a_window_whose_scale_alone_changes_is_drawn_at_its_size`. `slint_alone_keeps_the_old_layout` shows the fault in Slint:
+when it fails after an update of Slint, the guard may go.
 2092. **An agent that left with no sign of the person stays saved for 2 minutes.** At a restart Windows ends the
 console programs seconds before it tells Flare (4.8 s in the log of 2026-12-29), and the save in between forgot the
 tab's session. A Claude, Codex or agy that leaves a local tab or a hidden session stays in `tabs.json` with its

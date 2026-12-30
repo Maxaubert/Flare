@@ -17,9 +17,10 @@
 //! `NSWorkspace` may be used from any thread; the callers are the open workers. Nothing here is run
 //! by the tests (each call would bring Finder or a browser forward): they cover the pure checks.
 
+use block2::RcBlock;
 use objc2::rc::{Retained, autoreleasepool};
-use objc2_app_kit::{NSWorkspace, NSWorkspaceOpenConfiguration};
-use objc2_foundation::{NSArray, NSBundle, NSString, NSURL};
+use objc2_app_kit::{NSRunningApplication, NSWorkspace, NSWorkspaceOpenConfiguration};
+use objc2_foundation::{NSArray, NSBundle, NSError, NSString, NSURL};
 
 /// The apps that run what they open (bundle ids, lower case): terminals, script editors and
 /// launchers. A file whose handler is one of these never opens from Flare.
@@ -244,6 +245,17 @@ pub fn link_handler_ok(scheme: &str) -> bool {
     })
 }
 
+/// What LaunchServices calls once it has opened, or refused, what it was handed (later, on a thread of its own). A
+/// refusal is logged by its domain and code alone: never the file or the link.
+fn log_refusal() -> RcBlock<dyn Fn(*mut NSRunningApplication, *mut NSError)> {
+    RcBlock::new(|_app: *mut NSRunningApplication, e: *mut NSError| {
+        // SAFETY: null or an error object that lives for this call.
+        if let Some(e) = unsafe { e.as_ref() } {
+            log::warn!("the system did not open it: {} {}", e.domain(), e.code());
+        }
+    })
+}
+
 /// Opens a checked app link with the very app that was checked (`openURLs:withApplicationAtURL:`),
 /// so nothing can swap the handler in between. The link alone: no arguments, no shell.
 pub fn open_app_url(escaped: &str) -> Result<(), String> {
@@ -254,7 +266,10 @@ pub fn open_app_url(escaped: &str) -> Result<(), String> {
         let config = NSWorkspaceOpenConfiguration::configuration();
         NSWorkspace::sharedWorkspace()
             .openURLs_withApplicationAtURL_configuration_completionHandler(
-                &list, &app, &config, None,
+                &list,
+                &app,
+                &config,
+                Some(&log_refusal()),
             );
         Ok(())
     })
@@ -305,10 +320,13 @@ pub fn open_file(canon: &str) -> Result<(), String> {
         let app = safe_handler(&url)?;
         let list = NSArray::from_retained_slice(&[url]);
         let config = NSWorkspaceOpenConfiguration::configuration();
-        // Opened with the very app that was checked; the result is the app's to report.
+        // Opened with the very app that was checked. LaunchServices answers later: a refusal goes to the log.
         NSWorkspace::sharedWorkspace()
             .openURLs_withApplicationAtURL_configuration_completionHandler(
-                &list, &app, &config, None,
+                &list,
+                &app,
+                &config,
+                Some(&log_refusal()),
             );
         Ok(())
     })

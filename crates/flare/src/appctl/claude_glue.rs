@@ -46,7 +46,7 @@ impl AppCtl {
     }
 
     /// The part of [`AppCtl::claude_asks_on_screen`] that is on the screen or in the mark, whatever Flare types there.
-    fn claude_screen_asks(&self, id: &str) -> bool {
+    pub(super) fn claude_screen_asks(&self, id: &str) -> bool {
         self.hub.question_up(id)
             || self.handle_of(id).is_some_and(|h| {
                 flare_agent::remote_control::screen_up(&h.screen_rows())

@@ -37,6 +37,9 @@ fn plain_number(part: &str) -> u64 {
 /// `tests/fixtures/preview.json` (the `sample` notes), with the two Flare words substituted.
 pub const SAMPLE_NOTES: &str = "<!-- Release notes generated using configuration in .github/release.yml at main -->\n\n## What's Changed\n* The update button opens a window with the patch notes, Cancel and Install by @Maxaubert in https://github.com/Maxaubert/Flare/pull/30\n* Explorer entries read \"Open in Flare\", and a window edges setting (#27) by @Maxaubert in https://github.com/Maxaubert/Flare/pull/29\n* Dictation: speak into the terminal, transcribed on your own machine by @Maxaubert in https://github.com/Maxaubert/Flare/pull/22\n* fix(terminal): a prompt survives the window getting narrower and wider again by @Maxaubert in https://github.com/Maxaubert/Flare/pull/31\n* fix(tabs): closing a tab that hosts an agent asks first, working or idle by @Maxaubert in https://github.com/Maxaubert/Flare/pull/32\n* Links are painted in a colour that follows the theme by @Maxaubert in https://github.com/Maxaubert/Flare/pull/33\n* Bump electron from 43.1.0 to 43.1.1 by @dependabot[bot] in https://github.com/Maxaubert/Flare/pull/34\n\n## New Contributors\n* @dependabot[bot] made their first contribution in https://github.com/Maxaubert/Flare/pull/34\n\n**Full Changelog**: https://github.com/Maxaubert/Flare/compare/v0.4.0...v0.5.0";
 
+/// The size the preview pretends to download.
+pub const PREVIEW_SIZE: u64 = 38_000_000;
+
 /// How long the preview's progress takes, in milliseconds.
 pub const PREVIEW_MS: u64 = 3000;
 
@@ -60,6 +63,7 @@ pub fn preview_update(current: &str) -> Offer {
     Offer {
         version: preview_version(current),
         notes: SAMPLE_NOTES.to_string(),
+        size: PREVIEW_SIZE,
         mock: true,
         token: 0,
     }

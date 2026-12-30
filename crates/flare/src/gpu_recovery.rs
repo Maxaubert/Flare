@@ -276,7 +276,26 @@ fn verdict(window: Option<u64>, current: u64, lost: bool, recovering: bool) -> V
 
 // ---- the device -------------------------------------------------------------------------------------------------
 
+/// Keeps Direct3D 12 loaded for as long as Flare runs. wgpu loads the library and lets it go with its last instance, but
+/// a raw device ([`raw_device`]) can outlive that: its release then called into a library that was gone, an access
+/// violation.
+fn keep_direct3d() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        use windows_sys::Win32::System::LibraryLoader::{
+            GET_MODULE_HANDLE_EX_FLAG_PIN, GetModuleHandleExW,
+        };
+        let mut module = std::ptr::null_mut();
+        let name = windows_sys::w!("d3d12.dll");
+        // SAFETY: a static, NUL-ended name and a local out-pointer; the library is loaded, since a device is there.
+        if unsafe { GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN, name, &mut module) } == 0 {
+            log::warn!("Direct3D 12 could not be kept loaded");
+        }
+    });
+}
+
 fn raw_device(device: &wgpu::Device) -> Option<ID3D12Device> {
+    keep_direct3d();
     // SAFETY: only the raw device is copied (a COM reference) while the guard lives.
     let hal = unsafe { device.as_hal::<wgpu::hal::api::Dx12>() }?;
     Some(hal.raw_device().clone())
@@ -510,8 +529,37 @@ fn verdict_for(window: &slint::Window) -> Verdict {
 }
 
 /// A window's `RedrawRequested`, before Slint sees it: true when Slint must not draw now. A new frame is asked for once
-/// there is a device again.
+/// there is a device again. So it is while the card does not answer ([`crate::gpu_pace`]).
 pub fn hold_frame(window: &slint::Window) -> bool {
+    if no_device(window) {
+        return true;
+    }
+    let adapter = WindowInner::from_pub(window).window_adapter();
+    let gpu = STATE.with(|s| {
+        let s = s.borrow();
+        let s = s.as_ref()?;
+        s.generation_of(&adapter)?;
+        let gpu = &s.current.as_ref()?.gpu;
+        Some((s.generation, gpu.device.clone(), gpu.queue.clone()))
+    });
+    gpu.is_some_and(|(n, device, queue)| crate::gpu_pace::hold(window, n, &device, &queue))
+}
+
+/// A window's new size, before Slint sees it: true when the surface cannot be sized now, since the card does not answer.
+/// The size comes again by itself. With no device there is no surface to size.
+pub fn hold_resize(window: &slint::Window) -> bool {
+    let adapter = WindowInner::from_pub(window).window_adapter();
+    let device = STATE.with(|s| {
+        let s = s.borrow();
+        let s = s.as_ref().filter(|s| s.recovering.is_none() && !s.lost())?;
+        let own = s.generation_of(&adapter)? == s.generation;
+        own.then_some(s.current.as_ref()?.gpu.device.clone())
+    });
+    device.is_some_and(|d| crate::gpu_pace::hold_resize(window, &d))
+}
+
+/// True while the window has no device that works.
+fn no_device(window: &slint::Window) -> bool {
     resize_again();
     match verdict_for(window) {
         Verdict::Draw => false,
@@ -541,7 +589,7 @@ pub fn slint_gives_the_device_in_use() -> bool {
 /// Gives a followed window that was not shown yet the current device. False while it has no OS window yet or no device
 /// is there; [`crate::dictation_widget::gpu_is_back`] is called when one is.
 pub fn ready(window: &slint::Window) -> bool {
-    window.has_winit_window() && !hold_frame(window)
+    window.has_winit_window() && !no_device(window)
 }
 
 /// `ComponentHandle::run` for the main window, after its `show()`. The event loop makes the OS window hidden, the window
@@ -676,7 +724,7 @@ fn release() -> Option<ID3D12Device> {
     raw
 }
 
-fn handle_of(window: &slint::Window) -> Option<isize> {
+pub fn handle_of(window: &slint::Window) -> Option<isize> {
     window
         .with_winit_window(|w| match w.window_handle().ok()?.as_raw() {
             RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
@@ -1036,8 +1084,9 @@ pub fn e2e_lose(in_frame: bool, fail: u32, refuse: u32, cpu: bool) -> Result<(),
     lose()
 }
 
-/// `BeforeRendering` of the main window: where `e2e_lose` with `in_frame` strikes.
+/// `BeforeRendering` of the main window: its frame has a buffer. Where `e2e_lose` with `in_frame` strikes.
 pub fn before_frame() {
+    crate::gpu_pace::before_frame();
     if LOSE_IN_FRAME.with(|l| l.replace(false))
         && let Err(e) = lose()
     {
@@ -1054,6 +1103,7 @@ pub fn e2e_state() -> Value {
         };
         let current = s.current.as_ref();
         let (refused, again) = gpu_resize::counts();
+        let (stalled, frames_out) = crate::gpu_pace::state();
         serde_json::json!({
             "generation": s.generation,
             "recovering": s.recovering.is_some(),
@@ -1067,6 +1117,8 @@ pub fn e2e_state() -> Value {
             "held": HELD.load(SeqCst),
             "resize_refused": refused,
             "resized_again": again,
+            "stalled": stalled,
+            "frames_out": frames_out,
             "windows": s.windows.iter().map(|f| f.generation).collect::<Vec<_>>(),
         })
     })

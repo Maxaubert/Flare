@@ -1742,6 +1742,31 @@ mod tests {
         }
     }
 
+    /// Issue 478: the scan stopped after 4096 entries or 32 levels and called the rest clean.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_a_quarantined_file_is_found_in_a_large_or_deep_folder() {
+        let large = tempfile::tempdir().unwrap();
+        for i in 0..4100 {
+            fs::write(large.path().join(format!("f{i}")), "").unwrap();
+        }
+        // A folder's own entries are all read before those of the folders in it.
+        fs::create_dir(large.path().join("bin")).unwrap();
+        fs::write(large.path().join("bin/tool"), "").unwrap();
+        assert_eq!(crate::paths::quarantined_in(large.path()), None);
+        quarantine(&large.path().join("bin/tool"));
+        assert_eq!(
+            crate::paths::quarantined_in(large.path()).as_deref(),
+            Some("bin/tool")
+        );
+        let deep = tempfile::tempdir().unwrap();
+        let end = (0..40).fold(deep.path().to_path_buf(), |p, _| p.join("d"));
+        fs::create_dir_all(&end).unwrap();
+        fs::write(end.join("tool"), "").unwrap();
+        quarantine(&end.join("tool"));
+        assert!(crate::paths::quarantined_in(deep.path()).is_some_and(|p| p.ends_with("d/tool")));
+    }
+
     /// Not a test on its own: run by `mac_no_helper_process_outlives_a_crash_of_flare` with `FLARE_HELPER_FAKE` set
     /// to a plugin folder, it is Flare: it starts the helper's tree there and runs until it is killed.
     #[test]

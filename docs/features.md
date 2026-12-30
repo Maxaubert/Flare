@@ -8,8 +8,12 @@ are added as milestones land.
 - **A lost GPU device is replaced while Flare runs (2026-12-23, #380, rule 1824, Windows).** A graphics driver update or
   reset no longer ends Flare: the window keeps its last picture for about a second and draws on. While Windows has no
   adapter at all the sessions run on and the picture stands still.
+- **A graphics card that stops answering no longer fills the memory (2026-12-27, #495, rule 2034, Windows).** Flare sends
+  it no new frame until it answers. The picture stands still meanwhile, and the sessions run on.
 - **The window can be resized while a phone's picture moves (2026-12-23, #380, rule 1826).** Such a resize could
   end Flare, also with a healthy graphics driver. On macOS it was read in the source only, and not run on a Mac.
+- **A change of the screen's scale never ends Flare (2026-12-29, rule 2200).** A window that keeps its size in pixels
+  is told its size at the new scale. Without it the software renderer could end the app.
 - **GPU by default, software as the fallback.** Flare starts on Slint's `femtovg-wgpu` renderer
   and paints the terminal grid on the GPU through a shelf-packed glyph atlas. When the GPU cannot
   start (RDP, a VM, WARP only), Flare falls back to the CPU painter and logs
@@ -666,23 +670,32 @@ the planner's decisions D1 to D16 are in the M9 plan and summarised as O28 to O4
   unsigned; win-x64 only; the uninstaller keeps the user data (D8, D14, O15). The install runs only the
   package Velopack offered, named by an opaque token the UI cannot forge (D2). Test: `installs_only_the_current_offer`,
   `refuses_any_other_token_a_none_and_everything_with_no_offer`.
-- **Install, cancel and restart.** The close question is answered before the download, so a running agent is
-  asked about once, at the start (`installs_the_offer_it_made_handing_the_installer_the_close_pre_answer`). A
-  cancel wins even after the last byte and leaves nothing (`cancel_wins_even_after_the_last_byte`). A failed
-  download is said once in the window, and the chip offers again (`updateGuard_a_failed_download_shows_could_not_be_downloaded_once_and_the_chip_offers_again`).
-  The app quits 400 ms after a successful hand-off; Velopack applies and restarts (`the_app_quits_400_ms_after_a_successful_handoff`).
+- **Download, then restart (issue #502, rule 2029).** The window's main button downloads and nothing else: the app and
+  its tabs go on, and the download can be put away with Escape. When the file is here and checked the window says "ready"
+  and waits. Only a press on "Restart to update" quits the app, and that press asks first when an agent works
+  (`updateGuard_the_restart_asks_about_a_working_agent_and_the_download_does_not`). A cancel wins even after the last byte
+  and leaves nothing (`cancel_wins_even_after_the_last_byte`). A failed download says what went wrong, that the old version
+  is still there, and offers "Try again" (`updateGuard_a_failed_download_says_so_and_can_be_tried_again`). The app quits
+  400 ms after a successful hand-off; Velopack applies and restarts (`the_restart_pre_answers_the_close_question_and_quits_400_ms_later`).
+- **After the restart.** Before the hand-off Flare writes `update-pending.json` (the new version and its notes) into the
+  profile folder; the next start reads it once and removes it. The new version says "Flare is now X" for 15 seconds with
+  a "What's new" button, which opens the list. When the old version still runs it says "Flare X was not installed".
+  Test: `the_first_start_of_a_new_version_says_so_once`, `a_restart_leaves_word_for_the_next_start_and_a_failed_one_does_not`.
 - **The installed version decides.** An installed app compares an offer with the version Velopack installed
   (its manifest), and the update window shows that version as the current one; a dev build uses its own
   (rule 1144, `an_offer_is_measured_against_the_installed_version_not_the_builds`).
 - **Preview.** `--preview-update` previews the window in the running app or in an unpackaged build, with the next
   minor version and the sample notes, and touches no network, file or process (`preview_version_is_the_next_minor`,
   `updateQuiet` in `tools/e2e`).
-- **Update window and chip.** The chip is `Update <version>` in `--p-sel-bg` with on-accent text at 4.5:1 or
-  more, leftmost in the right group, and its width never changes between phases. The window is a 460 px box with
-  the release notes capped at 20 entries and 160 characters each, grouped as New features, Improvements, Bug
-  fixes and Under the hood, and it is plain text only: a hostile body becomes no element and runs no handler
-  (`updateNotes_a_hostile_body_becomes_no_element_and_runs_no_handler`). Tests: `ui_tests::update_chip`,
-  `ui_tests::update_window` (eight scales), `ui_tests::update_flows`.
+- **The button and the window (issue #502; the owner picked mockup 1, "Like Wind", on 2026-12-26).** The button is over
+  New tab in the sidebar, and in the title bar while the sidebar is away. It says "Update to X", fills from the left while
+  it downloads ("Downloading 42%"), then "Restart to update", or "Update failed" in red. The window is a 440 px box: the
+  release's own line, how many things are new, faster and fixed, and the list with a mark per kind (at most 20 lines of 160
+  characters), then a stage at a time: downloading, checking, ready, restarting. Plain text only: a hostile body becomes no
+  element and runs no handler (`updateNotes_a_hostile_body_becomes_no_element_and_runs_no_handler`). Tests:
+  `ui_tests::update_chip`, `ui_tests::update_window` (every scale), `ui_tests::update_flows`.
+- **The words come from `CHANGELOG.md` (rule 2031).** One section per version in plain words; the release takes its text
+  from there.
 - **The Explorer verb.** Two HKCU keys, `Directory\shell\Flare` and `Directory\Background\shell\Flare`, label
   "Open in Flare", pointing at `<install root>\current\Flare.exe` (D4). Written through the Win32 registry API,
   never `reg.exe` (D3). Written only when packaged and not under `--e2e` (D5). Windows 11 shows the classic verb
@@ -3638,6 +3651,8 @@ Spec `docs/superpowers/specs/2026-11-24-panel-launcher-design.md`, rules 1384 to
 - **"Open in".** The panel header has a labelled button (a web page has it as a row of the bar's More menu, rule 1389): "Open in <app>" (the default app's name
   on Windows, "default app" when it is not known), "Open in browser" for a page, "Show in Explorer" for a file a click
   would never open. It uses the openers file links use, so nothing runs that a click would not run.
+- **It gives way to a program's X.** When a program that uses the mouse draws a close mark under the button, the button
+  is gone until the mark is (rule 2036).
 - **Tests.** The unit tests in `launcher.rs` (the hover rules with the clock passed in, where it shows, the rows, Last
   panel, Open in), `pick_any_file_with_a_seam_calls_done_at_once` and the app-name tests in `flare-win`, and the window
   tests in `appctl/tests/launcher_tests.rs` (a real pointer, the keys, every row, Open in, and the corner at 100, 150 and
@@ -4554,6 +4569,12 @@ Rules 1989 to 2025. Spec: `docs/superpowers/specs`, the design round of 2026-12-
 - The side places of a folder window: the pinned folders of Windows Quick access in their order and the drives. On a
   Mac the usual folders and the volumes. A linked computer with an older Flare gets its home, the usual folders in it
   and its drive.
+- Safe mode for plugins: Shift held at launch now works on a Mac too.
+- cargo diag: times are in this computer's own zone on a Mac too; `--utc` prints UTC.
+
+- Plan panel: when Claude asks to start its plan, the steps open beside the terminal with a tick each. Take steps away
+  before Start, or press Change to write what should be different. Up, Down and Space work in the panel.
+
 - Dictate from any app (Windows): Flare notices when Windows does not pass the dictation key on and tries again by
   itself. If it still fails, the key keeps working inside Flare and Settings says so.
 
