@@ -13027,6 +13027,15 @@ talk in it. Held by `a_late_yes_is_no_answer_to_the_next_process_s_question`.
 a cloned project would run. It is set in `command` (`run.rs`), so no caller can leave it out. Held by
 `a_tool_never_runs_a_program_that_lies_in_the_chats_folder`.
 
+## The saved accounts are never written before they are read, 2026-12-30
+
+2212. **Nothing about the accounts is saved before the saved list is loaded.** Until then the list in memory holds the
+default accounts alone, and an answer about them was saved over the user's own list when Settings > Accounts was opened
+in the first moments of a start. Now the page's look waits (`page_waits`) and runs once the list is here, and
+`AccountsHub::save` writes nothing before `loaded`. Native: `accounts_page.rs`. Held by
+`a_page_opened_before_the_list_is_read_never_saves_over_it`; before the fix
+`the_default_account_is_removed_from_the_page` also failed in about 1 of 50 runs on a busy PC.
+
 ## A turning logo moves nothing else in its tab, 2026-12-30
 
 2213. **A logo that turns sits in a frame that clips.** The tab's card is clipped to its round corners, so the GPU
