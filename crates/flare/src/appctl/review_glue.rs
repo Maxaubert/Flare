@@ -373,7 +373,8 @@ impl AppCtl {
         let why = self
             .ask_refusal(&tab)
             .or_else(|| self.review_prompt_refusal(&tab));
-        if let Some(why) = why {
+        // A chat has no prompt to read: it says itself whether it takes them.
+        if let Some(why) = why.filter(|_| !self.is_chat(&tab)) {
             self.ask_note(why);
             return;
         }

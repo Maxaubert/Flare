@@ -420,6 +420,18 @@ impl UsageState {
         news.effort.apply(&mut kept.effort) || model
     }
 
+    /// When the used-up limits have all reset (Unix seconds), going by the last reading; None: none is used up, as far as is
+    /// known. `fable`: the limit on that model counts too.
+    #[cfg(any(test, feature = "chat"))]
+    pub fn spent_until(&self, fable: bool, now_unix: i64) -> Option<i64> {
+        let model = self.models.iter().find(|m| fable && m.id() == FABLE);
+        let all = [self.five_hour, self.weekly, model.and_then(|m| m.limit)];
+        let spent = all.into_iter().flatten().filter(|l| {
+            l.used.round() >= f32::from(crate::auto_switch::LIMIT_PCT) && l.resets_at > now_unix
+        });
+        spent.map(|l| l.resets_at).max()
+    }
+
     /// Claude left `tab`, or it closed: its model and effort go. True when one was known.
     pub fn about_gone(&mut self, tab: &str) -> bool {
         self.abouts

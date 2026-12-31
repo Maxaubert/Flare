@@ -12976,7 +12976,6 @@ sign-in.** The same id with another host key is another computer. Held by
 panel there, and a public pop-up never gets to the computer. Held by
 `a_public_page_never_runs_in_the_browser_of_the_computers_own_pages`. Source: the plan of the browser in remote tabs,
 2026-12-29.
-
 ## The engine of the chat, 2026-12-28
 
 2067. **A chat's `Closed` is said only when its process and all that it started are gone.** An npm program is a script
@@ -13025,6 +13024,101 @@ talk in it. Held by `a_late_yes_is_no_answer_to_the_next_process_s_question`.
 
 2077. **A question that ends with its turn is answered with a no when an agent asked it.** Held by
 `an_agent_that_outlives_the_turn_is_not_left_waiting`.
+
+## The chat: menus, old sessions and Codex, 2026-12-31
+
+Only in builds with the feature `chat`. Names with spaces are tests of the page (`tools/chat-page/test.mjs`).
+
+2120. **A question, a permission or a plan that ends by itself takes no key into the message or into the next
+question.** The field stays as it is, hidden for a secret answer, until 1.5 s without a key, and Enter does nothing in
+that time. A text that Flare puts in goes to the message. Held by `a question that ends by itself takes no key into the
+message`, `what is typed for a question that went is no answer to the next one`, `keys for a question that ends by
+itself reach neither the message nor the next question` and `an Enter for a card that ends by itself sends nothing`.
+
+2121. **For 600 ms after a card went by itself, Enter sends no message.** The focus is on the field then, never on the
+next card's button. Held by `an Enter for a button that just went sends no message`.
+
+2122. **An open menu of the chat keeps the keys on their row when another list comes.** Held by `the keys stay on their
+row when the list of models comes`.
+
+2123. **The message field has the keyboard after every answer to a card and every pick in a menu.** Held by the page
+tests `the field has the keyboard after ...`.
+
+2124. **A process that goes on with a session is told the chat's mode, and hears no message before it says yes to it.**
+A resume begins in the mode of the person's settings, which can be looser. Held by
+`a_mode_that_nobody_said_yes_to_sends_no_message` and `a_session_that_goes_on_has_its_mode_before_it_hears_a_word`.
+
+2125. **A message after a mode that was picked while the agent runs waits for the answer, 60 s at most.** After a no it
+goes on only when the mode that stays asks for no less than the pick, else it comes back. Held by
+`a_message_after_a_picked_mode_waits_for_the_yes` and
+`a_picked_mode_with_no_answer_holds_nothing_for_ever_and_is_the_next_ones`.
+
+2126. **The mode that was picked last wins, also when the process ends before it answered.** Held by
+`the_last_picked_mode_wins_and_a_refused_one_holds_up_no_end`.
+
+2127. **A chat never comes back looser than it was.** When its mode is refused at a start, only `acceptEdits`, `auto`
+and `bypassPermissions` may become `default`, with a note. For any other mode, or with no answer in 60 s, the process
+ends and the messages come back. Held by `a_chat_of_the_last_time_is_never_looser_than_it_was` and
+`a_mode_that_nobody_said_yes_to_sends_no_message`.
+
+2128. **"End now" gives waiting messages back and starts no other agent.** Held by
+`an_end_while_it_waits_for_its_mode_starts_no_other_one`.
+
+2129. **A chat's mode is kept for its session (`flare.chat.modes`), but `bypassPermissions` never is.** It is not read
+from the file either. Held by `a_session_keeps_its_mode_but_never_the_one_that_asks_nothing`.
+
+2130. **A yes to a plan always names a mode.** It is the one from before the plan, also `dontAsk`, or `default` when
+that is not known or was `bypassPermissions`. Held by `a_yes_to_a_plan_is_never_looser_than_the_mode_before_it` and
+`a_yes_to_a_plan_asks_for_nothing_when_the_mode_before_it_refused_all`.
+
+2131. **While nobody knows the mode, the chat says "Mode" and Shift+Tab changes nothing.** Held by `Shift+Tab does
+nothing while nobody knows the mode`.
+
+2132. **A mode that is on but not offered still has its name in the menu.** The app does not take it as a pick. Held by
+`a_mode_that_nobody_offered_still_has_its_name`.
+
+2133. **A model shows its good name, also one that is newer than this Flare.** An id shows only when no name can be made
+of it. Another model clears the window size, so no wrong percent shows. Held by
+`a_model_has_its_good_name_also_one_that_is_new` and `another_model_has_another_window_and_the_same_one_keeps_it`.
+
+2134. **With "New agent tabs open in: Chat", the New tab button and Ctrl+T open a chat.** A folder of the arrow menu
+always opens a terminal (owner, 2026-12-29). Held by
+`a_new_tab_is_a_chat_when_agent_tabs_open_in_chat_and_a_folder_of_the_arrow_menu_a_terminal`.
+
+2135. **The title of a chat is the tab's own name or the first message, never the folder again.** Held by
+`the_title_is_the_persons_own_name_or_the_first_message_and_never_the_folder_again`.
+
+2136. **What was said before is read on a worker, before an agent may write to the session, 20 s at most.** A message
+that is in the file and also came live shows once. Held by
+`nothing_writes_to_a_session_before_it_is_read_and_each_message_stands_there_once`.
+
+2137. **A chat that comes back shows its old messages and starts no agent.** Flare never writes to Claude's session
+file. Held by `a_chat_that_comes_back_shows_what_was_said_and_starts_nothing`.
+
+2138. **An item of a chat keeps its number when older ones come in above it.** A part of the history with nothing to
+draw brings the one before it. Held by `what_was_said_before_comes_in_above_and_no_item_changes_its_number` and
+`a_part_with_nothing_to_draw_does_not_end_the_older_ones`.
+
+2139. **A message that the person took back before an answer is not drawn, also at the edge of a part.** Held by
+`a_message_that_was_taken_back_before_an_answer_is_not_there` and
+`a_message_that_was_taken_back_right_before_a_part_is_not_there_either`.
+
+2140. **Codex gets only answers that it named (`availableDecisions`).** With no list all are taken. A yes for the whole
+chat shows only when `acceptForSession` is in the list. Held by `a_yes_for_the_chat_is_offered_only_when_codex_takes_it`
+and `a_no_and_a_yes_are_ones_that_codex_takes`.
+
+2141. **A chat never starts in another folder than the one that was approved.** A folder that Windows would turn into
+another one is refused, and it is looked at before each start. Held by `a_folder_never_turns_into_another_one`,
+`codex_does_not_start_in_a_folder_with_a_line_end_behind_it` and `codex_starts_in_the_folder_that_it_is_told`.
+
+2142. **Codex's usage limit is its own and never changes Claude's account.** Held by
+`codexs_limit_leaves_claudes_account_as_it_is` and `codexs_limit_says_its_own_time_and_not_claudes`.
+
+2143. **A chat with Codex looks for the program `codex`, and one with Claude for `claude`.** Held by
+`each_agent_is_looked_for_by_its_own_name`.
+
+2144. **A chat test ends its agents and waits for them.** Else a suspended process holds the test program, and the next
+build cannot write it. Held by `a_test_that_ends_leaves_no_agent_behind`.
 
 ## A chat's tool never runs what lies in the chat's folder, 2026-12-31
 

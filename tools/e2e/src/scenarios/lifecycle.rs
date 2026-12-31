@@ -416,6 +416,7 @@ pub(super) fn write_tabs(profile: &Path, folders: &[PathBuf]) -> Result<(), Stri
                 remote: None,
                 session: None,
                 accounts: Vec::new(),
+                chat: false,
             })
             .collect(),
         active: 0,

@@ -3,6 +3,7 @@
 use serde_json::Value;
 
 use crate::input::Input;
+use crate::step::{Diff, Kind};
 
 /// Something the tool said.
 #[derive(Debug, Clone, PartialEq)]
@@ -14,17 +15,29 @@ pub enum Event {
     Session(String),
     /// How it asks for permission now.
     Mode(Mode),
+    /// The model it was told to use is the one that answers from here on.
+    Model(String),
+    /// It refused something, or asked for something that no chat can show. What was on before stays on.
+    Refused(Refusal),
     /// The slash commands and skills it offers.
     Commands(Vec<Command>),
+    /// The models it offers.
+    Models(Vec<ModelOffer>),
     /// It took the person's message with this id: what comes next answers it.
     Took(String),
+    /// A stop came before it took the person's message with this id, and it dropped it. It may still take it after all
+    /// ([`Event::Took`]).
+    NotTaken(String),
     /// The next piece of the answer.
     Text(String),
     /// It began a step (reads a file, searches the web). `input`: what the tool was given, bounded.
     Step {
         id: String,
         title: String,
+        kind: Kind,
         input: Input,
+        /// What it changes, file by file. Read from the whole input, not from the bounded one.
+        diffs: Vec<Diff>,
     },
     /// That step ended.
     StepDone { id: String, ok: bool },
@@ -34,15 +47,46 @@ pub enum Event {
     AskGone(String),
     /// What it used, as far as the tool said it.
     Usage(Usage),
+    /// Work that goes on after a turn: a command or an agent in the background, a wake-up it planned. True as long as there
+    /// may be some, also when nobody can tell. The process must not be ended for being quiet then.
+    Behind(bool),
+    /// Why the turn that ends now failed, in the tool's own word for it (`rate_limit`, `authentication_failed`). It comes
+    /// right before the [`Event::TurnEnd`] of a turn that failed, when the tool named a reason. Never read out of the text.
+    Why(String),
+    /// The usage limit that ended this turn takes work again at this second of the clock. Right before [`Event::Why`], when
+    /// the tool said it.
+    Resets(i64),
     /// A turn ended.
     TurnEnd(End),
-    /// The process ended, and all that it started: it is said only once they are gone, so another program may take
-    /// the session. `error`: its last words, when it did not end well. Nothing comes after it.
+    /// The chat with this process is over. `error`: its last words, when it did not end well. Only [`Event::Gone`] comes
+    /// after it.
     Closed { error: Option<String> },
+    /// The process and all that it started are gone: from here on another program may write to the session, not before.
+    /// It comes right behind [`Event::Closed`], or later when the system could not end the process in time. It is the
+    /// last one.
+    Gone,
     /// Something this crate does not read, as it came: a newer tool, a hook's output, a task's news. `kind` is the
     /// tool's own name for it (`system/hook_response`, `turn/plan/updated`). It never ends the run. It may hold what the
     /// person or a page wrote: not for a log.
     Other { kind: String, raw: Value },
+}
+
+/// What did not go as asked ([`Event::Refused`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// A form or a page of this server ("" when it has no name): nobody here can show it, so it got no answer.
+    Form(String),
+    /// A question that takes none of the answers that a chat can give. It got a no.
+    Answers,
+    /// The model that was picked, and why not.
+    Model {
+        id: String,
+        why: String,
+    },
+    Mode {
+        mode: Mode,
+        why: String,
+    },
 }
 
 /// Tokens and the context window. Each number is the tool's own.
@@ -115,7 +159,7 @@ impl Mode {
 pub enum Lost {
     /// The tool does not have it (any more).
     Unknown,
-    /// The tool has it already, so it is to be resumed (Claude Code's `--session-id`).
+    /// The tool has it already: Claude Code's `--session-id` is to be resumed, and a Codex session is open in another Codex.
     Taken,
 }
 
@@ -125,7 +169,9 @@ pub fn lost(error: &str) -> Option<Lost> {
         || error.contains("no rollout found for thread id")
     {
         Some(Lost::Unknown)
-    } else if error.contains("Session ID") && error.contains("is already in use") {
+    } else if (error.contains("Session ID") && error.contains("is already in use"))
+        || error.contains("already has an active writer")
+    {
         Some(Lost::Taken)
     } else {
         None
@@ -148,6 +194,18 @@ pub struct Command {
     pub about: String,
     /// What may stand behind it ("[file]"), empty for nothing.
     pub args: String,
+}
+
+/// A model that a tool offers.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModelOffer {
+    /// What the tool takes for it ("default", "opus").
+    pub id: String,
+    /// The id of the model that answers then ("claude-opus-5-6"), empty when the tool does not say it.
+    pub resolves: String,
+    /// The tool's own words for it.
+    pub name: String,
+    pub about: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]

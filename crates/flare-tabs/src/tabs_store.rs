@@ -77,6 +77,7 @@ mod tests {
 
     fn one(cwd: &str) -> SavedTab {
         SavedTab {
+            chat: false,
             name: None,
             accounts: Vec::new(),
             cwd: cwd.into(),
@@ -162,6 +163,7 @@ mod tests {
             tabs: vec![
                 one("C:\\a"),
                 SavedTab {
+                    chat: false,
                     name: None,
                     accounts: Vec::new(),
                     cwd: "C:\\b".into(),

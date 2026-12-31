@@ -100,7 +100,7 @@ impl AppCtl {
             skeleton: app.get_skeleton_shown(),
             find_open: app.get_find_open(),
             over_close,
-        });
+        }) && !app.get_chat_on(); // the chat's page covers its corner: a menu left open there would eat keys unseen
         self.launcher.find_open = app.get_find_open();
         self.launcher.over_close = over_close;
         // Another tab in front, or the button gone (the panel opened, the window too narrow): the menu goes with it.

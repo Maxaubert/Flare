@@ -61,6 +61,7 @@ use std::time::{Duration, Instant};
 
 use flare_mods::serve as modserve;
 use flare_surfaces::app::{self, AppSpec};
+use flare_surfaces::chatview;
 use flare_surfaces::hostproxy::Side;
 use flare_surfaces::modview::{self, Route};
 use flare_surfaces::netproxy;
@@ -98,7 +99,7 @@ use windows::core::{BOOL, Interface, PCWSTR, PWSTR};
 
 use crate::backend::{
     BROWSER_ENDED, ControllerProbe, DialogKind, KeyFilter, KeyPress, Nav, NoteKind, PAGE_ENDED,
-    PopupProbe, Sink, Slot, ViewLife, ViewSink, WebBackend, WebEvent, WebNote,
+    PopupProbe, Sink, Slot, ViewKind, ViewLife, ViewSink, WebBackend, WebEvent, WebNote,
 };
 use crate::engines::{Engines, START_LIMIT, start_overdue};
 use crate::page_guard::REMOTE_SCRIPT;
@@ -108,8 +109,11 @@ use crate::remote::{
 };
 
 mod native_ui;
-use crate::seal::{DownloadWall, Seal, plugin_seal};
+use crate::seal::{DownloadWall, Seal, chat_seal, plugin_seal};
 use crate::sized::scaled_mouse;
+
+/// The Alt key (`VK_MENU`).
+const VK_ALT: u32 = 0x12;
 
 /// The longest still kept (a PNG of a very large panel).
 const STILL_MAX: usize = 48 * 1024 * 1024;
@@ -175,6 +179,8 @@ enum EnvKind {
     PluginNet,
     /// The web panel of a remote tab: one of the two browsers of its linked computer.
     Remote(Computer, Side),
+    /// The chat's view: the sealed mini-apps' arguments, in a folder of its own (`chatview::env_folder`).
+    Chat,
 }
 
 impl EnvKind {
@@ -188,12 +194,14 @@ impl EnvKind {
             Self::PluginNet => "plugin-net",
             Self::Remote(_, Side::Host) => "remote",
             Self::Remote(_, Side::Public) => "remote-public",
+            Self::Chat => "chat",
         }
     }
 
     fn of(app: Option<&AppSpec>) -> Self {
         match app {
             None => Self::Web,
+            Some(a) if chatview::is_chat(a) => Self::Chat,
             Some(a) if a.module.is_some() && a.allow_network => Self::PluginNet,
             Some(a) if a.module.is_some() => Self::Plugin,
             Some(a) if a.allow_network => Self::AppNet,
@@ -808,6 +816,10 @@ pub struct WebHost {
     state: State,
     inbox: Rc<RefCell<VecDeque<Inbound>>>,
     filter: Rc<RefCell<Option<KeyFilter>>>,
+    /// The chat's own key question (`set_chat_key_filter`).
+    chat_filter: Rc<RefCell<Option<KeyFilter>>>,
+    /// The chat's document, served from memory.
+    chat_doc: Rc<RefCell<Arc<str>>>,
     downloads: Downloads,
     download_seq: Rc<Cell<u64>>,
     serving: Serving,
@@ -941,6 +953,8 @@ impl WebHost {
             },
             inbox: Rc::new(RefCell::new(VecDeque::new())),
             filter: Rc::new(RefCell::new(None)),
+            chat_filter: Rc::default(),
+            chat_doc: Rc::new(RefCell::new(Arc::from(""))),
             downloads: Rc::new(RefCell::new(HashMap::new())),
             download_seq: Rc::new(Cell::new(0)),
             serving: Rc::new(RefCell::new(HashMap::new())),
@@ -1215,6 +1229,7 @@ impl WebHost {
             EnvKind::Plugin => modview::env_folder(&self.data_dir),
             EnvKind::PluginNet => modview::net_env_folder(&self.data_dir),
             EnvKind::Remote(computer, side) => computer.folder(&self.data_dir, side),
+            EnvKind::Chat => chatview::env_folder(&self.data_dir),
         }
     }
 
@@ -1771,12 +1786,14 @@ impl WebHost {
         // SAFETY: `controller` is a live COM object.
         let webview = unsafe { controller.CoreWebView2() }
             .map_err(|x| format!("the page: {}", x.message()))?;
-        let plugin = app.is_some_and(|a| a.module.is_some());
+        // The chat's page has a plugin's walls and its own channel.
+        let chat = app.is_some_and(chatview::is_chat);
+        let plugin = chat || app.is_some_and(|a| a.module.is_some());
         let remote = self.remote_nav(slot);
         // SAFETY: `webview` is live; settings are plain flags.
         unsafe {
             if let Ok(s) = webview.Settings() {
-                // A page cannot talk to the app, except a mod's page, over the bridge (`window.flare`).
+                // A page cannot talk to the app, except a mod's page, over the bridge (`window.flare`), and the chat's.
                 let _ = s.SetIsWebMessageEnabled(plugin);
                 let _ = s.SetAreHostObjectsAllowed(false);
                 if app.is_some() && !plugin {
@@ -1801,7 +1818,21 @@ impl WebHost {
         if let Some(a) = app {
             self.configure_app(&webview, a, slot, generation)?;
             if plugin {
-                self.seal_plugin_view(&webview, a, slot, plugin_seal(slot.kind))?;
+                let seal = if chat {
+                    chat_seal()
+                } else {
+                    plugin_seal(slot.kind)
+                };
+                self.seal_plugin_view(&webview, a, slot, seal)?;
+                if chat {
+                    // Ctrl and the wheel change nothing either: the app gives the text size.
+                    // SAFETY: `webview` is live; the setting is a plain flag.
+                    unsafe {
+                        if let Ok(s) = webview.Settings() {
+                            let _ = s.SetIsZoomControlEnabled(false);
+                        }
+                    }
+                }
             }
         }
         // The web panel's and a mini-app's dialogs are the window's to show or the agent's to answer, never the
@@ -2289,7 +2320,13 @@ impl WebHost {
     fn hear_keys(&self, controller: &ICoreWebView2Controller, slot: &Slot) {
         let mut token = 0i64;
         {
-            let (sink, filter) = (self.view_sink(slot), Rc::clone(&self.filter));
+            let filter = if slot.kind == ViewKind::Chat {
+                Rc::clone(&self.chat_filter)
+            } else {
+                Rc::clone(&self.filter)
+            };
+            let sink = self.view_sink(slot);
+            let chat = *slot == Slot::chat();
             let h = AcceleratorKeyPressedEventHandler::create(Box::new(move |_c, args| {
                 let Some(args) = args else {
                     return Err(E_POINTER.into());
@@ -2304,6 +2341,12 @@ impl WebHost {
                 let down = kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
                     || kind == COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN;
                 if !down {
+                    // Alt let go alone opens the window's menu, which Flare has none of: the next letter would go to
+                    // it and be lost. The chat's page is typed in all day, so its Alt ends here.
+                    if chat && vk == VK_ALT {
+                        // SAFETY: as above.
+                        let _ = unsafe { args.SetHandled(true) };
+                    }
                     return Ok(());
                 }
                 let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
@@ -2717,7 +2760,8 @@ impl WebHost {
         generation: u64,
     ) -> Result<(), String> {
         let module = app.module.is_some();
-        if !module {
+        let chat = chatview::is_chat(app);
+        if !module && !chat {
             let w3 = webview
                 .cast::<ICoreWebView2_3>()
                 .map_err(|_| "this WebView2 Runtime cannot serve a mini-app".to_string())?;
@@ -2746,6 +2790,7 @@ impl WebHost {
             slot: slot.clone(),
             network: allow,
         };
+        let doc = chat.then(|| Rc::clone(&self.chat_doc));
         let h = WebResourceRequestedEventHandler::create(Box::new(move |w, args| {
             let (Some(w), Some(args)) = (w, args) else {
                 return Ok(());
@@ -2756,6 +2801,23 @@ impl WebHost {
                     return Ok(());
                 };
                 let uri = get_string(|p| req.Uri(p));
+                // The chat's document from memory, and nothing else at all.
+                if let Some(doc) = &doc {
+                    if chatview::is_document(&uri) {
+                        let doc = Arc::clone(&doc.borrow());
+                        respond(
+                            &w,
+                            &args,
+                            200,
+                            "OK",
+                            &chatview::headers(),
+                            Some(doc.as_bytes()),
+                        );
+                    } else {
+                        refuse_request(&w, &args, 403);
+                    }
+                    return Ok(());
+                }
                 if let Some((entry, folder)) = &files {
                     // A plugin that holds `network` reaches public https hosts, and nothing local (plugins phase 6).
                     match modview::route_request_net(&uri, &host, allow) {
@@ -2886,6 +2948,28 @@ impl WebHost {
             // SAFETY: the view and the handler are live COM objects; `t` is a valid out value.
             unsafe { webview.add_WebMessageReceived(&h, &mut t) }
                 .map_err(|e| format!("the mod's message channel: {}", e.message()))?;
+        } else if chat {
+            let sink = self.view_sink(slot);
+            let h = WebMessageReceivedEventHandler::create(Box::new(move |_w, args| {
+                let Some(args) = args else { return Ok(()) };
+                // SAFETY: `args` is the live argument of this callback.
+                let (source, json) = unsafe {
+                    (
+                        get_string(|p| args.Source(p)),
+                        get_string(|p| args.TryGetWebMessageAsString(p)),
+                    )
+                };
+                if chatview::message_ok(&source, &json) {
+                    sink.send(|_| WebEvent::ChatMessage { json });
+                } else {
+                    log::debug!("a message of the chat's page was dropped");
+                }
+                Ok(())
+            }));
+            let mut t = 0i64;
+            // SAFETY: the view and the handler are live COM objects; `t` is a valid out value.
+            unsafe { webview.add_WebMessageReceived(&h, &mut t) }
+                .map_err(|e| format!("the chat's message channel: {}", e.message()))?;
         } else {
             // A mini-app's launch and frame walls (a mod's are part of its seal).
             refuse_external_uris(webview, self.view_sink(slot))?;
@@ -3129,7 +3213,19 @@ fn answer_request(
             None,
         ),
     };
-    let (reason, headers) = (wide(reason), wide(&headers));
+    respond(w, args, status, reason, &headers, bytes);
+}
+
+/// Sets the browser's answer to a request: a status, its headers and the bytes.
+fn respond(
+    w: &ICoreWebView2,
+    args: &ICoreWebView2WebResourceRequestedEventArgs,
+    status: i32,
+    reason: &str,
+    headers: &str,
+    bytes: Option<&[u8]>,
+) {
+    let (reason, headers) = (wide(reason), wide(headers));
     // SAFETY: a memory stream over the bytes (copied by the call) and live COM objects; both strings are
     // NUL-terminated and outlive the call.
     unsafe {
@@ -4363,6 +4459,54 @@ impl WebHost {
     }
 }
 
+impl WebHost {
+    /// Takes a still of what shows in `slot`; answered by its `WebEvent::Still`, also when none could be taken.
+    fn capture_slot(&self, slot: &Slot, token: u64) {
+        let events = ViewSink::new(&self.sink, slot);
+        let none = || {
+            events.send(|tab| WebEvent::Still {
+                tab,
+                token,
+                png: None,
+            });
+        };
+        // The still is of what shows: the pop-up on top, else the page.
+        let Some(l) = self.front(slot) else {
+            none();
+            return;
+        };
+        // SAFETY: a null argument asks for a new stream.
+        let Some(stream) = (unsafe { SHCreateMemStream(None) }) else {
+            none();
+            return;
+        };
+        let (sink, held) = (ViewSink::new(&self.sink, slot), stream.clone());
+        let h = CapturePreviewCompletedHandler::create(Box::new(move |err| {
+            let png = err.ok().and_then(|()| read_stream(&held));
+            sink.send(|tab| WebEvent::Still { tab, token, png });
+            Ok(())
+        }));
+        // SAFETY: `webview`, the stream and the handler are live COM objects.
+        let r = unsafe {
+            l.webview
+                .CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, &stream, &h)
+        };
+        if r.is_err() {
+            none();
+        }
+    }
+
+    fn focus_slot(&self, slot: &Slot) {
+        if let Some(l) = self.front(slot) {
+            // SAFETY: `controller` is a live COM object.
+            let _ = unsafe {
+                l.controller
+                    .MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)
+            };
+        }
+    }
+}
+
 impl WebBackend for WebHost {
     fn open(&mut self, tab: &str, url: &str, bounds: PhysRect, visible: bool) {
         self.put_view(&Slot::panel(tab), url, None, None, bounds, visible);
@@ -4396,6 +4540,7 @@ impl WebBackend for WebHost {
     }
 
     fn open_view(&mut self, slot: &Slot, app: AppSpec, bounds: PhysRect, visible: bool) {
+        // (The chat has a call of its own, `open_chat`.)
         if !slot.is_panel() && app.module.is_none() {
             // A bar or a background page is a plugin's only: no view is made for anything else.
             self.drop_view(slot);
@@ -4405,6 +4550,35 @@ impl WebBackend for WebHost {
         }
         let url = app.url.clone();
         self.put_view(slot, &url, Some(app), None, bounds, visible);
+    }
+
+    fn open_chat(&mut self, doc: Arc<str>, bounds: PhysRect, visible: bool) -> bool {
+        *self.chat_doc.borrow_mut() = doc;
+        let slot = Slot::chat();
+        // A view that is there keeps its page: only its place is new.
+        if self.state.views.contains_key(&slot) {
+            self.set_view_bounds(&slot, bounds);
+            self.set_view_visible(&slot, visible);
+        } else {
+            let app = chatview::spec();
+            let url = app.url.clone();
+            self.put_view(&slot, &url, Some(app), None, bounds, visible);
+        }
+        true
+    }
+
+    fn focus_view(&mut self, slot: &Slot) {
+        if slot.is_panel() || slot.kind == ViewKind::Chat {
+            self.focus_slot(slot);
+        }
+    }
+
+    fn capture_view(&mut self, slot: &Slot, token: u64) {
+        self.capture_slot(slot, token);
+    }
+
+    fn set_chat_key_filter(&mut self, filter: KeyFilter) {
+        *self.chat_filter.borrow_mut() = Some(filter);
     }
 
     fn navigate(&mut self, tab: &str, url: &str) {
@@ -4493,53 +4667,13 @@ impl WebBackend for WebHost {
     }
 
     fn capture_still(&mut self, tab: &str, token: u64) {
-        let none = |sink: &Sink| {
-            sink(WebEvent::Still {
-                tab: tab.to_string(),
-                token,
-                png: None,
-            });
-        };
-        // The still is of what shows: the pop-up on top, else the page.
-        let Some(l) = self.front(&Slot::panel(tab)) else {
-            none(&self.sink);
-            return;
-        };
-        // SAFETY: a null argument asks for a new stream.
-        let Some(stream) = (unsafe { SHCreateMemStream(None) }) else {
-            none(&self.sink);
-            return;
-        };
-        let (sink, name, held) = (Arc::clone(&self.sink), tab.to_string(), stream.clone());
-        let h = CapturePreviewCompletedHandler::create(Box::new(move |err| {
-            let png = err.ok().and_then(|()| read_stream(&held));
-            sink(WebEvent::Still {
-                tab: name.clone(),
-                token,
-                png,
-            });
-            Ok(())
-        }));
-        // SAFETY: `webview`, the stream and the handler are live COM objects.
-        let r = unsafe {
-            l.webview
-                .CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, &stream, &h)
-        };
-        if r.is_err() {
-            none(&self.sink);
-        }
+        self.capture_slot(&Slot::panel(tab), token);
     }
 
-    /// Only a tab's panel takes the keyboard (the pop-up on top, when one is open): a bar or a background page
-    /// never does.
+    /// Only a tab's panel (the pop-up on top, when one is open) and the chat take the keyboard: a bar or a background
+    /// page never does.
     fn focus(&mut self, tab: &str) {
-        if let Some(l) = self.front(&Slot::panel(tab)) {
-            // SAFETY: `controller` is a live COM object.
-            let _ = unsafe {
-                l.controller
-                    .MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)
-            };
-        }
+        self.focus_slot(&Slot::panel(tab));
     }
 
     fn close_view(&mut self, slot: &Slot) {
@@ -4731,12 +4865,12 @@ impl WebBackend for WebHost {
     }
 
     fn post_to_view(&mut self, slot: &Slot, json: &str) {
-        let is_mod = self
-            .state
-            .views
-            .get(slot)
-            .is_some_and(|v| v.app.as_ref().is_some_and(|a| a.module.is_some()));
-        if !is_mod {
+        let hears = self.state.views.get(slot).is_some_and(|v| {
+            v.app
+                .as_ref()
+                .is_some_and(|a| a.module.is_some() || chatview::is_chat(a))
+        });
+        if !hears {
             return;
         }
         if let Some(l) = self.live(slot) {
@@ -4885,7 +5019,7 @@ fn autofill_on(webview: &ICoreWebView2) -> bool {
 fn env_arguments(kind: EnvKind) -> Result<Option<String>, String> {
     Ok(match kind {
         EnvKind::Web => None,
-        EnvKind::AppSealed | EnvKind::Plugin => Some(app::browser_arguments(None)),
+        EnvKind::AppSealed | EnvKind::Plugin | EnvKind::Chat => Some(app::browser_arguments(None)),
         EnvKind::AppNet => Some(app::browser_arguments(Some(netproxy::port()?))),
         EnvKind::PluginNet => Some(modview::net_browser_arguments(netproxy::port()?)),
         EnvKind::Remote(..) => return Err("a linked computer brings its own arguments".into()),
@@ -5038,6 +5172,7 @@ mod tests {
             EnvKind::AppNet,
             EnvKind::Plugin,
             EnvKind::PluginNet,
+            EnvKind::Chat,
         ] {
             assert_eq!(env_arguments(kind), env_arguments(kind), "{kind:?}");
         }
@@ -5052,7 +5187,7 @@ mod tests {
             let a = env_arguments(kind).unwrap().unwrap();
             assert!(a.contains(&proxy), "{kind:?}: {a}");
         }
-        for kind in [EnvKind::AppSealed, EnvKind::Plugin] {
+        for kind in [EnvKind::AppSealed, EnvKind::Plugin, EnvKind::Chat] {
             let a = env_arguments(kind).unwrap().unwrap();
             assert!(
                 a.contains("--proxy-server=http://127.0.0.1:9 "),

@@ -754,6 +754,8 @@ pub fn settings_search(ctx: &mut Ctx) -> Result<(), String> {
         .filter(|r| match str_of(r, "id") {
             "device-shutdown" => cfg!(target_os = "macos"),
             "explorer-verb" => cfg!(windows),
+            // Drawn only in a build with the chat, which is not what this runs on.
+            "chat-on" | "chat-new-tabs" => false,
             _ => true,
         })
         .map(|r| (str_of(r, "id").to_string(), str_of(r, "label").to_string()))

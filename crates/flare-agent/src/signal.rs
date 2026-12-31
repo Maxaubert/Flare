@@ -124,7 +124,7 @@ pub fn agent_hook_events() -> Vec<HookRow> {
 
 /// A kind is a plain word: a lowercase letter, then lowercase letters, digits or underscores,
 /// at most 40 characters in all.
-fn is_plain_kind(kind: &str) -> bool {
+pub fn is_plain_kind(kind: &str) -> bool {
     let bytes = kind.as_bytes();
     if bytes.is_empty() || bytes.len() > 40 {
         return false;

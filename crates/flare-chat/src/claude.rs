@@ -12,9 +12,24 @@ use std::path::PathBuf;
 use serde_json::{Value, json};
 
 use crate::attach::Attachments;
-use crate::event::{Ask, AskKind, Command, End, Event, Mode, Question, Reply, Tokens, Usage};
+use crate::event::{
+    Ask, AskKind, Command, End, Event, Mode, ModelOffer, Question, Refusal, Reply, Tokens, Usage,
+};
 use crate::input::Input;
+use crate::offers::useful;
+use crate::page::Agent;
 use crate::run::Talk;
+use crate::step::{self, Kind};
+
+/// The program's arguments for a short talk with no message in it ([`crate::run::claude_commands`]).
+pub const ASK_ARGS: [&str; 6] = [
+    "-p",
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+];
 
 /// How to start it.
 #[derive(Debug, Clone, Default)]
@@ -110,8 +125,9 @@ impl Talk for ClaudeTalk {
         self.out.push(self.talk.model(model));
     }
 
-    fn stop(&mut self) {
-        self.out.push(self.talk.stop());
+    fn stop(&mut self) -> bool {
+        self.out.extend(self.talk.stop());
+        self.talk.stopping
     }
 
     fn mode(&mut self, mode: &Mode) -> bool {
@@ -150,8 +166,19 @@ pub struct Claude {
     /// The answer has text in this turn; and a new text block needs a gap before it.
     said: bool,
     gap: bool,
+    /// The messages it was given and did not take yet, and whether a turn runs.
+    given: Vec<String>,
+    turn: bool,
+    /// It was told to stop, with these messages not taken: it drops them.
     stopping: bool,
+    drops: Vec<String>,
     ready: bool,
+    /// The message it began with and did not send back yet: a slash command's answer comes before that.
+    began: Option<String>,
+    /// The last one that was said to be taken before it came back.
+    early: String,
+    /// What some of our requests asked for, by their ids.
+    tried: HashMap<String, Tried>,
     /// The session and the mode as they were last said.
     session: String,
     mode: String,
@@ -162,6 +189,49 @@ pub struct Claude {
     used: Tokens,
     context: Option<u64>,
     windows: HashMap<String, u64>,
+    /// Why the service refused this turn ([`Event::Why`]), empty when it did not.
+    why: String,
+    /// What goes on behind the turns.
+    behind: Behind,
+}
+
+/// Work of Claude's that outlives a turn (2.1.358).
+#[derive(Default)]
+struct Behind {
+    /// Tasks that began and did not end. `background_tasks_changed` has them all and wins over the single words.
+    tasks: HashSet<String>,
+    listed: bool,
+    /// It planned to wake up, or watches something. Its end is not said for certain, so it counts for as long as the process
+    /// lives.
+    waits: bool,
+    said: bool,
+}
+
+impl Behind {
+    fn hear(&mut self, m: &Value, sub: &str) {
+        let task = || text(&m["task_id"]);
+        match sub {
+            "task_started" => drop(self.tasks.insert(task())),
+            "task_notification" => drop(self.tasks.remove(&task())),
+            "background_tasks_changed" => {
+                self.tasks.clear();
+                // Also the agents that sleep until a task of their own ends stand in a list of this message.
+                let mut lists = m.as_object().into_iter().flat_map(|o| o.values());
+                self.listed = lists.any(|v| v.as_array().is_some_and(|a| !a.is_empty()));
+            }
+            _ => {}
+        }
+    }
+
+    fn step(&mut self, tool: &str) {
+        self.waits |= matches!(tool, "ScheduleWakeup" | "CronCreate" | "Monitor");
+    }
+
+    /// Said when it is another word than the last one.
+    fn news(&mut self) -> Option<Event> {
+        let now = self.listed || self.waits || !self.tasks.is_empty();
+        (std::mem::replace(&mut self.said, now) != now).then_some(Event::Behind(now))
+    }
 }
 
 /// A question that waits for the person.
@@ -184,6 +254,12 @@ enum Wants {
     Plan,
 }
 
+/// A request of ours that it may refuse.
+enum Tried {
+    Model(String),
+    Mode(Mode),
+}
+
 /// Most text of a step's title.
 const TITLE_MAX: usize = 90;
 
@@ -201,25 +277,39 @@ impl Claude {
     /// The same, with pictures and files.
     pub fn say_with(&mut self, id: &str, text: &str, with: &Attachments) -> String {
         let content = with.for_claude(text);
+        self.given.push(id.to_string());
         json!({"type": "user", "uuid": id, "message": {"role": "user", "content": content}})
             .to_string()
     }
 
-    /// How it asks for permission from now on, in this session only. [`Event::Mode`] says when it is so; a refusal comes
-    /// as an [`Event::Other`] `control_response/error`.
+    /// How it asks for permission from now on, in this session only. [`Event::Mode`] says when it is so, or
+    /// [`Event::Refused`] that it is not.
     pub fn mode(&mut self, mode: &Mode) -> String {
-        self.control(json!({"subtype": "set_permission_mode", "mode": mode.name()}))
+        let line = self.control(json!({"subtype": "set_permission_mode", "mode": mode.name()}));
+        self.tried.insert(self.last_id(), Tried::Mode(mode.clone()));
+        line
     }
 
-    /// Another model from the next message on. Unlike a typed `/model`, the person's saved default stays.
+    /// Another model from the next message on, once [`Event::Model`] says so. Unlike a typed `/model`, the person's saved
+    /// default stays.
     pub fn model(&mut self, model: &str) -> String {
-        self.control(json!({"subtype": "set_model", "model": model}))
+        let line = self.control(json!({"subtype": "set_model", "model": model}));
+        let tried = Tried::Model(model.to_string());
+        self.tried.insert(self.last_id(), tried);
+        line
     }
 
-    /// Stops the turn that runs; the process stays.
-    pub fn stop(&mut self) -> String {
+    /// Stops the turn that runs, and the messages that wait; the process stays. `None` when it does nothing: said all the
+    /// same, a failure of the next turn would read as a stop.
+    pub fn stop(&mut self) -> Option<String> {
+        if !self.turn && self.given.is_empty() {
+            // An agent that works on after the turn may still ask.
+            return (!self.waiting.is_empty())
+                .then(|| self.control(json!({"subtype": "interrupt"})));
+        }
         self.stopping = true;
-        self.control(json!({"subtype": "interrupt"}))
+        self.drops = self.given.clone();
+        Some(self.control(json!({"subtype": "interrupt"})))
     }
 
     /// The answer to the question `id`. `None` when it waits no more, or when the answer is not one to that question.
@@ -252,7 +342,10 @@ impl Claude {
                 json!({"behavior": "allow", "updatedInput": input})
             }
             // Never wider than that: a yes to a plan is not a yes to everything.
-            (Reply::AllowAs(m @ (Mode::Ask | Mode::AcceptEdits | Mode::Auto)), Wants::Plan) => {
+            (
+                Reply::AllowAs(m @ (Mode::Ask | Mode::AcceptEdits | Mode::Auto | Mode::DontAsk)),
+                Wants::Plan,
+            ) => {
                 let mode = json!([{"type": "setMode", "mode": m.name(), "destination": "session"}]);
                 json!({"behavior": "allow", "updatedInput": input, "updatedPermissions": mode})
             }
@@ -262,14 +355,23 @@ impl Claude {
             _ => return None,
         };
         self.waiting.remove(id);
+        if let Reply::AllowAs(m) = reply {
+            // On from here: whatever it says next about the mode is news again.
+            self.mode = m.name().to_string();
+        }
         let r = json!({"subtype": "success", "request_id": id, "response": answer});
         Some(json!({"type": "control_response", "response": r}).to_string())
     }
 
     fn control(&mut self, request: Value) -> String {
         self.asked += 1;
-        let id = format!("app-{}", self.asked);
+        let id = self.last_id();
         json!({"type": "control_request", "request_id": id, "request": request}).to_string()
+    }
+
+    /// The id of our newest request.
+    fn last_id(&self) -> String {
+        format!("app-{}", self.asked)
     }
 
     /// One line from the tool.
@@ -278,17 +380,57 @@ impl Claude {
             return Vec::new();
         };
         let (kind, sub) = (text(&m["type"]), text(&m["subtype"]));
+        if kind == "system" {
+            self.behind.hear(&m, &sub);
+        }
+        // Also what an agent of its own planned wakes the session.
+        let steps = m["message"]["content"].as_array().into_iter().flatten();
+        if kind == "assistant" {
+            steps
+                .filter(|b| b["type"] == "tool_use")
+                .for_each(|b| self.behind.step(b["name"].as_str().unwrap_or_default()));
+        }
+        let behind = self.behind.news();
         // What an agent of its own says is that step's business, not the answer. Its questions come as control requests.
         let agent = m["parent_tool_use_id"].is_string();
         if agent && matches!(kind.as_str(), "assistant" | "user" | "stream_event") {
-            return Vec::new();
+            return behind.into_iter().collect();
         }
+        let had = self.session.clone();
         let mut out = self.names(&m, &kind, &sub);
+        // Another session, or one made smaller: how full it is now comes with its next answer.
+        let moved = !had.is_empty() && had != self.session;
+        if (moved || sub == "compact_boundary" && kind == "system") && self.context.take().is_some()
+        {
+            self.used = Tokens::default();
+            out.push(Event::Usage(Usage {
+                turn: None,
+                context: None,
+                window: self.windows.get(bare(&self.model)).copied(),
+            }));
+        }
+        out.extend(behind);
+        self.turn |= matches!(kind.as_str(), "assistant" | "stream_event");
         out.extend(match kind.as_str() {
             "system" if sub == "init" => self.init(&m),
             "system" if sub == "commands_changed" => commands(&m["commands"]),
             "stream_event" => self.stream(&m["event"]),
-            "assistant" => self.whole(&m["message"]),
+            // It says of each message when it begins and ends.
+            "command_lifecycle" => {
+                if m["state"] == "started" {
+                    self.began = Some(text(&m["command_uuid"]));
+                }
+                Vec::new()
+            }
+            "assistant" => {
+                // The answer of a slash command of its own: no model wrote it.
+                let own = m["message"]["model"] == "<synthetic>";
+                let took = own.then(|| self.took_early()).flatten();
+                // An error of the service comes as a message of its own, with a word for what it is.
+                self.why = text(&m["error"]);
+                let whole = self.whole(&m["message"]);
+                took.into_iter().chain(whole).collect()
+            }
             "user" => self.user(&m),
             "control_request" if m["request"]["subtype"] == "can_use_tool" => self.asks(&m),
             "control_request" => {
@@ -296,20 +438,59 @@ impl Claude {
                 let e = json!({"subtype": "error", "request_id": m["request_id"], "error": "not supported here"});
                 let e = json!({"type": "control_response", "response": e});
                 self.refused.push(e.to_string());
-                other(&kind, &text(&m["request"]["subtype"]), m)
+                let r = &m["request"];
+                if r["subtype"] == "elicitation" {
+                    let of = shown(&text(&r["mcp_server_name"]));
+                    vec![Event::Refused(Refusal::Form(of))]
+                } else {
+                    other(&kind, &text(&r["subtype"]), m)
+                }
             }
             "control_cancel_request" => {
                 let id = text(&m["request_id"]);
                 self.waiting.remove(&id);
                 vec![Event::AskGone(id)]
             }
-            "control_response" if m["response"]["subtype"] == "error" => other(&kind, "error", m),
-            "control_response" => commands(&m["response"]["response"]["commands"]),
+            "control_response" => self.response(m),
             "result" => self.result(&m),
             "" => Vec::new(),
             _ => other(&kind, &sub, m),
         });
         out
+    }
+
+    /// Its answer to a request of ours.
+    fn response(&mut self, m: Value) -> Vec<Event> {
+        let r = &m["response"];
+        let tried = self
+            .tried
+            .remove(r["request_id"].as_str().unwrap_or_default());
+        if r["subtype"] == "error" {
+            let why = shown(&text(&r["error"]));
+            return match tried {
+                Some(Tried::Model(id)) => vec![Event::Refused(Refusal::Model { id, why })],
+                Some(Tried::Mode(mode)) => vec![Event::Refused(Refusal::Mode { mode, why })],
+                None => other("control_response", "error", m),
+            };
+        }
+        match tried {
+            Some(Tried::Model(id)) => {
+                // One id may stand for a short and a long window.
+                self.windows.clear();
+                vec![Event::Model(id)]
+            }
+            // Said also when the mode was on already: who asked waits for the yes.
+            Some(Tried::Mode(mode)) => {
+                self.mode = mode.name().to_string();
+                vec![Event::Mode(mode)]
+            }
+            None => {
+                let r = &r["response"];
+                let mut out = models(&r["models"]);
+                out.extend(commands(&r["commands"]));
+                out
+            }
+        }
     }
 
     /// The session and the mode, when this message is the first to name them or names others.
@@ -404,15 +585,18 @@ impl Claude {
     }
 
     /// A whole message: its steps, and its text when that did not come in pieces (an error of the service).
-    fn whole(&mut self, m: &Value) -> Vec<Event> {
+    pub(crate) fn whole(&mut self, m: &Value) -> Vec<Event> {
         let streamed = self.streamed.contains(m["id"].as_str().unwrap_or_default());
         let mut out = Vec::new();
         for b in m["content"].as_array().into_iter().flatten() {
             match b["type"].as_str().unwrap_or_default() {
+                "tool_use" if quiet(b["name"].as_str().unwrap_or_default()) => {}
                 "tool_use" => out.push(Event::Step {
                     id: text(&b["id"]),
                     title: title(b["name"].as_str().unwrap_or_default(), &b["input"]),
+                    kind: Kind::of(b["name"].as_str().unwrap_or_default()),
                     input: Input::of(&b["input"]),
+                    diffs: step::of_claude(b["name"].as_str().unwrap_or_default(), &b["input"]),
                 }),
                 "text" if !streamed => {
                     self.gap = self.said;
@@ -434,10 +618,36 @@ impl Claude {
                 ok: b["is_error"] != true,
             })
             .collect();
-        if m["isReplay"] == true && m["local_command_run"].is_null() {
-            out.push(Event::Took(text(&m["uuid"])));
+        if m["isReplay"] != true {
+            return out;
+        }
+        if m["local_command_run"].is_null() {
+            let id = text(&m["uuid"]);
+            self.began.take_if(|b| *b == id);
+            if id != self.early {
+                out.push(self.took(id));
+            }
+        } else if !self.said {
+            // Some commands (`/compact`) answer nowhere else.
+            let words = command_words(m["message"]["content"].as_str().unwrap_or_default());
+            if !words.is_empty() {
+                out.extend(self.took_early());
+                out.extend(self.text(words));
+            }
         }
         out
+    }
+
+    fn took(&mut self, id: String) -> Event {
+        self.given.retain(|g| *g != id);
+        self.turn = true;
+        Event::Took(id)
+    }
+
+    /// A command's answer comes now: it took that message, whatever else waits.
+    fn took_early(&mut self) -> Option<Event> {
+        self.early = self.began.take()?;
+        Some(self.took(self.early.clone()))
     }
 
     fn asks(&mut self, m: &Value) -> Vec<Event> {
@@ -520,6 +730,10 @@ impl Claude {
             }
             out.push(Event::AskGone(id));
         }
+        let mut why = std::mem::take(&mut self.why);
+        if why.is_empty() && m["api_error_status"] == 429 {
+            why = "rate_limit".to_string();
+        }
         let last = text(&m["result"]);
         let end = if stopped && m["subtype"] != "success" {
             End::Stopped
@@ -530,6 +744,7 @@ impl Claude {
         } else {
             // A slash command may answer here only.
             if !said && !last.is_empty() {
+                out.extend(self.took_early());
                 out.push(Event::Text(last));
             }
             End::Done
@@ -542,7 +757,22 @@ impl Claude {
         if m["usage"].is_object() {
             out.extend(self.usage(Some(tokens(&m["usage"]))));
         }
+        // A command that it works on comes back only when it is done: stopped before that, it was taken all the same.
+        if stopped && self.began.as_ref().is_some_and(|b| self.given.contains(b)) {
+            out.extend(self.took_early());
+        }
+        self.turn = false;
+        let mut drops = std::mem::take(&mut self.drops);
+        drops.retain(|d| self.given.contains(d));
+        self.given.retain(|g| !drops.contains(g));
+        // The turn was over before the stop came: the messages that waited were stopped.
+        let late = end != End::Stopped && !drops.is_empty();
+        out.extend(drops.into_iter().map(Event::NotTaken));
+        if matches!(end, End::Failed(_)) && !why.is_empty() {
+            out.push(Event::Why(why));
+        }
         out.push(Event::TurnEnd(end));
+        out.extend(late.then_some(Event::TurnEnd(End::Stopped)));
         out
     }
 }
@@ -573,19 +803,81 @@ fn tokens(u: &Value) -> Tokens {
     }
 }
 
+/// What a command of the tool's own printed, without a terminal's colours.
+pub(crate) fn command_words(content: &str) -> String {
+    let inside = content.split_once("<local-command-stdout>");
+    let inside = inside.and_then(|(_, r)| r.rsplit_once("</local-command-stdout>"));
+    let mut parts = inside.map_or("", |(w, _)| w).split('\u{1b}');
+    let mut out = parts.next().unwrap_or_default().to_string();
+    for p in parts {
+        // "[2m": it ends with its first letter.
+        let end = p.find(|c: char| c.is_ascii_alphabetic());
+        out.push_str(end.map_or("", |n| &p[n + 1..]));
+    }
+    out.trim().to_string()
+}
+
+/// Steps that tell the person nothing: a look at the page, a wait, a question that stands in the chat itself. They get no
+/// line, the chat says that it works.
+pub(crate) fn quiet(tool: &str) -> bool {
+    const PAGE: [&str; 7] = [
+        "current_page",
+        "list_tabs",
+        "screenshot",
+        "snapshot",
+        "scroll",
+        "wait",
+        "show_card",
+    ];
+    matches!(tool, "AskUserQuestion" | "ToolSearch")
+        || tool
+            .strip_prefix("mcp__flare-browser__")
+            .is_some_and(|t| PAGE.contains(&t))
+}
+
 fn commands(list: &Value) -> Vec<Event> {
     let Some(list) = list.as_array() else {
         return Vec::new();
     };
-    let one = |c: &Value| Command {
-        name: text(&c["name"]),
-        about: text(&c["description"]),
-        args: text(&c["argumentHint"]),
+    let one = |c: &Value| {
+        let about = text(&c["description"]);
+        // Where it comes from ("(user)"): no word about what it does.
+        let end = c["descriptionEnding"].as_str().unwrap_or_default();
+        Command {
+            name: text(&c["name"]),
+            about: about.strip_suffix(end).unwrap_or(&about).to_string(),
+            args: text(&c["argumentHint"]),
+        }
     };
-    vec![Event::Commands(list.iter().map(one).collect())]
+    let all = list.iter().map(one).collect();
+    vec![Event::Commands(useful(Agent::Claude, all))]
 }
 
-fn question(q: &Value) -> Question {
+/// The models of its answer to `initialize`. None when it says none: an older one, or a gateway.
+fn models(list: &Value) -> Vec<Event> {
+    let line = |v: &Value, most: usize| {
+        let one: Vec<&str> = v.as_str().unwrap_or_default().split_whitespace().collect();
+        cut(&shown(&one.join(" ")), most)
+    };
+    let all = list.as_array().into_iter().flatten().filter_map(|m| {
+        let id = m["value"].as_str()?;
+        // It goes back to the tool as it is, so nothing of it may be cut.
+        let fine = !id.is_empty() && id.len() <= 200 && !id.chars().any(char::is_control);
+        fine.then(|| ModelOffer {
+            id: id.to_string(),
+            resolves: text(&m["resolvedModel"]),
+            name: line(&m["displayName"], 80),
+            about: line(&m["description"], 160),
+        })
+    });
+    let all: Vec<ModelOffer> = all.take(50).collect();
+    if all.is_empty() {
+        return Vec::new();
+    }
+    vec![Event::Models(all)]
+}
+
+pub(crate) fn question(q: &Value) -> Question {
     let options = q["options"].as_array().into_iter().flatten();
     Question {
         header: text(&q["header"]),

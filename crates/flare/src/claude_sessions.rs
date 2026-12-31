@@ -38,7 +38,7 @@ pub struct TabFacts {
     pub claude: bool,
     /// Another agent (Codex, agy, one not known), or an agent armed by its title before the poll said which.
     pub other_agent: bool,
-    /// The other agent's kind, when the poll named it.
+    /// The other agent's kind, when the poll named it. Of a chat: its agent, Claude too.
     pub agent: Option<DetectedAgent>,
     /// A shell tab at all, local or remote (not Settings): it gets the "Manage session" row (rule 1720).
     pub shell_tab: bool,
@@ -95,9 +95,24 @@ pub struct TabFacts {
     /// screen). Read only for a line of Flare's own; false everywhere else, so a line is never typed on facts that did
     /// not look.
     pub asks_nothing: bool,
+    /// The tab is a chat. Its shell has nothing to do with its agent, so `local` is false: nothing is typed, started or
+    /// looked for there.
+    pub chat: bool,
+    /// Of `chat`: Flare has the chat to hand a Compact, an End or a message to.
+    pub chat_takes: bool,
 }
 
 impl TabFacts {
+    /// A chat with Claude that takes Flare's own messages.
+    pub fn claude_chat_takes(&self) -> bool {
+        self.chat_takes && self.agent == Some(DetectedAgent::Claude)
+    }
+
+    /// "End session" and "Compact session" have an agent to go to here: in the terminal, or in the chat.
+    fn takes_end(&self) -> bool {
+        self.can_end() || self.chat_takes
+    }
+
     /// Claude's prompt box holds unsent text (the tests read it; the runner matches the box itself).
     #[cfg(test)]
     pub fn draft(&self) -> bool {
@@ -190,7 +205,7 @@ impl TabFacts {
 
 /// The tabs "End all sessions" and "Compact all sessions" touch, in the order given (strip order).
 pub fn end_targets(tabs: &[TabFacts]) -> Vec<String> {
-    ids(tabs, TabFacts::can_end)
+    ids(tabs, TabFacts::takes_end)
 }
 
 /// The sessions the "Remote Control" flyout lists (rule 1520): the local Claude tabs.
@@ -320,6 +335,10 @@ pub const NO_BOX: &str = "No prompt box";
 pub const ASKS_FIRST: &str = "Asks first";
 pub const NO_SESSION: &str = "No session";
 pub const REMOTE_TAB: &str = "Remote tab";
+/// A chat that Flare cannot hand this to.
+pub const NOT_IN_CHAT: &str = "Not in a chat";
+/// What only Claude's own screen has: a chat's tab goes to Terminal for it.
+pub const USE_TERMINAL: &str = "Use Terminal";
 pub const SHELL_BUSY: &str = "Shell is busy";
 pub const NOT_READY: &str = "Not ready yet";
 pub const NO_START_LINE: &str = "Not for this shell";
@@ -379,6 +398,8 @@ pub fn tab_rows(
     };
     let reason = if t.remote {
         REMOTE_TAB
+    } else if t.chat {
+        NOT_IN_CHAT
     } else if t.other_agent {
         NOT_THIS_AGENT
     } else {
@@ -412,6 +433,15 @@ pub fn tab_rows(
             r.label = RC_HEAD.to_string();
             children.push((r, RcPick::This(s.id.clone()).path()));
         }
+    } else if t.chat_takes {
+        // The chat waits for its turn by itself; an End asks first while it works, as a terminal's does.
+        let (after, asks) = if t.busy {
+            (AFTER_TURN, ASKS_FIRST)
+        } else {
+            (context.as_str(), "")
+        };
+        children.push(row(COMPACT_TAB, after, false, Pick::CompactTab));
+        children.push(row(END_TAB, asks, false, Pick::EndTab));
     } else if t.remote_compact {
         // A remote Claude tab whose host answers `remote.compact` (rule 1581): Compact asks the host, which never
         // queues it, so the row is greyed while the host says Claude works or asks. End stays the host's.
@@ -421,6 +451,13 @@ pub fn tab_rows(
     } else {
         children.push(row(COMPACT_TAB, reason, true, Pick::CompactTab));
         children.push(row(END_TAB, reason, true, Pick::EndTab));
+    }
+    if t.chat && t.agent == Some(DetectedAgent::Claude) {
+        let mut r = MenuRowData::labelled(RC_HEAD);
+        r.hint = USE_TERMINAL.to_string();
+        r.disabled = true;
+        // No path: it is no Remote Control row, so the open menu never writes over its hint.
+        children.push((r, String::new()));
     }
     if t.local && !t.claude && !t.other_agent {
         let why = if !t.polled {
@@ -475,7 +512,7 @@ pub fn mark_rows(
     search_key: &str,
     settings_key: &str,
 ) -> Vec<(MenuRowData, String)> {
-    let compact: Vec<&TabFacts> = all.iter().filter(|t| t.can_end()).collect();
+    let compact: Vec<&TabFacts> = all.iter().filter(|t| t.takes_end()).collect();
     let later = compact
         .iter()
         .filter(|t| t.busy || t.box_in_the_way() || queued.contains(&t.id))
@@ -1457,6 +1494,41 @@ mod tests {
             shell: Some("pwsh".into()),
             ..TabFacts::default()
         }
+    }
+
+    #[test]
+    fn a_chats_rows_say_why_and_work_once_the_chat_takes_them() {
+        let mut t = TabFacts {
+            id: "c".into(),
+            shell_tab: true,
+            chat: true,
+            ..TabFacts::default()
+        };
+        let rows = |t: &TabFacts| hints(&tab_rows(Some(t), false, None, 0));
+        let off = |l: &str| h(l, NOT_IN_CHAT, true);
+        assert_eq!(rows(&t)[1..], [off(COMPACT_TAB), off(END_TAB)]);
+        assert!(end_targets(std::slice::from_ref(&t)).is_empty());
+        t.chat_takes = true;
+        assert_eq!(
+            rows(&t)[1..],
+            [h(COMPACT_TAB, "", false), h(END_TAB, "", false)]
+        );
+        t.busy = true;
+        assert_eq!(
+            rows(&t)[1..],
+            [
+                h(COMPACT_TAB, AFTER_TURN, false),
+                h(END_TAB, ASKS_FIRST, false)
+            ]
+        );
+        assert_eq!(end_targets(std::slice::from_ref(&t)), ["c"]);
+        // Remote Control is Claude's own screen.
+        assert!(!t.claude_chat_takes());
+        t.agent = Some(DetectedAgent::Claude);
+        assert!(t.claude_chat_takes() && !t.can_end());
+        let last = rows(&t).pop();
+        assert_eq!(last, Some(h(RC_HEAD, USE_TERMINAL, true)));
+        assert!(start_targets(&[t]).is_empty());
     }
 
     /// Rules 1380 and 1813: End touches the local Claude, Codex and agy tabs only; Start the polled local

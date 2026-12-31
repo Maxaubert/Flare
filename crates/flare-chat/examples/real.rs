@@ -140,10 +140,7 @@ fn main() {
     turn(&mut c, &mut r, &rx, true, yes);
     println!("commands: {}, session {}", c.commands.len(), c.session);
     r.finish();
-    while !matches!(
-        rx.recv_timeout(Duration::from_secs(20)),
-        Ok(Event::Closed { .. })
-    ) {}
+    while !matches!(rx.recv_timeout(Duration::from_secs(20)), Ok(Event::Gone)) {}
     drop(r);
     start.resume = true;
     let mut r = begin(&start, Some(c.session.clone()), tx);

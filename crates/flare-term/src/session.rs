@@ -111,6 +111,16 @@ pub struct CtlInstance {
     pub mcp_exe: Option<String>,
 }
 
+/// What [`SessionManager::agent_env`] gives. It holds the tab's secret, so it has no `Debug`.
+pub struct AgentEnv {
+    /// All that a shell inherits.
+    pub base: Vec<(String, String)>,
+    pub is_ours: IsOurs,
+    /// The public id of the tab.
+    pub tab: String,
+    pub ctl: Option<CtlEnv>,
+}
+
 /// A fresh secret for a tab: two random UUIDs (the OS random generator), 64 hex digits, well over 128
 /// bits. Not derived from anything about the tab, so seeing a tab's id, its folder or its process id
 /// tells nothing about it.
@@ -953,18 +963,7 @@ impl SessionManager {
             Some(b) => b.clone(),
             None => process_env(),
         };
-        let up = self
-            .sh
-            .opts
-            .ctl_up
-            .as_ref()
-            .is_none_or(|flag| flag.load(Ordering::Acquire));
-        let ctl = self.sh.opts.ctl.as_ref().filter(|_| up).map(|c| CtlEnv {
-            tab_token: tokens.ctl.clone(),
-            pipe: c.pipe.clone(),
-            pid: c.pid,
-            mcp_exe: c.mcp_exe.clone(),
-        });
+        let ctl = self.ctl_env(&tokens.ctl);
         let mut env = pty_env(
             &from,
             Some(def.id.as_str()),
@@ -984,6 +983,39 @@ impl SessionManager {
             cols: size.0.min(u16::MAX as usize) as u16,
             rows: size.1.min(u16::MAX as usize) as u16,
             remote: None,
+        })
+    }
+
+    /// What a program with the secret `token` is told about the control channel, while that is served.
+    fn ctl_env(&self, token: &str) -> Option<CtlEnv> {
+        let o = &self.sh.opts;
+        let up = o.ctl_up.as_ref();
+        let up = up.is_none_or(|flag| flag.load(Ordering::Acquire));
+        o.ctl.as_ref().filter(|_| up).map(|c| CtlEnv {
+            tab_token: token.to_string(),
+            pipe: c.pipe.clone(),
+            pid: c.pid,
+            mcp_exe: c.mcp_exe.clone(),
+        })
+    }
+
+    /// The parts of the environment of the shell that runs in tab `id`, for an agent that Flare starts beside it. None: no
+    /// shell runs there yet, so nothing could name the tab. The control channel is that of now, as for a new shell. Any
+    /// thread.
+    pub fn agent_env(&self, id: &str) -> Option<AgentEnv> {
+        let (tab, token) = {
+            let st = lk(&self.sh.st);
+            let s = st.sessions.get(id).filter(|s| !s.remote)?;
+            (s.tab_token.clone(), s.ctl_token.clone())
+        };
+        Some(AgentEnv {
+            base: match &self.sh.opts.base_env {
+                Some(b) => b.clone(),
+                None => process_env(),
+            },
+            is_ours: self.sh.opts.is_ours.clone(),
+            tab,
+            ctl: self.ctl_env(&token),
         })
     }
 
@@ -2844,6 +2876,14 @@ mod tests {
         }
         assert_eq!(m.tab_for_ctl_token(&ta).as_deref(), Some("a"));
         assert_eq!(m.tab_for_ctl_token(&tb).as_deref(), Some("b"));
+        // An agent beside the shell of a tab speaks for that tab, once its shell runs.
+        let e = m.agent_env("a").expect("a shell runs");
+        assert_eq!(e.tab, tab_id_of(&fa));
+        let ctl = e.ctl.expect("the channel");
+        assert_eq!((ctl.tab_token, ctl.pipe.contains("ctl-test")), (ta, true));
+        assert!(m.agent_env("c").is_none());
+        m.kill("b");
+        assert!(m.agent_env("b").is_none());
     }
 
     #[test]

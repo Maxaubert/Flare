@@ -16,5 +16,9 @@ unicode-normalization.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 
+[features]
+# The Chat rows on the Agents page. The app's own `chat` feature turns it on.
+chat = []
+
 [lints]
 workspace = true

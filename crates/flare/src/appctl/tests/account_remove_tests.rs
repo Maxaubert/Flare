@@ -516,7 +516,8 @@ fn a_shell_at_its_prompt_leaves_the_removed_account() {
         None,
         "a plain shell stays one"
     );
-    assert!(f.made_with("C:\\a")[0].killed());
+    // The old one ends on a thread of its own.
+    f.pump_until("a's old shell gone", |f| f.made_with("C:\\a")[0].killed());
     assert!(f.ctl.borrow().model().accounts_of(&a).is_empty());
     f.pump_until("the folder", |f| {
         f.ctl.borrow_mut().host_wake();

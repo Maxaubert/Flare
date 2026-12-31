@@ -31,6 +31,9 @@ flare-convo = { path = "../flare-convo" }
 flare-web = { path = "../flare-web" }
 flare-ctl = { path = "../flare-ctl" }
 flare-dictation = { path = "../flare-dictation" }
+# The chat's engine and the ids of its messages: only a build with the `chat` feature has them.
+flare-chat = { path = "../flare-chat", optional = true }
+uuid = { workspace = true, optional = true }
 flare-e2e-proto = { path = "../flare-e2e-proto" }
 slint.workspace = true
 wgpu.workspace = true
@@ -97,11 +100,16 @@ core-foundation.workspace = true
 
 [features]
 default = []
+# The chat in an agent's tab. Off in every default and release build until the owner turns it on (chat-page.md). Its code
+# is behind `cfg(any(test, feature = "chat"))`, so the usual clippy and test runs build and check it.
+chat = ["flare-settings/chat", "dep:flare-chat", "dep:uuid"]
 # Off in every default build; the release workflow turns it on only when the repository is public
 # and the FLARE_LIVE_UPDATES variable says so (M9 Task 28).
 live-updates = ["flare-update/live-updates"]
 
 [dev-dependencies]
+flare-chat = { path = "../flare-chat" }
+uuid.workspace = true
 # The agent's side of the control channel, for the end-to-end channel tests (appctl/tests/ctl_socket_tests.rs).
 flare-mcp = { path = "../flare-mcp" }
 # The in-memory wire pair, for the serve bridge's loopback tests (serve_remote.rs).

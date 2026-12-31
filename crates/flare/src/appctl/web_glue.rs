@@ -391,6 +391,7 @@ impl AppCtl {
         self.prune_downloads();
         self.prune_app_asks();
         self.sync_page_dialog();
+        self.chat_sync();
     }
 
     /// The window follows a page in full screen (a video's full-screen button): full screen while the page covers
@@ -603,6 +604,10 @@ impl AppCtl {
                         self.on_focus_lost();
                     }
                 }
+                #[cfg(any(test, feature = "chat"))]
+                WebOut::ChatKey(k) => self.chat_chord(&k),
+                #[cfg(any(test, feature = "chat"))]
+                WebOut::ChatClicked => self.chat_clicked(),
                 WebOut::Changed => self.refresh(),
                 WebOut::LinkFailed { url } => (self.deps.open_url)(&url),
                 o @ (WebOut::ModMessage { .. }

@@ -27,7 +27,7 @@ pub(super) fn id_of(f: &Fx, cwd: &str) -> String {
 }
 
 /// What Flare's prompt hook reports of the folder `cwd`: OSC 7 for a Mac folder, which OSC 9;9 does not take.
-fn prompt_report(cwd: &str) -> String {
+pub(super) fn prompt_report(cwd: &str) -> String {
     if cwd.starts_with('/') {
         format!("\x1b]7;file://{cwd}\x07")
     } else {

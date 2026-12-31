@@ -272,6 +272,8 @@ struct Shared {
     typed_early: AtomicBool,
     /// How many times something was typed that can end an agent ([`may_end_agent`]).
     end_keys: AtomicU64,
+    /// The tab is a chat: its shell gets no typing ([`TermHandle::hold_typing`]).
+    held: AtomicBool,
 }
 
 impl Shared {
@@ -526,6 +528,7 @@ impl TermHandle {
             starts_remote: AtomicBool::new(false),
             typed_early: AtomicBool::new(false),
             end_keys: AtomicU64::new(0),
+            held: AtomicBool::new(false),
         });
         Arc::new(Self { sh, emu })
     }
@@ -739,7 +742,7 @@ impl TermHandle {
                 true
             }
             WheelAction::Bytes(b) => {
-                self.sh.mgr.write(&self.sh.id, &b);
+                self.write_report(&b);
                 false
             }
             WheelAction::None => false,
@@ -768,7 +771,22 @@ impl TermHandle {
         self.sh.mgr.takes_typing(&self.sh.id)
     }
 
+    /// Holds back everything this handle would write, or lets it through again: the tab shows a chat, and the shell
+    /// behind it must not get a byte of what is meant for the chat's agent (or of a key, a click or the wheel). What
+    /// the terminal itself answers a program that asks (its size, its colours) still goes.
+    pub fn hold_typing(&self, on: bool) {
+        self.sh.held.store(on, Ordering::SeqCst);
+    }
+
+    /// Whether [`TermHandle::hold_typing`] is on.
+    pub fn typing_held(&self) -> bool {
+        self.sh.held.load(Ordering::SeqCst)
+    }
+
     fn key_by(&self, ev: &KeyEvent, by: Typist) -> bool {
+        if self.typing_held() {
+            return false;
+        }
         let app_cursor = self.mode().app_cursor;
         let Some(bytes) = crate::key_encode::encode_key(ev, app_cursor) else {
             return false;
@@ -791,7 +809,7 @@ impl TermHandle {
     }
 
     fn text_by(&self, text: &str, by: Typist) {
-        if text.is_empty() {
+        if text.is_empty() || self.typing_held() {
             return;
         }
         self.sh.finish_reveal();
@@ -841,7 +859,7 @@ impl TermHandle {
     }
 
     fn paste_by(&self, text: &str, bracketed: bool, by: Typist) {
-        if text.is_empty() {
+        if text.is_empty() || self.typing_held() {
             return;
         }
         let bytes = flare_shells::paste::paste_bytes(text, bracketed);
@@ -859,6 +877,9 @@ impl TermHandle {
     /// asked. A text with a control character is dropped (the link checked it already). Counts as typing by the remote
     /// typist. Returns how many intents wrote something.
     pub fn remote_input(&self, intents: &[RemoteIntent]) -> usize {
+        if self.typing_held() {
+            return 0;
+        }
         let mut wrote = 0;
         for i in intents {
             let ok = match i {
@@ -1031,6 +1052,9 @@ impl TermHandle {
     /// and goes as the person's paste does (bracketed when the program asked); an Enter is one carriage return. False
     /// when there was nothing to write.
     pub fn plugin_input(&self, input: PluginInput<'_>) -> bool {
+        if self.typing_held() {
+            return false;
+        }
         match input {
             PluginInput::Paste(text) => {
                 let text = flare_shells::paste::sanitize_paste(text);
@@ -1089,7 +1113,7 @@ impl TermHandle {
     /// shell the start line is not made for, a line with nothing to tell, or a remote tab: its screen and prompt are the
     /// other machine's).
     pub fn session_key(&self, key: SessionKey<'_>) -> bool {
-        if self.is_remote() {
+        if self.is_remote() || self.typing_held() {
             return false;
         }
         let line;
@@ -1126,7 +1150,7 @@ impl TermHandle {
 
     /// A report the program asked for (a mouse report): written as is. Not typing, no snap (D11).
     pub fn write_report(&self, bytes: &[u8]) {
-        if bytes.is_empty() {
+        if bytes.is_empty() || self.typing_held() {
             return;
         }
         self.sh.mgr.write(&self.sh.id, bytes);
@@ -1165,7 +1189,7 @@ impl TermHandle {
 
     /// Moves the shell to a folder. Not typing.
     pub fn cd(&self, path: &str) -> bool {
-        self.sh.mgr.cd(&self.sh.id, path)
+        !self.typing_held() && self.sh.mgr.cd(&self.sh.id, path)
     }
 
     pub fn drain_events(&self) -> Vec<TermEvent> {
@@ -2225,6 +2249,63 @@ mod tests {
             assert!(s.at >= before && s.at <= after, "{stops:?}");
         }
         assert!(stops.windows(2).all(|w| w[0].at <= w[1].at), "{stops:?}");
+    }
+
+    /// A chat's tab: no way of this handle writes a byte into the shell behind it, and a program there still gets what
+    /// the terminal answers by itself.
+    #[test]
+    fn a_held_handle_writes_nothing_by_any_way() {
+        use crate::mouse_report::MouseButton;
+        let t = T::started();
+        t.fake().feed(b"\x1b[?1000h\x1b[?1006h");
+        wait_until("the mouse mode", || t.h.mode().sgr_mouse);
+        let before = t.fake().written();
+        t.h.hold_typing(true);
+        assert!(!t.h.send_key(&key_a()));
+        t.h.send_text("x");
+        t.h.paste("x");
+        t.h.paste_unsent("x");
+        for p in [
+            PluginInput::Paste("x"),
+            PluginInput::Enter,
+            PluginInput::Choose(1),
+            PluginInput::Key(flare_agent::form_widget::FormKey::Down),
+            PluginInput::Type("x"),
+        ] {
+            assert!(!t.h.plugin_input(p));
+        }
+        assert!(!t.h.session_key(SessionKey::Exit));
+        assert!(!t.h.session_key(SessionKey::Start {
+            shell: "pwsh",
+            resume: None,
+            switch: false,
+        }));
+        let press = RemoteMouse {
+            act: RemoteMouseAct::Press,
+            button: Some(MouseButton::Left),
+            col: 1,
+            row: 1,
+            mods: Default::default(),
+        };
+        let far = [
+            RemoteIntent::Text("x".into()),
+            RemoteIntent::Paste("x".into()),
+            RemoteIntent::Mouse(press),
+        ];
+        assert_eq!(t.h.remote_input(&far), 0);
+        t.h.wheel(1, 1, 1, false);
+        t.h.wheel_lines(1, 1, 1, false);
+        t.h.write_report(b"x");
+        assert!(!t.h.cd("C:\\x"));
+        assert!(t.h.last_typed().is_none(), "nothing counts as typed");
+        // The cursor's place, asked by the program: written, and nothing before it.
+        t.fake().feed(b"\x1b[6n");
+        wait_until("the answer", || t.fake().written().len() > before.len());
+        let new = t.fake().written()[before.len()..].to_vec();
+        assert!(new.starts_with(b"\x1b[") && new.ends_with(b"R"), "{new:?}");
+        t.h.hold_typing(false);
+        t.h.send_text("y");
+        wait_until("typing again", || t.fake().written().ends_with(b"y"));
     }
 
     #[test]

@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en" class="__THEME__" style="__STYLE__">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; script-src 'nonce-__NONCE__'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chat</title>
+<style>
+@font-face { font-family: "Inter Chat"; font-weight: 400 700; src: url(data:font/woff2;base64,__FONT__) format("woff2"); }
+__CSS__
+</style>
+</head>
+<body>
+<header id="head"></header>
+<main id="log" tabindex="-1" aria-label="Conversation">
+<div id="column"><div id="earlier"></div><div id="list"></div><div id="tail"></div></div>
+</main>
+<section id="dock" aria-label="Your message">
+<h1 id="hello" hidden></h1>
+<div id="lane">
+<button id="down" type="button" data-do="down" hidden></button>
+<div id="bars"></div>
+<div id="panel"></div>
+<form id="box">
+<div id="files"></div>
+<textarea id="field" rows="1" autocomplete="off" spellcheck="true" role="combobox" aria-autocomplete="list" aria-haspopup="listbox" aria-controls="slash" aria-expanded="false"></textarea>
+<div id="foot"></div>
+</form>
+</div>
+</section>
+<div id="menu" hidden></div>
+<div id="tip" role="tooltip" hidden></div>
+<div id="said" role="status" aria-live="polite"></div>
+<script nonce="__NONCE__">
+__JS__
+</script>
+</body>
+</html>

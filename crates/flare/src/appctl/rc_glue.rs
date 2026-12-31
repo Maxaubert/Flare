@@ -234,9 +234,8 @@ impl AppCtl {
     /// Types the runner's keys, each through the session intent, never as free text (rule 2's exception).
     fn rc_acts(&mut self, acts: Vec<RcAct>) {
         for RcAct { tab, key } in acts {
-            if let Some(h) = self.handle_of(&tab) {
-                h.session_key(key.session_key());
-            }
+            let typed = crate::agent_send::Typed::Session(key.session_key());
+            let _ = self.send_to_agent(&tab, None, typed);
         }
     }
 

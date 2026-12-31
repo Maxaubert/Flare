@@ -31,7 +31,7 @@ fn window_at(scale: f32, css_w: u32) -> Harness<AppWindow> {
     h
 }
 
-fn window(scale: f32) -> Harness<AppWindow> {
+pub(super) fn window(scale: f32) -> Harness<AppWindow> {
     window_at(scale, W)
 }
 
@@ -922,7 +922,7 @@ fn a_picture_with_alpha_sits_on_a_checkerboard_and_an_opaque_one_does_not() {
 
 // ---- the overlay property ----
 
-fn set_overlay(c: &AppWindow, which: Overlay, on: bool) {
+pub(super) fn set_overlay(c: &AppWindow, which: Overlay, on: bool) {
     // No catch-all arm: a new overlay in flare-surfaces fails to compile here until it is counted.
     match which {
         Overlay::Menu => c.set_menu_open(on),

@@ -44,6 +44,7 @@ fn stand_in() {
         #[cfg(windows)]
         "escapes" => leaves(false, flare_proc::job::BREAKAWAY),
         "quiet" => quiet(),
+        "deaf" => deaf(),
         other => panic!("{other}"),
     }
     std::process::exit(0);
@@ -90,6 +91,17 @@ fn as_claude() {
     std::fs::write("written", "").expect("the last write");
 }
 
+/// Takes a message, and nothing stops it.
+fn deaf() {
+    for l in lines() {
+        if l["type"] == "user" {
+            let back = json!({"type": "user", "uuid": l["uuid"], "isReplay": true, "message": l["message"]});
+            say(&back.to_string());
+        }
+    }
+    std::thread::sleep(LONG);
+}
+
 /// Refuses the session.
 fn as_codex() {
     for l in lines() {
@@ -98,6 +110,14 @@ fn as_codex() {
             Some("initialize") => say(&json!({"id": id, "result": {}}).to_string()),
             Some("account/read") => {
                 say(&json!({"id": id, "result": {"account": {}}}).to_string());
+            }
+            // The folder it was started in and the one it was told, in the model's place.
+            Some("thread/start") => {
+                let own = std::env::current_dir().expect("a folder");
+                let told = l["params"]["cwd"].as_str().expect("a folder");
+                let model = format!("{} {told}", own.display());
+                let r = json!({"thread": {"id": "t"}, "model": model});
+                say(&json!({"id": id, "result": r}).to_string());
             }
             Some("thread/resume") => {
                 let e = json!({"message": "no rollout found for thread id x"});
@@ -190,6 +210,7 @@ fn next(rx: &Receiver<Event>) -> Event {
 fn closed(rx: &Receiver<Event>) -> Option<String> {
     loop {
         if let Event::Closed { error } = next(rx) {
+            assert_eq!(next(rx), Event::Gone, "now the session is free");
             assert!(rx.recv().is_err(), "nothing comes after it");
             return error;
         }
@@ -272,7 +293,7 @@ fn a_session_goes_on_with_all_that_flare_gives_it_and_is_written_when_closed_is_
     assert_eq!(closed(&rx), None);
     assert!(dir.path().join("written").exists());
     assert!(!alive(run.pid()));
-    assert_eq!(w.gone(chat), Some((Side::Terminal, mine)));
+    assert_eq!(w.heard(chat, &Event::Gone), Some((Side::Terminal, mine)));
     assert!(!run.say("m2", "Too late"));
 }
 
@@ -311,7 +332,7 @@ fn a_kill_and_a_drop_end_the_whole_tree() {
     let (run, rx) = start(dir.path(), "holds", Vec::new(), plain());
     let (own, child) = (run.pid(), left(dir.path()));
     assert!(alive(own) && alive(child));
-    run.end();
+    assert!(run.end());
     assert!(!alive(own) && !alive(child), "its end waits for all of it");
     closed(&rx);
 
@@ -332,6 +353,24 @@ fn a_program_that_says_no_more_but_stays_is_ended() {
 }
 
 #[test]
+fn a_tool_that_does_not_stop_is_ended_and_the_chat_says_why() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let (mut run, rx) = start(dir.path(), "deaf", Vec::new(), plain());
+    let soon = Duration::from_millis(500);
+    assert!(!run.stop_within(soon), "there is nothing to stop");
+    assert!(run.say("m1", "Hi"));
+    assert_eq!(next(&rx), Event::Took("m1".into()));
+    let from = Instant::now();
+    assert!(run.stop_within(soon));
+    // Said again, it gives it no more time.
+    assert!(run.stop_within(LONG));
+    let error = closed(&rx).expect("why");
+    assert!(error.contains("did not stop"), "{error}");
+    assert!(from.elapsed() >= soon);
+    assert!(!alive(run.pid()));
+}
+
+#[test]
 fn a_tool_that_refuses_the_session_is_gone_when_it_is_said() {
     let dir = tempfile::tempdir().expect("a folder");
     let s = codex::Start {
@@ -348,6 +387,37 @@ fn a_tool_that_refuses_the_session_is_gone_when_it_is_said() {
     assert_eq!(flare_chat::lost(&error), Some(flare_chat::Lost::Unknown));
     assert!(!alive(run.pid()));
     assert!(!run.say("a", "Hi"));
+}
+
+/// However the tab wrote the folder, Codex's process and its chat are in the same one.
+#[test]
+fn codex_starts_in_the_folder_that_it_is_told() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let plain = dir.path().to_string_lossy().into_owned();
+    let mut forms = vec![plain.clone(), format!("{plain}/")];
+    if cfg!(windows) {
+        forms.extend([format!(r"\\?\{plain}"), plain.replace('\\', "/")]);
+    }
+    for said in forms {
+        let folder = flare_chat::folder::start_folder(Path::new(&said)).expect("it is there");
+        let s = codex::Start {
+            folder: folder.to_string_lossy().into_owned(),
+            ..codex::Start::default()
+        };
+        let talk = Box::new(Codex::new(s.clone()));
+        let (run, rx) = start(&folder, "codex", s.args(), talk);
+        let Event::Ready { model, .. } = next(&rx) else {
+            panic!("it is up");
+        };
+        // A Mac's temp folder is behind a link.
+        let own = std::fs::canonicalize(&plain).expect("a folder");
+        let own = own.to_string_lossy().replace(r"\\?\", "");
+        assert!(
+            model == format!("{plain} {plain}") || model == format!("{own} {plain}"),
+            "{said}"
+        );
+        assert!(run.end());
+    }
 }
 
 #[test]

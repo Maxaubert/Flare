@@ -393,7 +393,7 @@ pub const DIAGNOSTICS_OPTIONS: [RowDef; 3] = [
 ];
 
 /// This app's own rows, in draw order (section by section, as the pages draw them).
-pub const APP_OPTIONS: [RowDef; 55] = [
+pub const APP_OPTIONS: [RowDef; 57] = [
     RowDef {
         id: "tab-switch",
         label: "Tab switch order",
@@ -966,6 +966,33 @@ pub const APP_OPTIONS: [RowDef; 55] = [
         source: Source::App,
         only_nvidia: false,
     },
+    // The chat of an agent's tab (docs/surfaces/chat-page.md): drawn and found only in a build that has it.
+    RowDef {
+        id: "chat-on",
+        label: "Chat",
+        sub: "Agent tabs can show a chat instead.",
+        section: "chat",
+        page: "agents",
+        icon: "ask",
+        keywords: "chat messages conversation bubble terminal view claude codex",
+        keys: &["flare.chat.on"],
+        kind: RowKind::Switch,
+        source: Source::App,
+        only_nvidia: false,
+    },
+    RowDef {
+        id: "chat-new-tabs",
+        label: "New agent tabs open in",
+        sub: "With Chat new tabs open there too.",
+        section: "chat",
+        page: "agents",
+        icon: "newtab",
+        keywords: "chat terminal default new tab agent claude codex start view",
+        keys: &["flare.chat.newTabs"],
+        kind: RowKind::Choice,
+        source: Source::App,
+        only_nvidia: false,
+    },
     RowDef {
         id: "notify-ask",
         label: "Notify me when an agent asks",
@@ -1156,7 +1183,7 @@ pub const APP_OPTIONS: [RowDef; 55] = [
 ];
 
 /// The row ids in draw order (Appendix C, the `#` column), with Flare's own rows where their pages draw them.
-pub const ROW_ORDER: [&str; 79] = [
+pub const ROW_ORDER: [&str; 81] = [
     "tab-switch",
     "window-edges",
     "app-icon",
@@ -1209,6 +1236,8 @@ pub const ROW_ORDER: [&str; 79] = [
     "quickview-ai-claude",
     "quickview-ai-codex",
     "quickview-ai-agy",
+    "chat-on",
+    "chat-new-tabs",
     "notify-ask",
     "notify-done",
     "notify-failed",
@@ -1293,14 +1322,14 @@ mod tests {
     #[test]
     fn the_tables_name_the_46_rows_in_row_order() {
         let ids: Vec<&str> = table_order().iter().map(|r| r.id).collect();
-        assert_eq!(ids.len(), 79);
+        assert_eq!(ids.len(), 81);
         let mut sorted_tables = ids.clone();
         sorted_tables.sort_unstable();
         let mut sorted_order: Vec<&str> = ROW_ORDER.to_vec();
         sorted_order.sort_unstable();
         assert_eq!(sorted_tables, sorted_order);
         let distinct: BTreeSet<&str> = ROW_ORDER.iter().copied().collect();
-        assert_eq!(distinct.len(), 79);
+        assert_eq!(distinct.len(), 81);
         let drawn: Vec<&str> = all_rows().map(|r| r.id).collect();
         assert_eq!(drawn, ROW_ORDER.to_vec());
     }
@@ -1462,6 +1491,8 @@ mod tests {
                 "quickview-ai-claude=flare.quickview.hidden_ais",
                 "quickview-ai-codex=flare.quickview.hidden_ais",
                 "quickview-ai-agy=flare.quickview.hidden_ais",
+                "chat-on=flare.chat.on",
+                "chat-new-tabs=flare.chat.newTabs",
                 "notify-ask=flare.window.notifyAsk",
                 "notify-done=flare.window.notifyDone",
                 "notify-failed=flare.window.notifyFailed",
@@ -1477,7 +1508,7 @@ mod tests {
                 "app-version=",
             ]
         );
-        assert_eq!(app.len(), 55);
+        assert_eq!(app.len(), 57);
     }
 
     /// Rule 1731: the relay fallback is a hidden pref, never a Settings row.
@@ -1596,6 +1627,7 @@ mod tests {
                     "marks",
                     "tab-line",
                     "worktrees",
+                    "chat",
                     "notify",
                     "agent-messages",
                     "sleep",
@@ -1629,6 +1661,7 @@ mod tests {
             include_str!("sidebar.rs"),
             include_str!("new_tab.rs"),
             include_str!("agent_prefs.rs"),
+            include_str!("chat_prefs.rs"),
             include_str!("look.rs"),
             include_str!("window_colours.rs"),
             include_str!("machine_prefs.rs"),
