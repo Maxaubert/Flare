@@ -212,8 +212,9 @@ fn codex_and_agy_come_back_too() {
         settle(&f);
         assert_eq!(on_disk(&f, "C:\\a"), Some((Some(kind), None)));
         later(&f, FORGOTTEN);
-        settle(&f);
-        assert_eq!(on_disk(&f, "C:\\a"), Some((None, None)), "but not for long");
+        f.pump_until("but not for long", |f| {
+            on_disk(f, "C:\\a") == Some((None, None))
+        });
     }
 }
 

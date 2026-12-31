@@ -24,7 +24,7 @@ use crate::AppWindow;
 use crate::FramePreview;
 use crate::SettingsBridge;
 use crate::appctl::{Post, UiMsg};
-use crate::settings_ctl::{SettingsCtl, SettingsDeps, test_deps};
+use crate::settings_ctl::{SettingsCtl, SettingsDeps, SettingsMsg, test_deps};
 use crate::ui_harness::Harness;
 
 /// The window's size in css px (the view tests use the same).
@@ -80,11 +80,24 @@ fn fx() -> Fx {
         q,
         clock,
     };
-    // The shell list is a worker's answer: it is handed over here, as the window's pump does.
+    // The shell list is a worker's answer: it is handed over here, as the window's pump does. Another answer can come
+    // before it, so this waits for the list itself: without it the Default shell row is missing.
     let start = Instant::now();
-    while f.pump() == 0 && start.elapsed() < Duration::from_secs(3) {
+    let listed = || {
+        let q =
+            f.q.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        q.iter()
+            .any(|m| matches!(m, UiMsg::Settings(SettingsMsg::ShellList(_))))
+    };
+    while !listed() {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "the shell list never came"
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
+    f.pump();
     f.h.advance(0);
     f
 }
