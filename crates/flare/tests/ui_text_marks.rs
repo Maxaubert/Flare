@@ -134,8 +134,8 @@ fn the_agent_icons_moving_box_snaps_every_edge_to_whole_device_pixels() {
         ": Px.snap(root.ay + (root.rest - root.box-h) / 2);",
         "width: root.box-w;",
         "height: root.box-h;",
-        "x: root.box-left - root.absolute-position.x;",
-        "y: root.box-top - root.absolute-position.y;",
+        "x: root.reach + root.box-left - root.absolute-position.x;",
+        "y: root.reach + root.box-top - root.absolute-position.y;",
     ] {
         assert!(mark.contains(line), "AgentIcon has {line}");
     }

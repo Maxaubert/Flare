@@ -13112,3 +13112,12 @@ another one is refused, and it is looked at before each start. Held by `a_folder
 
 2144. **A chat test ends its agents and waits for them.** Else a suspended process holds the test program, and the next
 build cannot write it. Held by `a_test_that_ends_leaves_no_agent_behind`.
+## A turning logo moves nothing else in its tab, 2026-12-30
+
+2213. **A logo that turns sits in a frame that clips.** The tab's card is clipped to its round corners, so the GPU
+renderer draws it into one picture, placed and sized by everything inside. Slint 1.18.1 adds up a turned item's bounds
+in the wrong order (`item_children_bounding_rect_transformed`), so while Codex worked the picture began at another part
+of a pixel in each frame and the tab's text shook. Slint does not look inside a frame that clips, so `AgentIcon` has one
+round the logo while it turns, with room for its corners. Any other part that turns inside a rounded, clipped card needs
+the same. Native: `AgentIcon` (`ui/tabmark.slint`). Held by `a_turning_logo_moves_nothing_else_in_its_tab`, which draws
+with the GPU renderer. Source: the owner, 2026-12-30.

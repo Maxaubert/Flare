@@ -2152,6 +2152,8 @@ Spec: `docs/superpowers/specs/2026-10-26-agy-and-agent-motion.md`, Part 2 (owner
   no longer shrinks, wobbles or smears. Windows and macOS alike (rule 1202). On the GPU renderer (the Mac at 200 %, and
   Windows) the same box now draws the same pixels frame after frame too: femtovg's concave cover quad left stencil
   behind that ate the next frames' edge (rule 1203, `crates/flare-render/tests/femtovg_clawd_hop.rs`).
+- **The turn moves only the logo (2026-12-30).** The tab's name, folder and ring stand still while the logo turns
+  (rule 2213).
 - **The plugin API.** `agents.motion.set {agent, motion}` and `agents.motion.clear {agent}`, namespace `Agents`, new
   permission `agent-looks` ("Change how agent icons move while they work"), protocol 2 only; the newest pick wins, and a
   plugin that stops takes its picks with it (`flare_agent::icon_motion::MotionPicks`, kept by the window, applied for the
