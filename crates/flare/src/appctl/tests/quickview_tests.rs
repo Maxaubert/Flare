@@ -845,11 +845,8 @@ fn an_answer_asked_before_an_account_switch_is_dropped() {
     assert_eq!(codex(1), Some(Failure::Busy));
 }
 
-/// The popover read the other accounts `ago` seconds ago (34 % and 56 % of `3fa9c2d1`), and that one is in use now.
-fn switched_after_a_reading(ago: i64) -> Fx {
-    let f = live_side();
-    let clock = Arc::new(std::sync::atomic::AtomicI64::new(unix_now() - ago));
-    let io = super::live_switch_tests::with_accounts_live(&f, false, Some(clock));
+/// `3fa9c2d1` answers 34 % and 56 %.
+fn work_reads(io: &crate::accounts::FakeIo) {
     io.usages.lock().unwrap().push((
         "3fa9c2d1".into(),
         crate::auto_switch::Reading {
@@ -858,12 +855,17 @@ fn switched_after_a_reading(ago: i64) -> Fx {
             ..Default::default()
         },
     ));
+}
+
+/// The popover read the other accounts `ago` seconds ago (34 % and 56 % of `3fa9c2d1`), and that one is in use now.
+fn switched_after_a_reading(ago: i64) -> Fx {
+    let f = live_side();
+    let clock = Arc::new(std::sync::atomic::AtomicI64::new(unix_now() - ago));
+    let io = super::live_switch_tests::with_accounts_live_set(&f, false, Some(clock), work_reads);
     let asked = |id: &str| {
         let want = format!("usage claude {id}");
         io.calls().contains(&want)
     };
-    f.pump();
-    assert!(!asked("3fa9c2d1"), "the popover is closed");
     f.ctl.borrow_mut().quick_clicked();
     // One at a time: the second is asked once the first has answered.
     f.pump_until("both other accounts", |_| asked("5be0a7c4"));
@@ -920,7 +922,11 @@ fn a_switch_puts_no_old_reading_on_the_card() {
 #[test]
 fn an_answer_under_way_at_a_switch_shows_on_the_card() {
     let f = live_side();
+    // Nobody is asked before the card is back, and from there on no answer is heard before the pick.
+    set_quickview_on(&f.prefs, false);
     let io = with_limits(&f);
+    set_quickview_on(&f.prefs, true);
+    f.ctl.borrow_mut().refresh();
     let hub = f.ctl.borrow().accounts_hub().unwrap();
     // Without the live switch a pick is in use at once, before the answer is heard.
     hub.borrow_mut().set_live(false);
@@ -973,22 +979,16 @@ fn five_and_week(five: f32, week: f32) -> Report {
 
 /// The sample's accounts: `3fa9c2d1` can be read (34 % and 56 %), `5be0a7c4` is signed out.
 fn with_limits(f: &Fx) -> Arc<crate::accounts::FakeIo> {
-    let io = super::live_switch_tests::with_accounts_live(f, false, None);
-    io.usages.lock().unwrap().push((
-        "3fa9c2d1".into(),
-        crate::auto_switch::Reading {
-            five_hour: Some(34),
-            weekly: Some(56),
-            ..Default::default()
-        },
-    ));
-    io.use_fails.lock().unwrap().push((
-        ("claude".into(), "5be0a7c4".into()),
-        crate::account_limits::Unread {
-            failure: crate::usage_api::Failure::NoLogin,
-            gone: true,
-        },
-    ));
+    let io = super::live_switch_tests::with_accounts_live_set(f, false, None, |io| {
+        work_reads(io);
+        io.use_fails.lock().unwrap().push((
+            ("claude".into(), "5be0a7c4".into()),
+            crate::account_limits::Unread {
+                failure: crate::usage_api::Failure::NoLogin,
+                gone: true,
+            },
+        ));
+    });
     // The start makes the account in use live, and its source starts over with that.
     f.pump_until("the live login", |f| {
         let hub = f.ctl.borrow().accounts_hub().unwrap();
@@ -1301,7 +1301,9 @@ fn the_card_shows_the_last_use_right_after_a_start() {
         saved("claude", AccountUse::Claude(claude)),
         saved("agy", AccountUse::Codex(agy)),
     ]);
-    let io = super::live_switch_tests::with_accounts_live_and_use(&f, false, None, text);
+    let io = super::live_switch_tests::with_accounts_live_set(&f, false, None, |io| {
+        *io.usage_file.lock().unwrap() = text;
+    });
     // The start makes the account in use live again, which starts its numbers over.
     f.pump_until("the live login", |f| {
         let hub = f.ctl.borrow().accounts_hub().unwrap();

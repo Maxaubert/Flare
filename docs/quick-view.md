@@ -139,7 +139,8 @@ also for an account whose last known number is 100 %:
   the start of any session. It uses none of your limit. Flare does this for the account in use too, only when the login
   has already ended, and tries again after an hour when it did not work. Codex logins last about 10 days; Flare does not
   renew those.
-- **After a restart** the last numbers show at once, dim until the first new answer. A limit whose reset time has passed
+- **After a restart** the last numbers show at once, until the first new answer. The lists show an old number dim; the card
+  does not say how old it is. A limit whose reset time has passed
   shows no number until then. They are kept in `usage.json` in your Flare profile.
 - **On a Mac** there is no such list for Claude: a login that is not in use can be in the keychain, where Flare does not
   look for it. Codex has the list on a Mac too.

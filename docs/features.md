@@ -4619,7 +4619,7 @@ User doc: `docs/quick-view.md`.
 - **No number.** A few words say why, such as "Sign in again", "No weekly limit" or "Usage is off".
 - **When Flare asks.** Every 2 minutes while the menu, the popover or the page shows and every 15 while only the card
   shows, one account at a time and never twice in a minute.
-- **After a restart** the last numbers of every AI and account show at once, dim until the first new answer (rule 2215). With the usage turned off in Settings > Agents the page asks nothing (rules 2210 and 2211).
+- **After a restart** the last numbers of every AI and account show at once, until the first new answer (rule 2215). With the usage turned off in Settings > Agents the page asks nothing (rules 2210 and 2211).
 ## A linked computer's agent asks for a browser page: the host's half, 2026-12-29
 
 - **Off for now.** No Flare says yet that it takes such calls, so the agent of a hidden session hears what it always

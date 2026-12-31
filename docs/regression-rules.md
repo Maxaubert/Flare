@@ -13049,7 +13049,8 @@ with the GPU renderer. Source: the owner, 2026-12-30.
 
 2215. **The last use read of every AI and account shows at once after a start.** It is kept in `usage.json` in the profile
 (numbers, names of limits, times and the account's email; never a login) at every good answer, and read before the
-accounts. It keeps its real time, so it is dim as any old reading, and a limit whose reset has passed gives no number
+accounts. It keeps its real time, so the lists show it dim as any old
+reading; the card, which has no age to say, shows it until the first answer, about a second later. A limit whose reset has passed gives no number
 rather than an invented 0%. The automatic switch never acts on a kept reading: it waits for a new one. A reading of
 another login is not shown. Nothing is written before the file was read. Native: `usage_keep.rs`,
 `AccountsHub::limits_save`, `AppCtl::last_use_shows`. Held by `the_readings_come_back_as_they_were`,
