@@ -123,7 +123,7 @@ pub enum UiMsg {
     Accounts(crate::accounts_page::AccountsMsg),
     /// An account of an AI was removed in Settings, and whether it was the one in use (rules 1538 and 1600).
     AccountRemoved(&'static str, bool),
-    /// Settings' Accounts page came to the front, or went: it shows what is left of each account's weekly limit.
+    /// Settings' Accounts page came to the front, or went: it shows how much of each account's weekly limit is used.
     AccountsPage(bool),
     /// What a worker found of a tab that is to leave a removed account (rule 1608).
     AccountTabChecked(accounts_glue::TabChecked),

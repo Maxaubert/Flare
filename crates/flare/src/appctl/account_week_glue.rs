@@ -1,4 +1,4 @@
-//! What is left of each account's weekly limit, in the window: the quick view's account menu and Settings > Accounts
+//! How much of each account's weekly limit is used, in the window: the quick view's account menu and Settings > Accounts
 //! show it (`account_week` words it). The accounts are asked while one of the two shows, through the pace each account
 //! already has (rules 1410 and 1871), and for Settings only while the usage of that AI is read at all: its own switch in
 //! Settings > Agents, and "Usage in the sidebar".
@@ -69,7 +69,7 @@ impl AppCtl {
         }
     }
 
-    /// Gives the accounts what is left of each one's weekly limit, and draws Settings' Accounts page again when that
+    /// Gives the accounts how much of each one's weekly limit is used, and draws Settings' Accounts page again when that
     /// changed.
     pub(super) fn account_weeks_step(&mut self) {
         let Some(hub) = self.accounts.clone() else {

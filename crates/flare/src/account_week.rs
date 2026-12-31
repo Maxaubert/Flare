@@ -1,16 +1,16 @@
-//! What is left of each account's weekly limit, for the quick view's account menu and Settings > Accounts (the owner's
-//! picks: `docs/mockups/2026-12-29-account-week-left.html`, menu 5 and Settings A). Pure: no file and no call here. The
+//! How much of each account's weekly limit is used, for the quick view's account menu and Settings > Accounts (the owner's
+//! picks: `docs/mockups/2026-12-29-account-week-left.html`, menu 5 and Settings A, turned round to the percent used on 2026-12-30). Pure: no file and no call here. The
 //! readings are those of the popover's list of accounts ([`crate::account_limits`]).
 
-use flare_settings::page::accounts::WeekLeft;
+use flare_settings::page::accounts::WeekUsed;
 
 use crate::account_limits::Who;
 use crate::quick_items::{FRESH_FOR_S, NONE, reset_text};
 use crate::usage_api::Failure;
 use crate::usage_feed::{AgentKind, Window};
 
-/// At this much left, or less, the number is in the warning colour.
-pub const LOW_AT: u8 = 30;
+/// From this percent used the number is in the warning colour.
+pub const HIGH_AT: u8 = 70;
 
 /// What is known of an account besides its reading.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -25,16 +25,9 @@ pub struct Known {
     pub hidden: bool,
 }
 
-/// The whole percent left of a limit used `used` percent: 0 only when it is all used, 100 only when nothing is.
-pub fn left(used: f32) -> u8 {
-    let left = 100.0 - used;
-    if left <= 0.0 {
-        0
-    } else if left >= 100.0 {
-        100
-    } else {
-        left.round().clamp(1.0, 99.0) as u8
-    }
+/// The whole percent used, rounded as the card rounds it, so the two say the same.
+pub fn percent(used: f32) -> u8 {
+    used.round().clamp(0.0, 100.0) as u8
 }
 
 /// How long a number of `ai` counts as fresh, in seconds. agy is asked every 5 minutes, so its number lasts until the
@@ -46,18 +39,18 @@ fn fresh_for(ai: AgentKind) -> i64 {
     }
 }
 
-/// The tone of what is left: 0 plain, 1 warn, 2 danger.
-pub fn tone(left: u8) -> i32 {
-    match left {
-        0 => 2,
-        1..=LOW_AT => 1,
+/// The tone of a percent used: 0 plain, 1 warn, 2 danger.
+pub fn tone(used: u8) -> i32 {
+    match used {
+        100.. => 2,
+        HIGH_AT.. => 1,
         _ => 0,
     }
 }
 
-fn words(short: &str, text: &str, sub: &str) -> WeekLeft {
-    WeekLeft {
-        left: None,
+fn words(short: &str, text: &str, sub: &str) -> WeekUsed {
+    WeekUsed {
+        used: None,
         tone: 0,
         dim: true,
         meter: false,
@@ -67,12 +60,12 @@ fn words(short: &str, text: &str, sub: &str) -> WeekLeft {
     }
 }
 
-fn sign_in() -> WeekLeft {
+fn sign_in() -> WeekUsed {
     words("Sign in again", "Sign in to see it", "")
 }
 
 /// Why the last try gave no number.
-fn failed(f: Failure) -> WeekLeft {
+fn failed(f: Failure) -> WeekUsed {
     let same = |w| words(w, w, "");
     match f {
         Failure::NoLogin => same("No login to read"),
@@ -85,9 +78,9 @@ fn failed(f: Failure) -> WeekLeft {
     }
 }
 
-/// What is left of the weekly limit of `w`, or why there is no number. A number that is still true shows, dim when it is
+/// How much of the weekly limit of `w` is used, or why there is no number. A number that is still true shows, dim when it is
 /// not a fresh reading, as in the popover.
-pub fn week(w: &Who, k: Known, now_unix: i64, tz: &dyn Fn(i64) -> [i32; 7]) -> WeekLeft {
+pub fn week(w: &Who, k: Known, now_unix: i64, tz: &dyn Fn(i64) -> [i32; 7]) -> WeekUsed {
     if w.same_login {
         return words("Same login", "Same login", "");
     }
@@ -97,7 +90,7 @@ pub fn week(w: &Who, k: Known, now_unix: i64, tz: &dyn Fn(i64) -> [i32; 7]) -> W
     let weekly = w.used.iter().find(|l| l.window == Window::Weekly);
     let holds = weekly.filter(|l| l.resets_at.or(l.expires_at).is_none_or(|t| t > now_unix));
     if let Some((l, used)) = holds.and_then(|l| Some((l, l.used?))) {
-        let left = left(used);
+        let used = percent(used);
         let read = l.read_at.or(w.at);
         let new =
             read.is_some_and(|at| (0..=fresh_for(w.ai)).contains(&now_unix.saturating_sub(at)));
@@ -106,13 +99,13 @@ pub fn week(w: &Who, k: Known, now_unix: i64, tz: &dyn Fn(i64) -> [i32; 7]) -> W
             return sign_in();
         }
         let fresh = new && w.failed.is_none();
-        return WeekLeft {
-            left: Some(left),
-            tone: tone(left),
+        return WeekUsed {
+            used: Some(used),
+            tone: tone(used),
             dim: !fresh,
             meter: true,
-            short: format!("{left}%"),
-            text: format!("{left}% left"),
+            short: format!("{used}%"),
+            text: format!("{used}% used"),
             sub: l
                 .resets_at
                 .map(|t| format!("Resets {}", reset_text(t, now_unix, tz)))
@@ -138,8 +131,8 @@ pub fn week(w: &Who, k: Known, now_unix: i64, tz: &dyn Fn(i64) -> [i32; 7]) -> W
         return words("No weekly limit", "No weekly limit", "");
     }
     // Not asked yet, or its week is over and the next answer is on its way.
-    debug_assert_eq!(WeekLeft::default().text, NONE);
-    WeekLeft::default()
+    debug_assert_eq!(WeekUsed::default().text, NONE);
+    WeekUsed::default()
 }
 
 #[cfg(test)]
@@ -173,13 +166,13 @@ mod tests {
         }
     }
 
-    fn at(w: &Who, k: Known) -> WeekLeft {
+    fn at(w: &Who, k: Known) -> WeekUsed {
         week(w, k, NOW, &utc)
     }
 
     fn said(w: &Who, k: Known) -> (String, String, String, bool) {
         let l = at(w, k);
-        assert!(l.left.is_none() && l.tone == 0 && l.dim, "{l:?}");
+        assert!(l.used.is_none() && l.tone == 0 && l.dim, "{l:?}");
         for t in [&l.short, &l.text, &l.sub] {
             assert!(!t.contains(','), "short and plain: {t}");
         }
@@ -205,51 +198,54 @@ mod tests {
     }
 
     #[test]
-    fn the_percent_left_is_0_or_100_only_when_it_is_true() {
+    fn the_percent_used_is_the_cards() {
         for (used, want) in [
-            (0.0, 100),
-            (0.1, 99),
-            (0.6, 99),
-            (26.0, 74),
-            (69.4, 31),
-            (69.6, 30),
-            (99.4, 1),
-            (99.9, 1),
-            (100.0, 0),
-            (104.0, 0),
-            (-1.0, 100),
+            (0.0, 0),
+            (0.4, 0),
+            (0.6, 1),
+            (26.0, 26),
+            (69.4, 69),
+            (69.6, 70),
+            (99.4, 99),
+            (99.6, 100),
+            (104.0, 100),
+            (-1.0, 0),
         ] {
-            assert_eq!(left(used), want, "{used}");
+            assert_eq!(percent(used), want, "{used}");
         }
+        let l = at(&who(Some(37.5), 86_400, 10), Known::default());
+        let limit = NamedLimit::pct(None, Window::Weekly, "Weekly", 37.5, None);
+        assert_eq!(
+            l.short,
+            crate::quick_items::limit_parts(&limit, NOW, &utc).1
+        );
     }
 
     #[test]
-    fn orange_from_30_and_red_at_0() {
-        let of = |l| tone(l);
-        assert_eq!((of(100), of(31)), (0, 0));
-        assert_eq!((of(30), of(1)), (1, 1));
-        assert_eq!(of(0), 2);
+    fn orange_from_70_and_red_at_100() {
+        assert_eq!((tone(0), tone(69)), (0, 0));
+        assert_eq!((tone(70), tone(99)), (1, 1));
+        assert_eq!(tone(100), 2);
     }
 
     #[test]
-    fn a_reading_gives_the_percent_left_and_its_reset_and_only_of_the_week() {
+    fn a_reading_gives_the_percent_used_and_its_reset_and_only_of_the_week() {
         let l = at(&who(Some(26.0), 86_400, 10), Known::default());
-        assert_eq!((l.left, l.tone, l.dim, l.meter), (Some(74), 0, false, true));
-        assert_eq!((l.short.as_str(), l.text.as_str()), ("74%", "74% left"));
+        assert_eq!((l.used, l.tone, l.dim, l.meter), (Some(26), 0, false, true));
+        assert_eq!((l.short.as_str(), l.text.as_str()), ("26%", "26% used"));
         let reset = reset_text(NOW + 86_400, NOW, &utc);
         assert_eq!(l.sub, format!("Resets {reset}"));
         assert!(reset.contains(' '), "the day too: {reset}");
-        // A spent limit says 0%, never "Empty".
         let l = at(&who(Some(100.0), 86_400, 10), Known::default());
-        assert_eq!((l.short.as_str(), l.text.as_str()), ("0%", "0% left"));
-        assert_eq!((l.left, l.tone), (Some(0), 2));
+        assert_eq!((l.short.as_str(), l.text.as_str()), ("100%", "100% used"));
+        assert_eq!((l.used, l.tone), (Some(100), 2));
     }
 
     #[test]
     fn an_old_number_stays_and_is_dim() {
         assert!(!at(&who(Some(26.0), 86_400, 300), Known::default()).dim);
         let old = at(&who(Some(26.0), 86_400, 301), Known::default());
-        assert_eq!((old.left, old.dim), (Some(74), true));
+        assert_eq!((old.used, old.dim), (Some(26), true));
         // So does one whose last try failed, and one that is there while the reading is off.
         for f in [Failure::Busy, Failure::Expired, Failure::Network] {
             let mut w = who(Some(26.0), 86_400, 10);
@@ -258,15 +254,15 @@ mod tests {
                 gone: false,
             });
             assert_eq!(
-                (at(&w, Known::default()).left, at(&w, Known::default()).dim),
-                (Some(74), true)
+                (at(&w, Known::default()).used, at(&w, Known::default()).dim),
+                (Some(26), true)
             );
         }
         let off = Known {
             off: true,
             ..Known::default()
         };
-        assert_eq!(at(&who(Some(26.0), 86_400, 10), off).left, Some(74));
+        assert_eq!(at(&who(Some(26.0), 86_400, 10), off).used, Some(26));
     }
 
     /// A refused login says so once its last number is old; until then the number stands (the login may just have been
@@ -281,9 +277,9 @@ mod tests {
             });
             at(&w, Known::default())
         };
-        assert_eq!((refused(120).left, refused(120).dim), (Some(74), true));
+        assert_eq!((refused(120).used, refused(120).dim), (Some(26), true));
         let old = refused(301);
-        assert_eq!((old.left, old.short.as_str()), (None, "Sign in again"));
+        assert_eq!((old.used, old.short.as_str()), (None, "Sign in again"));
     }
 
     /// agy is asked every 5 minutes: its number does not go dim for the seconds each answer takes.
@@ -302,7 +298,7 @@ mod tests {
     fn a_week_that_is_over_waits_for_the_next_answer() {
         for resets_in in [0, -60] {
             let l = at(&who(Some(100.0), resets_in, 10), Known::default());
-            assert_eq!(l, WeekLeft::default());
+            assert_eq!(l, WeekUsed::default());
         }
         let mut never = who(None, 86_400, 0);
         never.at = None;

@@ -778,7 +778,7 @@ impl AppCtl {
                     avatar,
                     on: r.in_use,
                     none: false,
-                    left: r.week.left.map_or(-1, i32::from),
+                    used: r.week.used.map_or(-1, i32::from),
                     tone: r.week.tone,
                     dim: r.week.dim,
                     // Another login took the account's place (rule 1606): the word goes before the number.

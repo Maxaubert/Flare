@@ -68,7 +68,7 @@ pub(crate) struct DragRun {
 pub(crate) struct QuickState {
     /// The popover is open.
     pub(crate) open: bool,
-    /// Settings' Accounts page is in front: it shows what is left of each account's weekly limit.
+    /// Settings' Accounts page is in front: it shows how much of each account's weekly limit is used.
     pub(super) accounts_page: bool,
     /// The newest PC reading (none while the sampler is off).
     pub(crate) pc: PcReading,
@@ -121,7 +121,7 @@ pub(crate) struct QuickState {
     /// The account menu's lines, changed in place: readings come while it is open, and a line under the pointer keeps
     /// its hover and its press (rule 1547).
     pub(super) menu_model: Rc<VecModel<QuickAccount>>,
-    /// What is left on an account changed since Settings' Accounts page was last given it.
+    /// What is used on an account changed since Settings' Accounts page was last given it.
     pub(super) weeks_due: bool,
     /// The AI strip's logos, changed in place: a new model rebuilt the cells, and the one under the pointer lost its
     /// hover each time the card was given again (a tooltip, a reading, the PC sampler), rule 1547.
