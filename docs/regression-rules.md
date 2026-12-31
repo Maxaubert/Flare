@@ -13114,6 +13114,22 @@ another one is refused, and it is looked at before each start. Held by `a_folder
 2144. **A chat test ends its agents and waits for them.** Else a suspended process holds the test program, and the next
 build cannot write it. Held by `a_test_that_ends_leaves_no_agent_behind`.
 
+## A chat's tool never runs what lies in the chat's folder, 2026-12-31
+
+2214. **`flare-chat` starts every tool with `NoDefaultCurrentDirectoryInExePath` set (Windows).** A tool from npm is a
+`.cmd` that calls a bare `node`, and cmd.exe looks in the current folder first, which is the chat's own: a `node.cmd` in
+a cloned project would run. It is set in `command` (`run.rs`), so no caller can leave it out. Held by
+`a_tool_never_runs_a_program_that_lies_in_the_chats_folder`.
+
+## The saved accounts are never written before they are read, 2026-12-30
+
+2212. **Nothing about the accounts is saved before the saved list is loaded.** Until then the list in memory holds the
+default accounts alone, and an answer about them was saved over the user's own list when Settings > Accounts was opened
+in the first moments of a start. Now the page's look waits (`page_waits`) and runs once the list is here, and
+`AccountsHub::save` writes nothing before `loaded`. Native: `accounts_page.rs`. Held by
+`a_page_opened_before_the_list_is_read_never_saves_over_it`; before the fix
+`the_default_account_is_removed_from_the_page` also failed in about 1 of 50 runs on a busy PC.
+
 ## A turning logo moves nothing else in its tab, 2026-12-30
 
 2213. **A logo that turns sits in a frame that clips.** The tab's card is clipped to its round corners, so the GPU
