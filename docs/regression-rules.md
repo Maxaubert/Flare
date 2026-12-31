@@ -13038,3 +13038,18 @@ of a pixel in each frame and the tab's text shook. Slint does not look inside a 
 round the logo while it turns, with room for its corners. Any other part that turns inside a rounded, clipped card needs
 the same. Native: `AgentIcon` (`ui/tabmark.slint`). Held by `a_turning_logo_moves_nothing_else_in_its_tab`, which draws
 with the GPU renderer. Source: the owner, 2026-12-30.
+
+## Claude's full screen, and the mouse with it, survives an early stop, 2026-12-31
+
+2218. **A tab keeps the full screen the person chose for Claude.** Claude Code counts a full-screen start that ended
+within 10 seconds as failed, and after two of them turns full screen off on that computer until its next update, without
+a word in later sessions. On 2026-12-28 Flare restarted for an update and Windows ended the session 5 seconds later, with
+seven Claude tabs coming back. From then on no Claude there asked for the mouse, so a question's options could not be
+clicked; seen from a linked computer it looked like a fault of the link (all of the owner's `remote-press` crumbs said
+`mouse: none`). So a tab's shell gets `CLAUDE_CODE_NO_FLICKER=1`, Claude's own word for "full screen, and do not count
+this start", but only when the `settings.json` of the account it runs under says `"tui": "fullscreen"`, and never over
+`CLAUDE_CODE_NO_FLICKER` or `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN` of the person's own. Measured with Claude 2.1.358:
+with the note `fullscreenAutoDisabled` in its state no mouse mode is asked for, with the variable it is. Native:
+`flare_agent::claude_screen::keep_fullscreen`, `SessionManager::spec_for`. Held by
+`a_tab_keeps_the_full_screen_the_person_chose`, `only_the_word_fullscreen_counts` and
+`a_tabs_shell_gets_the_word_that_keeps_claudes_full_screen`. Source: the owner, 2026-12-31.

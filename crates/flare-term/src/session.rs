@@ -974,6 +974,8 @@ impl SessionManager {
             ctl.as_ref(),
         );
         env.extend(vars);
+        // Rule 2218: a tab stopped early must not cost the person Claude's full screen, and the mouse with it.
+        env.extend(flare_agent::claude_screen::keep_fullscreen(&env));
         Some(SpawnSpec {
             exe,
             args,
@@ -2201,6 +2203,30 @@ mod tests {
         let m2 = with_base(&sp2, &[], |_| false);
         assert!(m2.spawn("a", "C:\\x", Some("pwsh"), null(), None, Some(&off)));
         assert_eq!(env_of(&sp2, 0, key), None);
+    }
+
+    /// Rule 2218: the account the tab runs under decides, a resumed session included.
+    #[test]
+    fn a_tabs_shell_gets_the_word_that_keeps_claudes_full_screen() {
+        let key = "CLAUDE_CODE_NO_FLICKER";
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("settings.json"), r#"{"tui":"fullscreen"}"#).unwrap();
+        let account = PluginEnv {
+            dir: String::new(),
+            on: false,
+            env: vec![(
+                "CLAUDE_CONFIG_DIR".into(),
+                d.path().to_string_lossy().into_owned(),
+            )],
+            account_switch: false,
+        };
+        let sp = FakeSpawner::new();
+        let m = with_base(&sp, &[], |_| false);
+        let id = "11111111-2222-3333-4444-555555555555";
+        assert!(m.spawn("a", "C:\\x", Some("pwsh"), null(), Some(id), Some(&account)));
+        assert_eq!(env_of(&sp, 0, key).as_deref(), Some("1"));
+        assert!(m.spawn("b", "C:\\x", Some("pwsh"), null(), None, None));
+        assert_eq!(env_of(&sp, 1, key), None);
     }
 
     #[test]
