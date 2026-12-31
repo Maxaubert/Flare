@@ -1776,12 +1776,12 @@ fn screenshots_of_the_card_and_the_popover() {
 
 /// The account in use and the menu's lines, placeholder addresses only.
 fn accounts() -> (crate::QuickAccount, Vec<crate::QuickAccount>) {
-    let line = |id: &str, email: &str, plan: &str, on: bool, left: i32| crate::QuickAccount {
-        left,
-        tone: crate::account_week::tone(left as u8),
+    let line = |id: &str, email: &str, plan: &str, on: bool, used: i32| crate::QuickAccount {
+        used,
+        tone: crate::account_week::tone(used as u8),
         dim: false,
         meter: true,
-        week: format!("{left}%").into(),
+        week: format!("{used}%").into(),
         spoken: "".into(),
         id: id.into(),
         email: email.into(),
@@ -1793,9 +1793,9 @@ fn accounts() -> (crate::QuickAccount, Vec<crate::QuickAccount>) {
         none: false,
     };
     let lines = vec![
-        line("default", "name@example.com", "Max 20x", true, 22),
-        line("3fa9c2d1", "work@company.com", "Pro", false, 74),
-        line("5be0a7c4", "side.project@example.com", "Max 5x", false, 0),
+        line("default", "name@example.com", "Max 20x", true, 78),
+        line("3fa9c2d1", "work@company.com", "Pro", false, 26),
+        line("5be0a7c4", "side.project@example.com", "Max 5x", false, 100),
     ];
     (lines[0].clone(), lines)
 }
@@ -1983,16 +1983,16 @@ fn the_account_menus_limits_end_at_the_right_edge_clear_of_the_check() {
     }
 }
 
-/// The ring starts at the top and goes round clockwise as far as the percent left: a whole ring at 100, a whole one in
-/// the danger ink at 0, and the empty track alone without a number, at every scale.
+/// The ring starts at the top and goes round clockwise as far as the percent used: a whole one in
+/// the danger ink at 100, and the empty track alone at 0 and without a number, at every scale.
 #[test]
-fn the_ring_shows_the_part_that_is_left() {
+fn the_ring_shows_the_part_that_is_used() {
     for s in SCALES {
         let h = window_with_account(s, true);
-        let lit_at = |left: i32, dim: bool| {
+        let lit_at = |used: i32, dim: bool| {
             let (_, mut lines) = accounts();
-            lines[1].left = left;
-            lines[1].tone = i32::from(left == 0) * 2;
+            lines[1].used = used;
+            lines[1].tone = i32::from(used == 100) * 2;
             lines[1].dim = dim;
             h.comp
                 .set_quick_account_lines(ModelRc::new(VecModel::from(lines)));
@@ -2014,34 +2014,34 @@ fn the_ring_shows_the_part_that_is_left() {
                 }
             })
         };
-        for (left, dim, want) in [
-            (100, false, "xxxx"),
+        for (used, dim, want) in [
+            (100, false, "rrrr"),
             (75, false, "xxx."),
             (50, false, "xx.."),
             (25, false, "x..."),
             (1, false, "...."),
-            (0, false, "rrrr"),
+            (0, false, "...."),
             (-1, true, "...."),
-            // An old number: nothing left is an empty track, never the whole grey ring of an old 100%.
+            // An old number is in the dim ink.
             (100, true, "xxxx"),
             (50, true, "xx.."),
             (0, true, "...."),
         ] {
-            let got: String = lit_at(left, dim).into_iter().collect();
-            assert_eq!(got, want, "scale {s}: {left}% left, dim {dim}");
+            let got: String = lit_at(used, dim).into_iter().collect();
+            assert_eq!(got, want, "scale {s}: {used}% used, dim {dim}");
         }
     }
 }
 
-/// The ring's track and its arc draw at full size: a circle of 16 px with a 3 px stroke is 19 px across, and half left
+/// The ring's track and its arc draw at full size: a circle of 16 px with a 3 px stroke is 19 px across, and half used
 /// is its right half.
 #[test]
 fn the_weekly_ring_draws_at_full_size_at_every_scale() {
     for s in SCALES {
         let h = window_with_account(s, true);
-        for (left, from) in [(100, 0.5_f32), (50, 10.0)] {
+        for (used, from) in [(100, 0.5_f32), (50, 10.0)] {
             let (_, mut lines) = accounts();
-            (lines[1].left, lines[1].tone, lines[1].dim) = (left, 0, false);
+            (lines[1].used, lines[1].tone, lines[1].dim) = (used, 0, false);
             h.comp
                 .set_quick_account_lines(ModelRc::new(VecModel::from(lines)));
             h.advance(0);
@@ -2066,19 +2066,19 @@ fn the_weekly_ring_draws_at_full_size_at_every_scale() {
                 (b + 1) as f32 / s - by,
             ];
             for (g, want) in got.into_iter().zip([from, 0.5, 19.5, 19.5]) {
-                assert!(near(g, want, 1.0), "scale {s}: {left}% left: {got:?}");
+                assert!(near(g, want, 1.0), "scale {s}: {used}% used: {got:?}");
             }
         }
     }
 }
 
-/// At 30% or less the ring is orange (the owner's pick), not the pale yellow of the default look's warning ink, which is
+/// From 70% the ring is orange (the owner's pick), not the pale yellow of the default look's warning ink, which is
 /// hardly told from the plain ink.
 #[test]
-fn a_low_ring_is_orange() {
+fn a_high_ring_is_orange() {
     let h = window_with_account(2.25, true);
     let (_, mut lines) = accounts();
-    (lines[1].left, lines[1].tone) = (30, 1);
+    (lines[1].used, lines[1].tone) = (70, 1);
     h.comp
         .set_quick_account_lines(ModelRc::new(VecModel::from(lines)));
     h.advance(0);
@@ -2095,7 +2095,7 @@ fn the_account_menu_draws_words_without_a_number() {
         let h = window_with_account(s, true);
         let (_, mut lines) = accounts();
         let word = &mut lines[1];
-        (word.meter, word.week, word.left) = (false, "Sign in again".into(), -1);
+        (word.meter, word.week, word.used) = (false, "Sign in again".into(), -1);
         h.comp
             .set_quick_account_lines(ModelRc::new(VecModel::from(lines)));
         h.advance(0);
@@ -2109,26 +2109,26 @@ fn the_account_menu_draws_words_without_a_number() {
 
 /// `FLARE_ACCOUNTS_SHOTS=<folder>` saves the open menu with every state, dark and light, at 100 and 225 percent.
 #[test]
-fn screenshots_of_what_is_left_in_the_account_menu() {
+fn screenshots_of_what_is_used_in_the_account_menu() {
     let Ok(dir) = std::env::var("FLARE_ACCOUNTS_SHOTS") else {
         return;
     };
     let dir = std::path::PathBuf::from(dir);
     std::fs::create_dir_all(&dir).expect("the folder");
     let (_, base) = accounts();
-    let line = |email: &str, left: i32, dim: bool, words: &str| crate::QuickAccount {
+    let line = |email: &str, used: i32, dim: bool, words: &str| crate::QuickAccount {
         email: email.into(),
         letter: email[..1].to_uppercase().into(),
-        left,
-        tone: if left < 0 {
+        used,
+        tone: if used < 0 {
             0
         } else {
-            crate::account_week::tone(left as u8)
+            crate::account_week::tone(used as u8)
         },
         dim,
         meter: words.is_empty() || words == "\u{2013}",
         week: if words.is_empty() {
-            format!("{left}%").into()
+            format!("{used}%").into()
         } else {
             words.into()
         },
@@ -2136,19 +2136,19 @@ fn screenshots_of_what_is_left_in_the_account_menu() {
         ..base[1].clone()
     };
     let mut picked = vec![
-        line("name@example.com", 22, false, ""),
-        line("work@example.com", 74, false, ""),
-        line("side@example.com", 0, false, ""),
+        line("name@example.com", 78, false, ""),
+        line("work@example.com", 26, false, ""),
+        line("side@example.com", 100, false, ""),
         line("old@example.com", -1, true, "Sign in again"),
     ];
     picked[0].on = true;
     let mut all = picked.clone();
     all.extend([
         line("new@example.com", -1, true, "\u{2013}"),
-        line("full@example.com", 100, false, ""),
+        line("unused@example.com", 0, false, ""),
         line("earlier@example.com", 55, true, ""),
-        line("spent.earlier@example.com", 0, true, ""),
-        line("almost@example.com", 1, false, ""),
+        line("spent.earlier@example.com", 100, true, ""),
+        line("almost@example.com", 99, false, ""),
         line(LONG_EMAIL, -1, true, "Renews when used"),
         line("none@example.com", -1, true, "No weekly limit"),
     ]);

@@ -8063,7 +8063,7 @@ row at its place in the list, among the words (after the limits, rule 1462; in D
 has an account to show (or its last one was removed: "No account", rule 1601). The row: avatar and email on the left,
 the plan in dim text at the right edge where the other rows' values end, no " · " between them, and a long email cut
 with "…" before the plan. The whole row opens a menu upward with one line per account of the AI shown, laid out the same
-way with a check on the one in use (rule 1585) and what is left of its weekly limit in the plan's place, then "Add
+way with a check on the one in use (rule 1585) and how much of its weekly limit is used in the plan's place, then "Add
 account". Settings > Accounts has no pick. The email is never part of the card's accessible label or a quick view item.
 Held by `the_account_item_joins_a_stored_list_once_ticked` (`flare-settings` `quick_view.rs`),
 `the_account_row_follows_the_list_order` (`quick_items.rs`), `the_account_menu_opens_upward_inside_the_window`
@@ -8383,12 +8383,12 @@ the fact (`not-local`, `no-claude`, `no-session`, `shell-not-known`, `shell-cann
 of the prompt, a session's name or an email. Held by `a_waiting_move_says_why_once_per_change` (`account_moves.rs`).
 Source: Max, 2026-12-13.
 
-1585. **The account menu's lines look like the card's row, with what is left in the plan's place.** Avatar and email on
-the left, the ring and the percent left (rule 2210) at the line's right edge (8 px in, as the avatar is at the left),
-the ring always at the same place. The check of the account in use sits left of the ring and touches neither it nor the
-email; a long email is cut with "…" before them. The lines are changed in place while the menu is open. Held by
+1585. **The account menu's lines look like the card's row, with the use of the week in the plan's place.** Avatar and
+email on the left, the ring and the percent used (rule 2210) at the line's right edge (8 px in, as the avatar is at the
+left), the ring always at the same place. The check of the account in use sits left of the ring and touches neither it
+nor the email; a long email is cut with "…" before them. The lines are changed in place while the menu is open. Held by
 `the_account_menus_limits_end_at_the_right_edge_clear_of_the_check` (`ui_tests` `quick_view.rs`) at every scale and
-`the_account_menu_asks_and_shows_what_is_left_only_while_it_is_open` (`quickview_tests.rs`), and seen in the images of
+`the_account_menu_asks_and_shows_what_is_used_only_while_it_is_open` (`quickview_tests.rs`), and seen in the images of
 `screenshots_of_the_account_row_and_menu` (`FLARE_ACCOUNTS_SHOTS`). Source: Max, 2026-12-13, and the owner, 2026-12-29.
 
 1547. **The AI strip's logos are changed in place, never rebuilt.** The card is given to the window again on every tooltip,
@@ -10317,8 +10317,8 @@ is dropped. Readings stay in memory. Native: `AccountsHub::limits_step`, `limits
 `the_others_are_asked_only_while_the_popover_is_open_one_at_a_time`, `an_account_skipped_by_its_pace_keeps_its_reading`,
 `two_rows_with_one_login_are_asked_once`, `a_switch_hands_the_pace_over_both_ways`,
 `a_changed_login_drops_the_old_reading` (`accounts_page.rs`),
-`the_account_menu_asks_and_shows_what_is_left_only_while_it_is_open` (`quickview_tests.rs`),
-`the_accounts_page_shows_what_is_left_and_asks_only_while_it_shows` (`ui_tests/settings_live.rs`) and
+`the_account_menu_asks_and_shows_what_is_used_only_while_it_is_open` (`quickview_tests.rs`),
+`the_accounts_page_shows_what_is_used_and_asks_only_while_it_shows` (`ui_tests/settings_live.rs`) and
 `a_held_pace_keeps_its_floor_and_back_off_on_another_clock` (`usage_api.rs`). Source: the owner, 2026-12-25.
 1872. **Pace is words only.** Beside a limit's detail in the quick view's popover: "runs out early" when the used share
 is larger than the share of the window that had passed at the reading, else "will last". Nothing with no reset time or
@@ -12752,31 +12752,32 @@ Windows ends the process. `PipeServer` joins nothing once the process is ending,
 already and the join would panic. Held by `a_panic_ends_the_process_without_dropping_what_the_thread_holds`
 (`crates/flare/src/main.rs`) and `a_server_still_held_when_the_process_ends_does_not_crash_it` (`crates/flare-win`).
 Source: a crash after a driver reset, 2026-12-29.
-## What is left of each account's weekly limit, 2026-12-29
+## How much of each account's weekly limit is used, 2026-12-29
 
-2210. **The account menu and Settings > Accounts show what is left of the weekly limit, and never the 5-hour one.** The
-menu: a 20 px ring and the percent left (`WeekRing`, `quick_view.slint`). Settings: the column Weekly limit with a bar,
-"74% left" and "Resets Sat 14:00" (`AccountWeek`, `settings/accounts.slint`). The percent left is 100 minus used, 0 only
-when all is used and 100 only when nothing is. Orange at 30% or less (`SettingsInk.warn`, not the look's own warning
-ink, which is a pale yellow in the default look), the theme's danger colour at 0%. An old reading is dim (over 5
-minutes; agy's over 6, because it is asked every 5), and an old 0% is the empty track, never a whole grey ring. It says
-0%, never "Empty". Until the first answer the ring or bar is empty with a dash, in the same places. With no number a few
-words say why; a refused login says "Sign in again" once its last number is old. A screen reader hears the same words,
-the page's second line too. Native: `account_week.rs`, `AccountsHub::set_weeks`. Held by
-`the_percent_left_is_0_or_100_only_when_it_is_true`, `an_amount_without_a_percent_is_said_as_it_is`,
+2210. **The account menu and Settings > Accounts show how much of the weekly limit is used, and never the 5-hour one.**
+The menu: a 20 px ring and the percent used (`WeekRing`, `quick_view.slint`). Settings: the column Weekly limit with a
+bar, "26% used" and "Resets Sat 14:00" (`AccountWeek`, `settings/accounts.slint`). The number goes the way of the card's
+Weekly row and is rounded as there: 0% when nothing is used, 100% when all is. It was the percent left until 2026-12-30.
+Orange from 70% (`SettingsInk.warn`, not the look's own warning ink, which is a pale yellow in the default look), the
+theme's danger colour at 100%. An old reading is dim (over 5 minutes; agy's over 6, because it is asked every 5). At 0%
+the ring and the bar are empty. Until the first answer the ring or bar is empty with a dash, in the same places. With no
+number a few words say why; a refused login says "Sign in again" once its last number is old. A screen reader hears the
+same words, the page's second line too. Native: `account_week.rs`, `AccountsHub::set_weeks`. Held by
+`the_percent_used_is_the_cards`, `orange_from_70_and_red_at_100`, `an_amount_without_a_percent_is_said_as_it_is`,
 `a_refused_login_asks_to_sign_in_once_its_number_is_old`, `agys_number_stays_bright_between_two_answers`
-(`account_week.rs`), `every_listed_account_gets_what_is_left_of_its_week` (`accounts_page.rs`),
-`the_ring_shows_the_part_that_is_left`, `a_low_ring_is_orange`, `the_account_menu_draws_words_without_a_number`
+(`account_week.rs`), `every_listed_account_gets_what_is_used_of_its_week` (`accounts_page.rs`),
+`the_ring_shows_the_part_that_is_used`, `a_high_ring_is_orange`, `the_account_menu_draws_words_without_a_number`
 (`ui_tests/quick_view.rs`), `the_accounts_columns_stay_apart_in_the_smallest_window` (`ui_tests/settings_live.rs`),
 `the_weekly_limit_is_spoken_in_words` and `the_second_line_of_the_weekly_limit_is_spoken_too` (`flare-settings`
 `page/accounts.rs`). Source: the owner, 2026-12-29 ("I only want to see my weekly limit, not the five hour one.");
-mockup `docs/mockups/2026-12-29-account-week-left.html`, menu 5 and Settings A.
+mockup `docs/mockups/2026-12-29-account-week-left.html`, menu 5 and Settings A, turned round on 2026-12-30 ("It needs to
+be 100% when everything is used").
 
 2211. **Settings > Accounts asks for usage only while it shows, and never for an AI whose usage is off.** With "Usage in
 the sidebar" off or the AI hidden in Settings > Agents the page makes no call, brings none forward and says "Usage is
 off"; a number already read still shows. It never starts agy's credits run. The page tells the window when it comes and
 goes (`UiMsg::AccountsPage`), also when a search opened it. Native: `appctl/account_week_glue.rs`. Held by
-`the_accounts_page_shows_what_is_left_and_asks_only_while_it_shows`, `the_accounts_page_found_by_search_asks_too`,
+`the_accounts_page_shows_what_is_used_and_asks_only_while_it_shows`, `the_accounts_page_found_by_search_asks_too`,
 `with_the_usage_off_the_accounts_page_asks_nothing_and_says_so` (`ui_tests/settings_live.rs`),
 `the_accounts_page_never_hurries_a_source_whose_usage_is_off` and `the_accounts_page_never_asks_agys_credits`
 (`quickview_tests.rs`). Source: the owner, 2026-12-29.
@@ -13027,3 +13028,13 @@ in the first moments of a start. Now the page's look waits (`page_waits`) and ru
 `AccountsHub::save` writes nothing before `loaded`. Native: `accounts_page.rs`. Held by
 `a_page_opened_before_the_list_is_read_never_saves_over_it`; before the fix
 `the_default_account_is_removed_from_the_page` also failed in about 1 of 50 runs on a busy PC.
+
+## A turning logo moves nothing else in its tab, 2026-12-30
+
+2213. **A logo that turns sits in a frame that clips.** The tab's card is clipped to its round corners, so the GPU
+renderer draws it into one picture, placed and sized by everything inside. Slint 1.18.1 adds up a turned item's bounds
+in the wrong order (`item_children_bounding_rect_transformed`), so while Codex worked the picture began at another part
+of a pixel in each frame and the tab's text shook. Slint does not look inside a frame that clips, so `AgentIcon` has one
+round the logo while it turns, with room for its corners. Any other part that turns inside a rounded, clipped card needs
+the same. Native: `AgentIcon` (`ui/tabmark.slint`). Held by `a_turning_logo_moves_nothing_else_in_its_tab`, which draws
+with the GPU renderer. Source: the owner, 2026-12-30.

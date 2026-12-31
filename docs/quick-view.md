@@ -140,16 +140,16 @@ also for an account whose last known number is 100 %:
   look for it. Codex has the list on a Mac too.
 - **Antigravity** keeps one login on this computer, so it has no list.
 
-### What is left on each account
+### How much each account has used
 
-Two places show how much is left of each account's **weekly** limit. Neither shows the 5-hour limit.
+Two places show how much of each account's **weekly** limit is used. Neither shows the 5-hour limit.
 
-- **The account menu** (click the Account row on the card): a small ring and the percent left. The plan is on the card's
+- **The account menu** (click the Account row on the card): a small ring and the percent used. The plan is on the card's
   row and in Settings.
-- **Settings > Accounts**, column **Weekly limit**: a bar, "74% left" and under it "Resets Sat 14:00".
+- **Settings > Accounts**, column **Weekly limit**: a bar, "26% used" and under it "Resets Sat 14:00".
 
-The percent left is 100 minus the percent used. It says 0% only when nothing is left and 100% only when nothing is used.
-It is orange at 30% or less and red at 0%. An old number is dim, as in the popover (agy's after 6 minutes, because it is asked every 5). Until the first answer the ring or
+It is the same number as Weekly on the card: 0% when nothing is used and 100% when all is used.
+It is orange from 70% and red at 100%. An old number is dim, as in the popover (agy's after 6 minutes, because it is asked every 5). Until the first answer the ring or
 the bar is empty, with a dash. When there is no number, a few words say why:
 
 | Words | What they mean |

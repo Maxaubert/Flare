@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use flare_settings::page::accounts::{
-    AccountRow, AccountsInfo, NEW_ACCOUNT, WeekLeft, checked_text,
+    AccountRow, AccountsInfo, NEW_ACCOUNT, WeekUsed, checked_text,
 };
 
 use crate::account_limits::{AccountUse, MAIN, Unread, Who};
@@ -485,8 +485,8 @@ pub struct AccountsHub {
     watch_fast_until: i64,
     auto: AutoState,
     limits: LimitsState,
-    /// What is left of each account's weekly limit, as last drawn ([`AccountsHub::set_weeks`]).
-    weeks: HashMap<Key, WeekLeft>,
+    /// How much of each account's weekly limit is used, as last drawn ([`AccountsHub::set_weeks`]).
+    weeks: HashMap<Key, WeekUsed>,
 }
 
 pub type Hub = std::rc::Rc<std::cell::RefCell<AccountsHub>>;
@@ -1015,7 +1015,7 @@ impl AccountsHub {
         }
     }
 
-    /// Reads what is left of the weekly limit of every listed account of `ai` for [`Self::info`]; true when something
+    /// Reads how much of the weekly limit of every listed account of `ai` is used for [`Self::info`]; true when something
     /// changed. `active` and `active_failed` as in [`Self::limits_of_all`], which draws nothing for one account alone;
     /// `off`: the user turned the reading of this AI's usage off; `none`: it has no limits to give (agy with an API key).
     pub fn set_weeks(
@@ -1056,7 +1056,7 @@ impl AccountsHub {
                 crate::account_week::week(&who, facts, now, &crate::quick_items::local_fields);
             (key, week)
         };
-        let new: Vec<(Key, WeekLeft)> = of.list.iter().enumerate().map(one).collect();
+        let new: Vec<(Key, WeekUsed)> = of.list.iter().enumerate().map(one).collect();
         self.weeks
             .retain(|k, _| k.0 != ai || new.iter().any(|(n, _)| n == k));
         let mut changed = false;
@@ -4382,10 +4382,10 @@ mod tests {
         }
     }
 
-    /// What is left of the weekly limit reaches the page's rows for every account, also an AI's only one, and
+    /// The percent used of the weekly limit reaches the page's rows for every account, also an AI's only one, and
     /// [`AccountsHub::set_weeks`] says whether something changed.
     #[test]
-    fn every_listed_account_gets_what_is_left_of_its_week() {
+    fn every_listed_account_gets_what_is_used_of_its_week() {
         let (mut h, io, seen, _now) = timed_hub(false);
         assert_eq!(
             weeks(&mut h, CLAUDE, &AiUsage::default(), false)[1].1,
@@ -4400,16 +4400,16 @@ mod tests {
         );
         let got = weeks(&mut h, CLAUDE, &own, false);
         assert_eq!(got.len(), 3);
-        assert_eq!(got[0].0, "74% left");
+        assert_eq!(got[0].0, "26% used");
         assert_eq!(
             (got[1].0.as_str(), got[2].0.as_str()),
-            ("80% left", "80% left")
+            ("20% used", "20% used")
         );
         assert!(got.iter().all(|g| g.1.starts_with("Resets ")), "{got:?}");
         // One login alone: the popover has no list for it, the page has its row.
         let agy = weeks(&mut h, "agy", &usage(T, Some(100.0)), false);
         assert_eq!(agy.len(), 1);
-        assert_eq!(agy[0].0, "0% left");
+        assert_eq!(agy[0].0, "100% used");
         // agy's own answer: its one group is its weekly limit. Its reset passed: the next answer is on its way.
         let mut real =
             crate::agy_usage::parse_usage(include_str!("../tests/fixtures/agy_usage.json"))
@@ -4418,7 +4418,7 @@ mod tests {
         for l in &mut real.limits {
             l.resets_at = Some(T + 3_600);
         }
-        assert_eq!(weeks(&mut h, "agy", &real, false)[0].0, "41% left");
+        assert_eq!(weeks(&mut h, "agy", &real, false)[0].0, "59% used");
         let agy = weeks(&mut h, "agy", &real.live(T + 3_600), false);
         assert_eq!(agy[0].1, "Asking");
         // An answer without a weekly limit says so, and no 5-hour number stands in.
@@ -4431,7 +4431,7 @@ mod tests {
         io.hides_others.lock().unwrap().push(CLAUDE);
         h.limits.kept.clear();
         let got = weeks(&mut h, CLAUDE, &own, false);
-        assert_eq!(got[0].0, "74% left");
+        assert_eq!(got[0].0, "26% used");
         assert_eq!(got[1].0, "Not read on a Mac");
         // The user's choice: no number, and why.
         let codex = weeks(&mut h, "codex", &AiUsage::default(), true);
@@ -4666,13 +4666,13 @@ mod tests {
             failure: Failure::Busy,
             gone: false,
         });
-        assert_eq!(weeks(&mut h, CLAUDE, &old, false)[1].0, "74% left");
+        assert_eq!(weeks(&mut h, CLAUDE, &old, false)[1].0, "26% used");
         assert_eq!(h.remove(CLAUDE, WORK), Effect::Removed(CLAUDE, true));
         assert_eq!(h.store().active_id(CLAUDE), DEFAULT_ID);
         assert_eq!(weeks(&mut h, CLAUDE, &old, false)[0].1, "Asking");
         assert_eq!(h.limits_of_all(CLAUDE, &old, busy)[0].failed, None);
         assert!(h.limits_moved(CLAUDE, none(), None).is_some());
-        assert_eq!(weeks(&mut h, CLAUDE, &old, false)[0].0, "74% left");
+        assert_eq!(weeks(&mut h, CLAUDE, &old, false)[0].0, "26% used");
         crate::accounts::set_active_dir(CLAUDE, None);
     }
 

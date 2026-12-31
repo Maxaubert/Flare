@@ -1126,10 +1126,10 @@ fn click_account(f: &Fx) {
     f.h.advance(0);
 }
 
-/// The account menu's lines: the words at the right, the percent left and whether the ring is drawn.
+/// The account menu's lines: the words at the right, the percent used and whether the ring is drawn.
 fn week_lines(f: &Fx) -> Vec<(String, i32, bool)> {
     (f.h.comp.get_quick_account_lines().iter())
-        .map(|l| (l.week.to_string(), l.left, l.meter))
+        .map(|l| (l.week.to_string(), l.used, l.meter))
         .collect()
 }
 
@@ -1200,7 +1200,7 @@ fn a_changed_login_is_drawn_and_spoken_in_the_account_menu() {
     let f = live_side();
     let _io = with_limits(&f);
     click_account(&f);
-    f.pump_until("the other accounts", |f| week_lines(f)[1].1 == 44);
+    f.pump_until("the other accounts", |f| week_lines(f)[1].1 == 56);
     f.ctl
         .borrow_mut()
         .on_msg(UiMsg::Accounts(crate::accounts_page::AccountsMsg::Read {
@@ -1218,10 +1218,10 @@ fn a_changed_login_is_drawn_and_spoken_in_the_account_menu() {
     assert_eq!(l.spoken, "Login changed");
 }
 
-/// The account menu shows what is left of each account's weekly limit and nothing of the 5-hour one. It asks the
+/// The account menu shows how much of each account's weekly limit is used and nothing of the 5-hour one. It asks the
 /// accounts not in use only while it is open, with the popover's own pace, and its lines are changed in place.
 #[test]
-fn the_account_menu_asks_and_shows_what_is_left_only_while_it_is_open() {
+fn the_account_menu_asks_and_shows_what_is_used_only_while_it_is_open() {
     let f = live_side();
     let io = with_limits(&f);
     let calls = || {
@@ -1240,7 +1240,7 @@ fn the_account_menu_asks_and_shows_what_is_left_only_while_it_is_open() {
     assert_eq!(
         week_lines(&f),
         [
-            ("1%".into(), 1, true),
+            ("100%".into(), 100, true),
             (dash(), -1, true),
             (dash(), -1, true)
         ]
@@ -1250,10 +1250,10 @@ fn the_account_menu_asks_and_shows_what_is_left_only_while_it_is_open() {
     assert!(f.h.comp.get_quick_account_open());
     f.pump_until("the other accounts", |f| {
         let l = week_lines(f);
-        l[1].1 == 44 && l[2].0 == "Sign in again"
+        l[1].1 == 56 && l[2].0 == "Sign in again"
     });
     let l = week_lines(&f);
-    assert_eq!(l[1], ("44%".into(), 44, true));
+    assert_eq!(l[1], ("56%".into(), 56, true));
     assert_eq!(l[2], ("Sign in again".into(), -1, false));
     assert!(
         f.h.comp.get_quick_account_lines() == model,
@@ -1261,7 +1261,7 @@ fn the_account_menu_asks_and_shows_what_is_left_only_while_it_is_open() {
     );
     let line = model.row_data(1).unwrap();
     assert!(
-        line.spoken.starts_with("44% of the weekly limit left"),
+        line.spoken.starts_with("56% of the weekly limit used"),
         "{}",
         line.spoken
     );
