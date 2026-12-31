@@ -1,4 +1,5 @@
 // The tests of the chat's page: `node tools/chat-page/test.mjs [part of a name]`. Headless, with the fake app.
+// `PART=2/4`: only the second of four parts, to run them next to each other. Each has a browser of its own.
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -1043,15 +1044,16 @@ test('keys for a question that ends by itself reach neither the message nor the 
   await p.type('ret');
   await p.key('Backspace');
   await p.key('Enter');
-  assert.deepEqual([await value(p), await says()], ['Mine', [0, 0]], 'the message');
+  assert.deepEqual([await value(p), await says()], ['my secre', [0, 0]], 'it stays where it was typed');
   // It goes on as long as the person does, and words that Flare puts in are not lost.
   await sleep(1000);
   await p.type('x');
   await sleep(1000);
   await p.type('y');
   await tell(p, { t: 'insert', text: '!' });
-  assert.equal(await value(p), 'Mine!');
+  assert.equal(await value(p), 'my secrexy');
   await sleep(1700);
+  assert.equal(await value(p), 'Mine!');
   await p.type('?');
   assert.deepEqual([await value(p), await readOnly()], ['Mine!?', false]);
   // The next question is there at once.
@@ -1063,8 +1065,9 @@ test('keys for a question that ends by itself reach neither the message nor the 
   await p.type('ret');
   await sleep(HOLD);
   await p.key('Enter');
-  assert.deepEqual([await value(p), await says()], ['', [0, 0]], 'the next question');
+  assert.deepEqual([await value(p), await says()], ['my secret', [0, 0]], 'the next question');
   await sleep(1700);
+  assert.equal(await value(p), '', 'it is not for the next question');
   await p.type('new');
   await p.key('Enter');
   assert.deepEqual((await sent(p, 'answers')).map(without), [{ t: 'answers', id: 'q3', answers: [['new']] }]);
@@ -1106,8 +1109,9 @@ test('an Enter for a card that ends by itself sends nothing', 'done', async (p) 
   await head(p, { asks: [], state: 'working' });
   await p.type('so');
   await p.key('Enter');
-  assert.deepEqual([await value(p), await all()], ['Mine\n\nNot so', []]);
+  assert.deepEqual([await value(p), await all()], ['Not so', []]);
   await sleep(1700);
+  assert.equal(await value(p), 'Mine\n\nNot so');
   // Nor is it a no to the next card.
   await head(p, { asks: [{ ...ask, id: 'p2' }], state: 'needs' });
   await sleep(HOLD);
@@ -1117,11 +1121,14 @@ test('an Enter for a card that ends by itself sends nothing', 'done', async (p) 
   await sleep(HOLD);
   await p.type('is');
   await p.key('Enter');
-  assert.deepEqual([await value(p), await all()], ['t this', []]);
+  assert.deepEqual([await value(p), await all()], ['Not this', []]);
   await sleep(1700);
+  assert.equal(await value(p), '');
+  await p.type('No');
   await p.key('Enter');
-  assert.deepEqual(await all(), [{ t: 'reply', id: 'p3', how: 'deny', words: 't this' }]);
+  assert.deepEqual(await all(), [{ t: 'reply', id: 'p3', how: 'deny', words: 'No' }]);
   // The person's own no holds nothing back.
+  await sleep(HOLD);
   await clear(p);
   await head(p, { asks: [], state: 'working' });
   await p.key('Enter');
@@ -1337,12 +1344,14 @@ test('a draft that is older than what the page just said does not win', 'done', 
   assert.equal(await value(p), 'Half done');
 });
 
-const only = process.argv[2] || '', b = await edge();
+const only = process.argv[2] || '', [part, parts] = (process.env.PART || '1/1').split('/').map(Number);
+assert.ok(part >= 1 && part <= parts, 'PART is a number of a number, as 2/4');
+const mine = tests.filter((t) => t.name.includes(only)).filter((_, i) => i % parts === part - 1), b = await edge();
 let bad = 0;
 // A page or a browser that says no more fails its test, with its name: nothing here waits for ever.
 const within = (ms, work) => { let t; return Promise.race([work, new Promise((_, no) => { t = setTimeout(() => no(new Error(`no answer in ${ms / 1000} s`)), ms); })]).finally(() => clearTimeout(t)); };
 try {
-  for (const { name, play, body, more } of tests.filter((t) => t.name.includes(only))) {
+  for (const { name, play, body, more } of mine) {
     let p;
     try {
       p = await within(60000, b.page(`${url}?play=${play}`, more));
@@ -1359,5 +1368,5 @@ try {
   await b.close();
   rmSync(dir, { recursive: true, force: true });
 }
-console.log(bad ? `${bad} failed` : 'all passed');
+console.log(bad ? `${bad} of ${mine.length} failed` : `all ${mine.length} passed`);
 process.exitCode = bad ? 1 : 0;

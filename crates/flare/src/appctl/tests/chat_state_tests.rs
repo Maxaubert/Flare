@@ -253,16 +253,21 @@ fn pick_account(r: &Room) {
 }
 
 pub(super) fn account_room(live: bool) -> Room {
+    account_room_at(live).0
+}
+
+/// The same, with the clock of the accounts (`live` only).
+pub(super) fn account_room_at(live: bool) -> (Room, Arc<AtomicI64>) {
     let mut r = window_with_chats();
+    let clock = Arc::new(AtomicI64::new(1_000_000));
     if live {
-        let clock = Arc::new(AtomicI64::new(1_000_000));
-        with_accounts_live(&r.w.f, false, Some(clock));
+        with_accounts_live(&r.w.f, false, Some(clock.clone()));
     } else {
         with_accounts(&r.w.f);
     }
     r.id = r.chat_in(r.dir.path());
     r.w.page_ready();
-    r
+    (r, clock)
 }
 
 /// A chat whose account has a folder of its own cannot follow by itself: it ends once it rests, and the next message goes
@@ -337,10 +342,13 @@ fn a_chat_that_reads_the_live_login_keeps_its_process_at_a_switch() {
 /// Rule 1733 with a chat, also the one in front: its limit switches the account when that is on.
 #[test]
 fn a_chats_limit_switches_the_account_by_itself() {
-    let r = account_room(true);
+    let (r, clock) = account_room_at(true);
     flare_settings::agent_prefs::set_auto_switch_on(&r.w.f.prefs, true);
     r.say(&r.id, "limit");
     r.limited(&r.id);
+    r.w.f.ctl.borrow_mut().claude_step();
+    // No reading of the usage came to judge it.
+    clock.fetch_add(crate::auto_switch::JUDGE_S, Ordering::SeqCst);
     r.until("the switch", |r| {
         r.w.f.ctl.borrow_mut().claude_step();
         let hub = r.w.f.ctl.borrow().accounts_hub().unwrap();

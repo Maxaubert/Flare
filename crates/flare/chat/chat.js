@@ -801,8 +801,9 @@
       drawDock();
     },
     insert(m) {
-      // The question takes no words: they are for the message that was put away.
-      if (field.readOnly) { S.stash += m.text; draftSoon(); return; }
+      // The question takes no words, nor does one that is gone and still in the field: they are for the message that was put away.
+      const gone = S.target && S.target.kind === 'questions' && !askOf(S.target.id);
+      if (field.readOnly || gone) { S.stash += m.text; draftSoon(); return; }
       const { selectionStart: a, selectionEnd: b, value: v } = field;
       field.value = v.slice(0, a) + m.text + v.slice(b);
       field.setSelectionRange(a + m.text.length, a + m.text.length);

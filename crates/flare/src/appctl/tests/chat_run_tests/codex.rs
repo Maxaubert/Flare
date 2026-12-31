@@ -4,7 +4,7 @@ use flare_agent::kinds::AgentKind;
 
 use super::*;
 use crate::appctl::tests::auto_msg_tests::{RESET, T0, WORDS, go_to, switch, usage, wall};
-use crate::appctl::tests::chat_state_tests::account_room;
+use crate::appctl::tests::chat_state_tests::account_room_at;
 use crate::auto_msg::AFTER_RESET_S;
 
 /// Written in the chat's folder: how each start opened its session, and in which folder it ran and was told.
@@ -382,7 +382,7 @@ fn codexs_limit_says_its_own_time_and_not_claudes() {
 /// As `a_chats_limit_switches_the_account_by_itself`, where the chat is Claude's.
 #[test]
 fn codexs_limit_leaves_claudes_account_as_it_is() {
-    let mut r = account_room(true);
+    let (mut r, clock) = account_room_at(true);
     flare_settings::agent_prefs::set_auto_switch_on(&r.w.f.prefs, true);
     r.id = r.codex_in(r.dir.path());
     let account = |r: &Room| {
@@ -392,6 +392,9 @@ fn codexs_limit_leaves_claudes_account_as_it_is() {
     let before = account(&r);
     r.say(&r.id, "limit");
     r.limited(&r.id);
+    r.w.f.ctl.borrow_mut().claude_step();
+    // As long as Claude's own limit would need.
+    clock.fetch_add(crate::auto_switch::JUDGE_S, Ordering::SeqCst);
     let from = Instant::now();
     while from.elapsed() < Duration::from_secs(2) {
         r.w.f.ctl.borrow_mut().claude_step();
