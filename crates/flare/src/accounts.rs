@@ -579,7 +579,7 @@ pub fn program_on(
 }
 
 /// This PC's program for `ai` (`claude`, `codex`; agy through `agy_usage`).
-fn program_here(ai: &str, home: Option<&Path>) -> Option<PathBuf> {
+pub(crate) fn program_here(ai: &str, home: Option<&Path>) -> Option<PathBuf> {
     let path = std::env::var_os("PATH");
     match ai {
         "claude" => program_on(
@@ -1516,6 +1516,14 @@ pub trait AccountsIo: Send + Sync {
             gone: false,
         })
     }
+    /// The last use read of every account, as the profile keeps it (rule 2215). BLOCKING (a small file).
+    fn load_usage(&self) -> Vec<crate::usage_keep::Saved> {
+        Vec::new()
+    }
+    /// Keeps `text` ([`crate::usage_keep::to_text`]) for the next start. BLOCKING (a small file).
+    fn save_usage(&self, _text: &str) -> std::io::Result<()> {
+        Ok(())
+    }
     /// Whether the logins of `ai`'s accounts not in use can be found on this computer.
     fn reads_others(&self, _ai: &str) -> bool {
         true
@@ -1610,6 +1618,28 @@ impl RealIo {
                 )
             });
         (text, gone)
+    }
+
+    /// Renews the ended login of Claude account `id` (rule 2216), wherever it is now; the login's text after it.
+    fn renew_claude(&self, id: &str) -> Option<String> {
+        let _one = crate::claude_renew::hold();
+        let read = || self.login_text("claude", id).0;
+        if let Some(folder) = self.login_dir("claude", id) {
+            let home = self.home.as_deref();
+            // The tests never start the program of the account they happen to run under.
+            let program = (!cfg!(test))
+                .then(|| program_here("claude", home))
+                .flatten();
+            let job = crate::claude_renew::Job {
+                program: program.as_deref(),
+                folder: &folder,
+                named: home.is_none_or(|h| h.join(".claude") != folder),
+                work_dir: &crate::claude_renew::work_dir(),
+                read: &read,
+            };
+            crate::claude_renew::renew(&job, &|| crate::usage_feed::unix_now() * 1000);
+        }
+        read()
     }
 
     /// An account's own Claude login in the Mac's keychain (rules 1921 and 1931): the live item for the account a
@@ -1890,6 +1920,8 @@ impl AccountsIo for RealIo {
     }
 
     fn sign_out_default(&self, ai: &str) -> Result<(), String> {
+        // Never in the middle of a renewal, which would write the login again (rule 2216).
+        let _renewal = crate::claude_renew::hold();
         // The default account parked while another is live (rule 1660): its own command would sign the live one out.
         // Its parked login is deleted instead.
         if ai == "claude"
@@ -1960,6 +1992,8 @@ impl AccountsIo for RealIo {
     }
 
     fn remove(&self, ai: &str, id: &str) -> std::io::Result<()> {
+        // Never in the middle of a renewal, which would write the login again (rule 2216).
+        let _renewal = crate::claude_renew::hold();
         let _one = LINKING.lock().unwrap_or_else(PoisonError::into_inner);
         match account_dir(&self.profile, ai, id) {
             Some(acct) => {
@@ -2045,6 +2079,8 @@ impl AccountsIo for RealIo {
             Fail, Live, Outgoing, email_in, make_live, outgoing_of, parked_dir, read_live_id,
             write_live_id,
         };
+        // Never in the middle of a renewal, which would write the login again (rule 2216).
+        let _renewal = crate::claude_renew::hold();
         let _one = LINKING.lock().unwrap_or_else(PoisonError::into_inner);
         let home = self.home.as_deref().ok_or(Fail::Write)?;
         let live = Live::of_this_system(home);
@@ -2107,6 +2143,10 @@ impl AccountsIo for RealIo {
         let Some(home) = self.home.as_deref() else {
             return Watched::Same;
         };
+        // A renewal runs (rule 2216): the next look is soon enough.
+        let Some(_renewal) = crate::claude_renew::try_hold() else {
+            return Watched::Same;
+        };
         // One at a time with a switch, and only while `live_id` is still the one live: a look that started before a
         // switch never writes the old account's login back over it.
         let _one = LINKING.lock().unwrap_or_else(PoisonError::into_inner);
@@ -2138,7 +2178,21 @@ impl AccountsIo for RealIo {
     }
 
     fn usage_of(&self, ai: &str, id: &str) -> Result<AccountUse, Unread> {
-        let (text, gone) = self.login_text(ai, id);
+        let (mut text, gone) = self.login_text(ai, id);
+        if ai == "claude" && !Self::in_keychain(ai) {
+            use crate::claude_renew::{Life, life};
+            let ends = |t: &Option<String>| {
+                let now_ms = crate::usage_feed::unix_now() * 1000;
+                t.as_deref().map(|t| life(t, now_ms))
+            };
+            if ends(&text) == Some(Life::Ended) {
+                text = self.renew_claude(id);
+            }
+            if ends(&text) == Some(Life::Over) {
+                let failure = crate::usage_api::Failure::Refused;
+                return Err(Unread { failure, gone });
+            }
+        }
         let used = match (ai, text) {
             ("claude", Some(t)) => crate::usage_api::fetch_once(t).map(AccountUse::Claude),
             ("codex", t) => crate::codex_usage::fetch_account(t, crate::usage_feed::unix_now())
@@ -2150,6 +2204,14 @@ impl AccountsIo for RealIo {
 
     fn reads_others(&self, ai: &str) -> bool {
         !Self::in_keychain(ai)
+    }
+
+    fn load_usage(&self) -> Vec<crate::usage_keep::Saved> {
+        crate::usage_keep::load(&self.profile, crate::usage_feed::unix_now())
+    }
+
+    fn save_usage(&self, text: &str) -> std::io::Result<()> {
+        crate::usage_keep::save(&self.profile, text)
     }
 }
 
@@ -2175,6 +2237,8 @@ pub struct FakeIo {
     pub use_fails: Mutex<Vec<((String, String), Unread)>>,
     /// The AIs whose accounts not in use cannot be read here (Claude on a Mac).
     pub hides_others: Mutex<Vec<&'static str>>,
+    /// The text of the kept use (rule 2215); empty: no file.
+    pub usage_file: Mutex<String>,
 }
 
 impl FakeIo {
@@ -2192,6 +2256,7 @@ impl FakeIo {
             usages: Mutex::new(Vec::new()),
             use_fails: Mutex::new(Vec::new()),
             hides_others: Mutex::new(Vec::new()),
+            usage_file: Mutex::new(String::new()),
         }
     }
 
@@ -2264,6 +2329,22 @@ impl FakeIo {
 }
 
 impl AccountsIo for FakeIo {
+    fn load_usage(&self) -> Vec<crate::usage_keep::Saved> {
+        let t = self
+            .usage_file
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        crate::usage_keep::from_text(&t, i64::MAX / 2)
+    }
+
+    fn save_usage(&self, text: &str) -> std::io::Result<()> {
+        *self
+            .usage_file
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = text.to_string();
+        Ok(())
+    }
+
     fn profile(&self) -> PathBuf {
         self.profile.clone()
     }
@@ -2724,8 +2805,18 @@ mod tests {
             ("", Failure::NoLogin, false),
             (r#"{"claudeAiOauth":{"acc"#, Failure::NoLogin, false),
             (
-                r#"{"claudeAiOauth":{"accessToken":"FAKE","expiresAt":1}}"#,
+                r#"{"claudeAiOauth":{"accessToken":"FAKE","refreshToken":"FAKE","expiresAt":1}}"#,
                 Failure::Expired,
+                false,
+            ),
+            // Nothing to renew it with: the person signs in again (rule 2216).
+            (
+                r#"{"claudeAiOauth":{"accessToken":"FAKE","expiresAt":1}}"#,
+                if mac {
+                    Failure::Expired
+                } else {
+                    Failure::Refused
+                },
                 false,
             ),
         ] {

@@ -19,8 +19,9 @@ use crate::accounts::{
 use crate::appctl::{Post, UiMsg};
 use crate::auto_switch::{Decision, Facts, LIMIT_PCT, REFUSED_S, Reading, Refusal, Wait};
 use crate::live_switch::{Done, Fail, Watch, Watched};
-use crate::usage_api::{EVERY_S, FRESH_S, Failure, Held, Pacer};
+use crate::usage_api::{BACKGROUND_S, EVERY_S, FRESH_S, Failure, Held, Pacer};
 use crate::usage_feed::{AgentKind, AiUsage, Window};
+use crate::usage_keep::Saved;
 
 /// How often the live login is looked at for a refresh of another account's (rule 1665), in seconds.
 pub const WATCH_S: i64 = 15;
@@ -98,6 +99,8 @@ pub enum AccountsMsg {
     Usages(Vec<UseAnswer>),
     /// The use of one account not in use, asked for the open popover.
     Limits(UseAnswer),
+    /// The use of the accounts as the last run kept it (rule 2215), read at start before the store.
+    Kept(Vec<Saved>),
     /// The store, read at start, and whether agy is on this PC.
     Loaded(Accounts, bool),
     /// The store, read by the restore's worker before any tab is spawned (rule 1609), and the saved tabs' accounts that
@@ -210,6 +213,8 @@ pub enum Left {
 /// What the window does after a message.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Effect {
+    /// What the last run read of the accounts is here, after the store was (rule 2215): the card shows it.
+    LastUse,
     /// Draw the quick view and the Accounts page again.
     Redraw,
     /// The account in use changed: new tabs get new variables, the usage follows (rule 1535).
@@ -310,11 +315,15 @@ pub struct Kept {
 }
 
 /// The use of the accounts, as the popover and the automatic switch both read it: one pace per account (rule 1410),
-/// whoever asks. In memory only.
+/// whoever asks. The readings are kept for the next start (rule 2215), the rest is in memory only.
 #[derive(Debug, Default)]
 struct LimitsState {
     pacers: HashMap<Key, Pacer>,
     kept: HashMap<Key, Kept>,
+    /// What the last run kept is here: before that nothing is written over it.
+    restored: bool,
+    /// The newest text to keep, until a worker has written it.
+    to_save: Arc<Mutex<Option<String>>>,
     /// Why the last try of an account gave nothing, and its earliest next try (Unix seconds).
     failed: HashMap<Key, (Unread, i64)>,
     /// The account asked now for the popover, one at a time.
@@ -873,6 +882,17 @@ impl AccountsHub {
     /// Asks the next account of `ai` that is not in use and is due, while the popover shows them (`open`): one at a
     /// time, each answer starting the next through the window's draw.
     pub fn limits_step(&mut self, ai: &str, open: bool) {
+        self.limits_ask(ai, open, 0);
+    }
+
+    /// [`Self::limits_step`] while no list shows them but the card does (rule 2217): each account once every
+    /// [`BACKGROUND_S`], so its number is there when the list opens.
+    pub fn limits_step_slow(&mut self, ai: &str) {
+        self.limits_ask(ai, true, BACKGROUND_S);
+    }
+
+    /// Asks the next account of `ai` whose last try is at least `quiet` seconds ago.
+    fn limits_ask(&mut self, ai: &str, open: bool, quiet: i64) {
         let Some(ai) = ai_static(ai).filter(|a| multi(a)) else {
             return;
         };
@@ -889,7 +909,7 @@ impl AccountsHub {
         }
         self.limits_prune(ai);
         let now = (self.pace_clock)();
-        let Some((id, email)) = self.limits_next(ai, now) else {
+        let Some((id, email)) = self.limits_next(ai, now, quiet) else {
             return;
         };
         let key = (ai.to_string(), id.clone());
@@ -918,17 +938,18 @@ impl AccountsHub {
 
     /// The first listed account of `ai` that is due: never the one in use (the quick view's own source asks it), nor
     /// one with the login of the account in use or of an earlier row.
-    fn limits_next(&self, ai: &str, now: i64) -> Option<(String, Option<Email>)> {
+    fn limits_next(&self, ai: &str, now: i64, quiet: i64) -> Option<(String, Option<Email>)> {
         let of = self.store.of(ai)?;
         of.list
             .iter()
             .enumerate()
             .filter(|(i, a)| a.id != of.active && !same_login(of, *i))
             .find(|(_, a)| {
-                self.limits
-                    .pacers
-                    .get(&(ai.to_string(), a.id.clone()))
-                    .is_none_or(|p| p.due(now, None))
+                let key = (ai.to_string(), a.id.clone());
+                // After a failure its own back-off says when.
+                let failed = self.limits.failed.contains_key(&key);
+                (self.limits.pacers.get(&key))
+                    .is_none_or(|p| p.due(now, None) && (failed || p.quiet_for(now, quiet)))
             })
             .map(|(_, a)| (a.id.clone(), a.email.clone()))
     }
@@ -1072,10 +1093,15 @@ impl AccountsHub {
     /// Forgets what is kept of `ai`'s accounts that are not listed any more, and a reading of a login that another one
     /// took the place of.
     fn limits_prune(&mut self, ai: &str) {
+        // Before the list is read every account would pass for a removed one.
+        if !self.loaded {
+            return;
+        }
         let Some(a) = self.store.of(ai) else {
             return;
         };
         let l = &mut self.limits;
+        let before = l.kept.len();
         let gone = |k: &Key| k.0 == ai && a.find(&k.1).is_none();
         l.pacers.retain(|k, _| !gone(k));
         l.failed.retain(|k, _| !gone(k));
@@ -1083,6 +1109,9 @@ impl AccountsHub {
             let now = a.find(&k.1).and_then(|x| x.email.as_ref());
             !gone(k) && (k.0 != ai || !other_login(now, r.email.as_ref()))
         });
+        if l.kept.len() != before {
+            self.limits_save();
+        }
     }
 
     /// An answer about an account not in use: its pace and its reading, or why there is none. A failure keeps the last
@@ -1142,6 +1171,51 @@ impl AccountsHub {
         }
         self.limits.failed.remove(&key);
         self.limits.kept.insert(key, Kept { used, at, email });
+        self.limits_save();
+    }
+
+    /// Keeps the readings for the next start (rule 2215).
+    fn limits_save(&self) {
+        if !self.limits.restored {
+            return;
+        }
+        let all = self.limits.kept.iter().map(|((ai, id), k)| Saved {
+            ai: ai.clone(),
+            id: id.clone(),
+            email: k.email.clone(),
+            at: k.at,
+            used: k.used.clone(),
+        });
+        let text = crate::usage_keep::to_text(all.collect());
+        let slot = Arc::clone(&self.limits.to_save);
+        *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(text);
+        self.work("usage-keep", move |io, _| {
+            // Written under the lock, so an older text never lands on a newer one.
+            let mut slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(t) = slot.take()
+                && let Err(e) = io.save_usage(&t)
+            {
+                log::warn!("the last usage could not be kept: {e}");
+            }
+        });
+    }
+
+    /// The last reading of the account in use of `ai`, unless it is another login's.
+    pub fn last_of_active(&self, ai: &str) -> Option<Kept> {
+        let a = self.store.of(ai).filter(|_| self.loaded)?.active()?;
+        let k = self.limits.kept.get(&(ai.to_string(), a.id.clone()))?;
+        (!other_login(a.email.as_ref(), k.email.as_ref())).then(|| k.clone())
+    }
+
+    /// A good answer for an AI with one login (agy): kept for the next start.
+    pub fn one_login_seen(&mut self, ai: &str, used: AiUsage, at: i64) {
+        let Some(a) = self.store.of(ai).filter(|_| self.loaded) else {
+            return;
+        };
+        if let Some(a) = a.active() {
+            let (key, email) = ((ai.to_string(), a.id.clone()), a.email.clone());
+            self.limits_keep(key, AccountUse::Codex(used), at, email);
+        }
     }
 
     /// A good answer of the quick view's own source, read at `at`: the account in use's, kept for when it is not in use
@@ -1402,6 +1476,7 @@ impl AccountsHub {
     pub fn start(&self) {
         self.work("load", |io, post| {
             let a = io.load();
+            Self::say(post, AccountsMsg::Kept(io.load_usage()));
             Self::say(post, AccountsMsg::Loaded(a.clone(), io.agy_here()));
             let unlisted: Vec<_> = crate::accounts::AIS
                 .into_iter()
@@ -2449,6 +2524,23 @@ impl AccountsHub {
                     Effect::LimitsInUse(ai)
                 } else {
                     Effect::Limits
+                }
+            }
+            AccountsMsg::Kept(all) => {
+                self.limits.restored = true;
+                for s in all {
+                    let k = Kept {
+                        used: s.used,
+                        at: s.at,
+                        email: s.email,
+                    };
+                    self.limits.kept.entry((s.ai, s.id)).or_insert(k);
+                }
+                // The restore's worker may have read the store first.
+                if self.loaded {
+                    Effect::LastUse
+                } else {
+                    Effect::Nothing
                 }
             }
             AccountsMsg::Loaded(a, agy) => {
@@ -4307,6 +4399,63 @@ mod tests {
         settle(&mut h, &seen);
         signed_in_all(&mut h);
         (h, io, seen, now)
+    }
+
+    /// Rule 2215: the readings of one run are there in the next one, for the list and never for the automatic switch.
+    #[test]
+    fn the_last_use_is_there_after_a_restart() {
+        let (mut h, io, seen, now) = timed_hub(false);
+        h.limits_step(CLAUDE, true);
+        settle(&mut h, &seen);
+        assert_eq!(kept_at(&h, WORK), Some(T));
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while io.usage_file.lock().unwrap().is_empty() {
+            assert!(std::time::Instant::now() < end, "it was never kept");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let text = io.usage_file.lock().unwrap().clone();
+        now.store(T + 7_200, Ordering::SeqCst);
+        let (mut h, io, seen) = hub();
+        *io.usage_file.lock().unwrap() = text;
+        h.start();
+        settle(&mut h, &seen);
+        assert_eq!(kept_at(&h, WORK), Some(T), "its real time");
+        assert_eq!(kept_at(&h, SIDE), None, "this one was not asked yet");
+        assert!(h.auto.readings.is_empty(), "too old to switch on");
+    }
+
+    /// Rule 2217: with no list open each account is asked once, then again after 15 minutes; an open list does not wait.
+    #[test]
+    fn the_accounts_not_in_use_are_asked_slowly() {
+        let (mut h, io, seen, now) = timed_hub(false);
+        let slow = |h: &mut AccountsHub| {
+            for _ in 0..4 {
+                h.limits_step_slow(CLAUDE);
+                settle(h, &seen);
+            }
+            (asked(&io, WORK), asked(&io, SIDE))
+        };
+        assert_eq!(slow(&mut h), (1, 1));
+        now.store(T + BACKGROUND_S - 1, Ordering::SeqCst);
+        assert_eq!(slow(&mut h), (1, 1));
+        now.store(T + BACKGROUND_S, Ordering::SeqCst);
+        assert_eq!(slow(&mut h), (2, 2));
+        now.store(T + BACKGROUND_S + EVERY_S, Ordering::SeqCst);
+        assert_eq!(slow(&mut h), (2, 2));
+        h.limits_step(CLAUDE, true);
+        settle(&mut h, &seen);
+        assert_eq!(asked(&io, WORK), 3);
+        // One that failed is tried again as soon as its own wait allows.
+        let (mut h, io, seen, now) = timed_hub(false);
+        fail(&io, WORK, Failure::Network);
+        for (at, want) in [(0, 1), (EVERY_S - 1, 1), (EVERY_S, 2)] {
+            now.store(T + at, Ordering::SeqCst);
+            for _ in 0..3 {
+                h.limits_step_slow(CLAUDE);
+                settle(&mut h, &seen);
+            }
+            assert_eq!(asked(&io, WORK), want, "after {at} s");
+        }
     }
 
     fn set_use(io: &FakeIo, id: &str, five: u8) {

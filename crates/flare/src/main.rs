@@ -23,6 +23,7 @@ mod chords;
 mod chrome_apply;
 mod claude_keychain;
 mod claude_relay;
+mod claude_renew;
 mod claude_sessions;
 mod cli_claude;
 mod cli_install;
@@ -173,6 +174,7 @@ mod uia_glue;
 mod update_ctl;
 mod usage_api;
 mod usage_feed;
+mod usage_keep;
 mod web_ctl;
 mod window;
 

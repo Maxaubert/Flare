@@ -52,6 +52,8 @@ pub const FRESH_S: i64 = 30;
 pub const TIMEOUT: Duration = Duration::from_secs(10);
 /// While the worker waits for a new login, it looks at the credentials file's time this often.
 const LOOK_EVERY_S: i64 = 15;
+/// The pace of what the card could show but does not show now (rule 2217): the other AIs and the accounts not in use.
+pub const BACKGROUND_S: i64 = 900;
 /// The most of an answer that is read (the real one is under 1 KiB).
 const BODY_MAX: u64 = 256 * 1024;
 /// The most model limits kept besides Fable, and the most of a model's name (rule 1419).
@@ -527,9 +529,34 @@ pub fn fetch_full_with(
     }
 }
 
+/// Renews the login of the Claude account in use when it has ended (rule 2216); the credentials as they are after it.
+fn renewed(creds: Option<String>) -> Option<String> {
+    use crate::claude_renew::{Job, Life, hold, life, renew};
+    let now_ms = || unix_now() * 1000;
+    let ended = (creds.as_deref()).is_some_and(|t| life(t, now_ms()) == Life::Ended);
+    if !ended || crate::claude_keychain::USED {
+        return creds;
+    }
+    // A switch moves the login: which folder it is in is looked up under the hold.
+    let _one = hold();
+    let home = flare_agent::resume::claude_home();
+    if let Some(folder) = creds_file().and_then(|f| f.parent().map(PathBuf::from)) {
+        let program = crate::accounts::program_here("claude", home.as_deref());
+        let job = Job {
+            program: program.as_deref(),
+            folder: &folder,
+            named: home.is_none_or(|h| h.join(".claude") != folder),
+            work_dir: &crate::claude_renew::work_dir(),
+            read: &read_creds,
+        };
+        renew(&job, &now_ms);
+    }
+    read_creds()
+}
+
 /// The real try with the plan and credits (the window's poller).
 pub fn fetch_live_full(now_unix: i64) -> Result<ClaudeReading, Failure> {
-    let creds = read_creds();
+    let creds = renewed(read_creds());
     let gone = login_gone(creds.as_deref(), creds_there);
     let got =
         only_a_gone_login_signs_out(fetch_full_with(creds, now_unix, |t| http_get(URL, t)), gone);
@@ -730,10 +757,33 @@ impl Pacer {
         self.wait = wait;
         self.next = now
             + match wait {
+                // No connection: also at the slow pace it is tried again soon.
+                Wait::Normal if outcome.is_err() => self.every.min(EVERY_S),
                 Wait::Normal => self.every,
                 Wait::Busy => BUSY_S,
                 Wait::Login => LOGIN_S,
             };
+    }
+
+    /// The normal pace is `every` from now on. A faster one never puts off a try that was already sooner; a back-off
+    /// stands.
+    pub fn set_every(&mut self, every: i64) {
+        if every == self.every {
+            return;
+        }
+        let faster = every < self.every;
+        self.every = every;
+        if self.wait == Wait::Normal
+            && let Some(t) = self.last_try
+        {
+            let next = t + every;
+            self.next = if faster { self.next.min(next) } else { next };
+        }
+    }
+
+    /// The last try began `secs` ago or longer, or there was none.
+    pub fn quiet_for(&self, now: i64, secs: i64) -> bool {
+        self.last_try.is_none_or(|t| now - t >= secs)
     }
 
     /// The earliest the next try can go (the floor included).
@@ -777,6 +827,14 @@ impl Held {
     /// How many seconds ago the last try began.
     pub fn asked_ago(&self) -> Option<i64> {
         self.asked_ago
+    }
+}
+
+#[cfg(test)]
+impl<R: Reading> ApiPoller<R> {
+    /// The normal pace now, in seconds.
+    pub fn pace(&self) -> i64 {
+        lock(&self.pacer).every
     }
 }
 
@@ -934,6 +992,20 @@ impl<R: Reading> ApiPoller<R> {
         if let Err(e) = spawned {
             log::warn!("the quick view's account source did not start: {e}");
             self.wake = None;
+        }
+    }
+
+    /// The normal pace from now on ([`Pacer::set_every`]).
+    pub fn set_every(&mut self, every: i64) {
+        {
+            let mut p = lock(&self.pacer);
+            if p.every == every {
+                return;
+            }
+            p.set_every(every);
+        }
+        if let Some(tx) = &self.wake {
+            let _ = tx.send(());
         }
     }
 
@@ -1471,6 +1543,39 @@ mod tests {
     }
 
     /// Rule 1410: the pace after each outcome, the 60 s floor, and a new login cutting the wait short.
+    /// Rule 2217.
+    #[test]
+    fn a_pace_can_change_and_a_faster_one_never_waits_longer() {
+        let mut p = Pacer::default();
+        p.set_every(BACKGROUND_S);
+        assert!(p.due(0, None), "at once the first time, whatever the pace");
+        p.claim(0, None);
+        p.tried(1, Ok(()));
+        assert_eq!(p.next_at(), 1 + BACKGROUND_S);
+        assert!(!p.quiet_for(BACKGROUND_S - 1, BACKGROUND_S));
+        assert!(p.quiet_for(BACKGROUND_S, BACKGROUND_S));
+        p.set_every(EVERY_S);
+        assert_eq!(p.next_at(), EVERY_S);
+        p.set_every(BACKGROUND_S);
+        assert_eq!(p.next_at(), BACKGROUND_S);
+        // Asked for by hand, then on screen: it stays as soon as the floor allows.
+        p.now_please(5);
+        p.set_every(EVERY_S);
+        assert_eq!(p.next_at(), FLOOR_S);
+        // No connection (a PC that just woke): tried again soon, whatever the pace.
+        p.set_every(BACKGROUND_S);
+        p.claim(100, None);
+        p.tried(100, Err(Failure::Network));
+        assert_eq!(p.next_at(), 100 + EVERY_S);
+        p.set_every(EVERY_S);
+        // A back-off is the account's own wish: no pace shortens it.
+        p.claim(200, None);
+        p.tried(200, Err(Failure::Busy));
+        p.set_every(BACKGROUND_S);
+        p.set_every(EVERY_S);
+        assert_eq!(p.next_at(), 200 + BUSY_S);
+    }
+
     #[test]
     fn the_backoff_timings() {
         let mut p = Pacer::default();

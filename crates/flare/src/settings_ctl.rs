@@ -1613,7 +1613,7 @@ impl SettingsCtl {
         use crate::accounts_page::Effect;
         match e {
             // The window hears the limits and gives the page what is used ([`Self::accounts_changed`]).
-            Effect::Nothing | Effect::Limits | Effect::LimitsInUse(_) => {}
+            Effect::Nothing | Effect::Limits | Effect::LimitsInUse(_) | Effect::LastUse => {}
             Effect::Redraw => self.rebuild(),
             Effect::Removed(ai, in_use) => {
                 (self.deps.post)(UiMsg::AccountRemoved(ai, in_use));

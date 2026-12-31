@@ -845,11 +845,8 @@ fn an_answer_asked_before_an_account_switch_is_dropped() {
     assert_eq!(codex(1), Some(Failure::Busy));
 }
 
-/// The popover read the other accounts `ago` seconds ago (34 % and 56 % of `3fa9c2d1`), and that one is in use now.
-fn switched_after_a_reading(ago: i64) -> Fx {
-    let f = live_side();
-    let clock = Arc::new(std::sync::atomic::AtomicI64::new(unix_now() - ago));
-    let io = super::live_switch_tests::with_accounts_live(&f, false, Some(clock));
+/// `3fa9c2d1` answers 34 % and 56 %.
+fn work_reads(io: &crate::accounts::FakeIo) {
     io.usages.lock().unwrap().push((
         "3fa9c2d1".into(),
         crate::auto_switch::Reading {
@@ -858,12 +855,17 @@ fn switched_after_a_reading(ago: i64) -> Fx {
             ..Default::default()
         },
     ));
+}
+
+/// The popover read the other accounts `ago` seconds ago (34 % and 56 % of `3fa9c2d1`), and that one is in use now.
+fn switched_after_a_reading(ago: i64) -> Fx {
+    let f = live_side();
+    let clock = Arc::new(std::sync::atomic::AtomicI64::new(unix_now() - ago));
+    let io = super::live_switch_tests::with_accounts_live_set(&f, false, Some(clock), work_reads);
     let asked = |id: &str| {
         let want = format!("usage claude {id}");
         io.calls().contains(&want)
     };
-    f.pump();
-    assert!(!asked("3fa9c2d1"), "the popover is closed");
     f.ctl.borrow_mut().quick_clicked();
     // One at a time: the second is asked once the first has answered.
     f.pump_until("both other accounts", |_| asked("5be0a7c4"));
@@ -920,7 +922,11 @@ fn a_switch_puts_no_old_reading_on_the_card() {
 #[test]
 fn an_answer_under_way_at_a_switch_shows_on_the_card() {
     let f = live_side();
+    // Nobody is asked before the card is back, and from there on no answer is heard before the pick.
+    set_quickview_on(&f.prefs, false);
     let io = with_limits(&f);
+    set_quickview_on(&f.prefs, true);
+    f.ctl.borrow_mut().refresh();
     let hub = f.ctl.borrow().accounts_hub().unwrap();
     // Without the live switch a pick is in use at once, before the answer is heard.
     hub.borrow_mut().set_live(false);
@@ -973,22 +979,16 @@ fn five_and_week(five: f32, week: f32) -> Report {
 
 /// The sample's accounts: `3fa9c2d1` can be read (34 % and 56 %), `5be0a7c4` is signed out.
 fn with_limits(f: &Fx) -> Arc<crate::accounts::FakeIo> {
-    let io = super::live_switch_tests::with_accounts_live(f, false, None);
-    io.usages.lock().unwrap().push((
-        "3fa9c2d1".into(),
-        crate::auto_switch::Reading {
-            five_hour: Some(34),
-            weekly: Some(56),
-            ..Default::default()
-        },
-    ));
-    io.use_fails.lock().unwrap().push((
-        ("claude".into(), "5be0a7c4".into()),
-        crate::account_limits::Unread {
-            failure: crate::usage_api::Failure::NoLogin,
-            gone: true,
-        },
-    ));
+    let io = super::live_switch_tests::with_accounts_live_set(f, false, None, |io| {
+        work_reads(io);
+        io.use_fails.lock().unwrap().push((
+            ("claude".into(), "5be0a7c4".into()),
+            crate::account_limits::Unread {
+                failure: crate::usage_api::Failure::NoLogin,
+                gone: true,
+            },
+        ));
+    });
     // The start makes the account in use live, and its source starts over with that.
     f.pump_until("the live login", |f| {
         let hub = f.ctl.borrow().accounts_hub().unwrap();
@@ -1034,7 +1034,6 @@ fn the_popover_shows_every_accounts_limits() {
     told(&f, Ok(five_and_week(62.0, 10.0)), 0);
     assert!(account_lines(&f).is_empty(), "the popover is closed");
     f.ctl.borrow_mut().quick_clicked();
-    assert_eq!(heads(&f)[1].1, "Asking");
     wait_for_the_others(&f);
     let line = |name: &str, value: &str| (name.to_string(), value.to_string());
     assert_eq!(
@@ -1063,14 +1062,14 @@ fn the_popover_shows_every_accounts_limits() {
     assert!(pick(&f, "ai.five_hour").value.starts_with("62%"));
 }
 
-/// Closing the popover takes the block away and ends the run: the account whose turn was next is not asked.
+/// Closing the popover takes the block away. The accounts not asked yet are asked all the same, once (rule 2217).
 #[test]
-fn the_accounts_block_goes_when_the_popover_closes_and_nothing_more_is_asked() {
+fn the_accounts_block_goes_when_the_popover_closes() {
     let f = live_side();
     let io = with_limits(&f);
     let asked = |id: &str| {
         let want = format!("usage claude {id}");
-        io.calls().contains(&want)
+        io.calls().iter().filter(|c| **c == want).count()
     };
     f.ctl.borrow_mut().quick_clicked();
     assert!(!account_lines(&f).is_empty());
@@ -1078,16 +1077,18 @@ fn the_accounts_block_goes_when_the_popover_closes_and_nothing_more_is_asked() {
     f.ctl.borrow_mut().quick_dismissed();
     assert!(account_lines(&f).is_empty());
     assert_eq!(f.h.comp.get_quick_accounts_h(), 0.0);
-    f.pump_until("the first answer", |f| {
+    f.pump_until("both answers", |f| {
         let hub = f.ctl.borrow().accounts_hub().unwrap();
         let all = hub
             .borrow()
             .limits_of_all("claude", &Default::default(), None);
-        all[1].at.is_some()
+        all[1].at.is_some() && all[2].failed.is_some()
     });
-    f.ctl.borrow_mut().quick_redraw();
-    f.pump();
-    assert!(asked("3fa9c2d1") && !asked("5be0a7c4"));
+    for _ in 0..5 {
+        f.ctl.borrow_mut().quick_redraw();
+        f.pump();
+    }
+    assert_eq!((asked("3fa9c2d1"), asked("5be0a7c4")), (1, 1));
     assert!(account_lines(&f).is_empty());
 }
 
@@ -1221,7 +1222,7 @@ fn a_changed_login_is_drawn_and_spoken_in_the_account_menu() {
 /// The account menu shows how much of each account's weekly limit is used and nothing of the 5-hour one. It asks the
 /// accounts not in use only while it is open, with the popover's own pace, and its lines are changed in place.
 #[test]
-fn the_account_menu_asks_and_shows_what_is_used_only_while_it_is_open() {
+fn the_account_menu_shows_what_is_used_without_a_wait() {
     let f = live_side();
     let io = with_limits(&f);
     let calls = || {
@@ -1231,27 +1232,16 @@ fn the_account_menu_asks_and_shows_what_is_used_only_while_it_is_open() {
             .count()
     };
     told(&f, Ok(five_and_week(100.0, 99.6)), 0);
-    for _ in 0..5 {
-        f.ctl.borrow_mut().quick_redraw();
-        f.pump();
-    }
-    assert_eq!(calls(), 0, "closed, nobody is asked");
-    let dash = || "\u{2013}".to_string();
-    assert_eq!(
-        week_lines(&f),
-        [
-            ("100%".into(), 100, true),
-            (dash(), -1, true),
-            (dash(), -1, true)
-        ]
-    );
     let model = f.h.comp.get_quick_account_lines();
-    click_account(&f);
-    assert!(f.h.comp.get_quick_account_open());
+    // The menu is closed: its numbers come all the same (rule 2217).
     f.pump_until("the other accounts", |f| {
         let l = week_lines(f);
         l[1].1 == 56 && l[2].0 == "Sign in again"
     });
+    assert_eq!(week_lines(&f)[0], ("100%".into(), 100, true));
+    assert_eq!(calls(), 2);
+    click_account(&f);
+    assert!(f.h.comp.get_quick_account_open());
     let l = week_lines(&f);
     assert_eq!(l[1], ("56%".into(), 56, true));
     assert_eq!(l[2], ("Sign in again".into(), -1, false));
@@ -1275,6 +1265,68 @@ fn the_account_menu_asks_and_shows_what_is_used_only_while_it_is_open() {
     f.ctl.borrow_mut().quick_clicked();
     f.pump();
     assert_eq!(calls(), 2);
+}
+
+/// Rule 2215: right after a start the card shows what the last run read, before any answer. A limit whose reset has
+/// passed gives no number, and a newer reading is never replaced.
+#[test]
+fn the_card_shows_the_last_use_right_after_a_start() {
+    use crate::account_limits::AccountUse;
+    use crate::usage_feed::{AgentKind, AiUsage, NamedLimit, Window};
+    let f = live_side();
+    let at = unix_now() - 40_000;
+    let saved = |ai: &str, used| crate::usage_keep::Saved {
+        ai: ai.into(),
+        id: "default".into(),
+        email: None,
+        at,
+        used,
+    };
+    let mut claude = five_and_week(62.0, 97.0);
+    claude.five_hour = claude.five_hour.map(|l| Limit {
+        resets_at: at + 60,
+        ..l
+    });
+    let agy = AiUsage {
+        limits: vec![NamedLimit::pct(
+            None,
+            Window::Weekly,
+            "Weekly",
+            41.0,
+            Some(unix_now() + 86_400),
+        )],
+        ..Default::default()
+    };
+    let text = crate::usage_keep::to_text(vec![
+        saved("claude", AccountUse::Claude(claude)),
+        saved("agy", AccountUse::Codex(agy)),
+    ]);
+    let io = super::live_switch_tests::with_accounts_live_set(&f, false, None, |io| {
+        *io.usage_file.lock().unwrap() = text;
+    });
+    // The start makes the account in use live again, which starts its numbers over.
+    f.pump_until("the live login", |f| {
+        let hub = f.ctl.borrow().accounts_hub().unwrap();
+        let busy = hub.borrow().live_busy();
+        !busy && io.calls().iter().any(|c| c == "make-live claude default")
+    });
+    assert_eq!(f.ctl.borrow().usage.limits_at(), Some(at));
+    assert!(values(&f)[0].starts_with("97%"), "{:?}", values(&f));
+    let c = f.ctl.borrow();
+    let seen = |ai, w| c.usage.ai(ai, unix_now()).main(w).and_then(|l| l.used);
+    assert_eq!(seen(AgentKind::Claude, Window::Weekly), Some(97.0));
+    assert_eq!(seen(AgentKind::Claude, Window::FiveHour), None);
+    assert_eq!(seen(AgentKind::Agy, Window::Weekly), Some(41.0));
+    drop(c);
+    told(&f, Ok(five_and_week(1.0, 98.0)), 0);
+    let again = |f: &Fx| f.ctl.borrow().usage.limits_at();
+    let newer = again(&f);
+    f.ctl
+        .borrow_mut()
+        .on_msg(UiMsg::Accounts(crate::accounts_page::AccountsMsg::Kept(
+            Vec::new(),
+        )));
+    assert_eq!(again(&f), newer);
 }
 
 /// The other accounts' limits are the popover's alone: the card and its accessible name stay as they were.
@@ -1558,8 +1610,14 @@ fn the_strip_shows_found_ais_and_a_pick_switches_the_source() {
         flare_settings::quick_view::quickview_provider(&f.prefs).as_deref(),
         Some("codex")
     );
-    assert!(!api_running(&f), "Claude's source stops");
-    assert!(f.ctl.borrow().quick.codex.running(), "Codex's starts");
+    // Both run: the one the card shows at its normal pace, the other slowly (rule 2217).
+    let paces = |f: &Fx| {
+        let c = f.ctl.borrow();
+        assert!(c.quick.api.running() && c.quick.codex.running());
+        (c.quick.api.pace(), c.quick.codex.pace())
+    };
+    use crate::usage_api::{BACKGROUND_S, EVERY_S};
+    assert_eq!(paces(&f), (BACKGROUND_S, EVERY_S));
     assert!(f.h.comp.get_quick_label().contains("Quick view, Codex:"));
     // An AI not shown is never picked.
     f.ctl.borrow_mut().quick_ai_picked("agy");

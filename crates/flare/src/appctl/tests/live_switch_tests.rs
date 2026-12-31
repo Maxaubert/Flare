@@ -19,10 +19,21 @@ pub(super) fn with_accounts_live(
     relay: bool,
     clock: Option<Arc<AtomicI64>>,
 ) -> Arc<crate::accounts::FakeIo> {
+    with_accounts_live_set(f, relay, clock, |_| {})
+}
+
+/// [`with_accounts_live`]; `set` gives the stand-in its answers before anybody asks: the card asks at once (rule 2217).
+pub(super) fn with_accounts_live_set(
+    f: &Fx,
+    relay: bool,
+    clock: Option<Arc<AtomicI64>>,
+    set: impl FnOnce(&crate::accounts::FakeIo),
+) -> Arc<crate::accounts::FakeIo> {
     let io = Arc::new(crate::accounts::FakeIo::sample(std::path::PathBuf::from(
         "prof",
     )));
     io.set_no_login("claude", "5be0a7c4");
+    set(&io);
     let post: Post = {
         let q = f.q.clone();
         Arc::new(move |m| q.lock().unwrap().push_back(m))

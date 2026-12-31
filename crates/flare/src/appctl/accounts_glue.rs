@@ -167,7 +167,11 @@ impl AppCtl {
             Effect::Added(ai) => self.account_in_use_changed(ai),
             Effect::Removed(ai, in_use) => self.account_removed(ai, in_use),
             Effect::Listed(ai) => self.account_removed(ai, false),
-            Effect::Loaded => self.accounts_loaded(),
+            Effect::Loaded => {
+                self.accounts_loaded();
+                self.last_use_shows();
+            }
+            Effect::LastUse => self.last_use_shows(),
             Effect::SignIn(ai, id) => self.open_sign_in(ai, &id),
             Effect::LiveSwitched {
                 from,
@@ -511,12 +515,17 @@ impl AppCtl {
                 .as_ref()
                 .zip(left)
                 .and_then(|(h, (held, f))| h.borrow_mut().limits_moved(kind.as_str(), held, f));
+            let same = moved.is_none();
             let (held, kept, failed) = match moved {
                 Some(m) => (Some(m.held), m.kept, m.failed),
                 None => (None, None, None),
             };
             self.usage.forget(kind);
             self.account_limits_known(kind, kept, failed);
+            // The same account as before (each start makes it live again): its last reading stands (rule 2215).
+            if same {
+                self.last_use_of(kind);
+            }
             match kind {
                 AgentKind::Claude => self.quick.api.fresh_account_held(held),
                 AgentKind::Codex => self.quick.codex.fresh_account_held(held),
@@ -556,6 +565,34 @@ impl AppCtl {
             }
             AgentKind::Codex => self.quick.codex_note = failed.map(|(f, _)| f),
             AgentKind::Agy => {}
+        }
+    }
+
+    /// At start (rule 2215): the card shows what the last run read of each AI's account in use, with its real age, until
+    /// the first answer. Nothing newer is replaced.
+    fn last_use_shows(&mut self) {
+        for kind in flare_agent::kinds::RESUMABLE_AGENTS {
+            self.last_use_of(kind);
+        }
+        self.quick_redraw();
+    }
+
+    /// [`Self::last_use_shows`] for one AI.
+    fn last_use_of(&mut self, kind: AgentKind) {
+        let now = crate::usage_feed::unix_now();
+        if self.usage.ai(kind, now).at.is_some() {
+            return;
+        }
+        let last = (self.accounts.as_ref()).and_then(|h| h.borrow().last_of_active(kind.as_str()));
+        match last.map(|k| (k.used, k.at)) {
+            Some((AccountUse::Claude(r), at)) => {
+                self.usage.account(r, at);
+            }
+            Some((AccountUse::Codex(mut u), at)) => {
+                u.at = Some(at);
+                self.usage.take(kind, u, at);
+            }
+            None => {}
         }
     }
 

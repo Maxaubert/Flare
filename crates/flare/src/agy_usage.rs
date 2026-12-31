@@ -409,7 +409,7 @@ fn wait_until_done(h: &std::thread::JoinHandle<()>, max: Duration) {
 /// The job object that holds agy and every process it starts, so a timeout ends the whole tree. It has no
 /// kill-on-close: a server agy leaves running after a normal exit is not Flare's to end.
 #[cfg(windows)]
-mod tree {
+pub(crate) mod tree {
     use std::os::windows::io::AsRawHandle;
     use std::process::Child;
 
