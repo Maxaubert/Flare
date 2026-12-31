@@ -126,7 +126,7 @@ also for an account whose last known number is 100 %:
 | No limits yet | the AI answered, but gave no 5-hour or weekly limit |
 | Signed out | the account has no login on this computer |
 | No login to read | Flare found no login it can read, but that does not prove you are signed out (a Codex login can be in your system's keyring) |
-| Login expired, renews when used | a saved Claude login ends after some hours; Claude Code renews it when you use that account again |
+| Login expired, renews when used | the saved Claude login has ended and Flare could not renew it; it tries again after an hour, and Claude Code renews it when you use that account |
 | Login expired | the same for Codex: open Codex with that account to renew it |
 | Login refused | the AI did not accept the login |
 | Busy, asked again later | the AI asked for fewer calls; Flare waits 10 minutes |
@@ -134,8 +134,14 @@ also for an account whose last known number is 100 %:
 | Unexpected answer | the answer was not one Flare knows |
 | Same login | the row has the same email as the account in use or a row above it, so it is not asked twice |
 
-- **Not refreshed.** Flare never renews the login of an account that is not in use, because that could sign out its
-  sessions. So it is normal that a Claude account you have not used today has an expired login here.
+- **Renewed when it has ended** (Windows). A saved Claude login ends after about 8 hours without a session. Flare then
+  starts Claude's own program for a second or two, with no window and no message, and that program renews the login as at
+  the start of any session. It uses none of your limit. Flare does this for the account in use too, only when the login
+  has already ended, and tries again after an hour when it did not work. Codex logins last about 10 days; Flare does not
+  renew those.
+- **After a restart** the last numbers show at once, until the first new answer. The lists show an old number dim; the card
+  does not say how old it is. A limit whose reset time has passed
+  shows no number until then. They are kept in `usage.json` in your Flare profile.
 - **On a Mac** there is no such list for Claude: a login that is not in use can be in the keychain, where Flare does not
   look for it. Codex has the list on a Mac too.
 - **Antigravity** keeps one login on this computer, so it has no list.
@@ -155,7 +161,7 @@ the bar is empty, with a dash. When there is no number, a few words say why:
 | Words | What they mean |
 |---|---|
 | Sign in again (menu), Sign in to see it (Settings) | the account is signed out, its login no longer works, or the AI refused it and the last number is over 5 minutes old |
-| Renews when used | the saved login ran out; the AI's own program renews it when you use the account |
+| Renews when used | the saved login has ended and Flare could not renew it; the AI's own program renews it when you use the account |
 | No weekly limit | the AI answered, but gave no weekly limit |
 | Usage is off (Settings) | you turned off "Usage in the sidebar", or this AI, in Settings > Agents, so Flare asks nothing for this page |
 | Not read on a Mac | a Claude login that is not in use can be in the keychain, where Flare does not look for it |
@@ -190,16 +196,16 @@ Two sources. The newest reading wins, whichever source it came from.
   with one line (below). It is live only while a Claude Code session runs in a Flare tab.
 
 **Your other Claude accounts** (Windows): Flare sends the same request for each of them, with that account's own saved
-login, to show [the limits of all your accounts](#the-limits-of-all-your-accounts). It does so only while the
-popover or the account menu is open for Claude, or while Settings > Accounts shows, one account at a time, every 2
-minutes for each account. Opening one of them on a reading over 30 seconds old asks sooner. With **Switch account at the limit** on (Settings > Accounts), it also asks them every 10
+login, to show [the limits of all your accounts](#the-limits-of-all-your-accounts). While the
+popover or the account menu is open for Claude, or while Settings > Accounts shows, it asks one account at a time, every 2
+minutes for each account. While only the card shows it asks each one every 15 minutes, so the number is there when you look. Opening one of them on a reading over 30 seconds old asks sooner. With **Switch account at the limit** on (Settings > Accounts), it also asks them every 10
 minutes when none of these shows. All share one pace for each account: never twice in 60 seconds, 10 minutes after
 "busy", 5 minutes after a problem with the login. That pace stays with the account when you switch.
-Reading the limits never refreshes or writes a saved login.
+A login that has ended is renewed first by Claude's own program (see above); Flare itself never writes one.
 
-Sent: the token, in that one header, to `api.anthropic.com` only. No redirect is followed. Flare never refreshes the
+Sent: the token, in that one header, to `api.anthropic.com` only. No redirect is followed. Flare itself never refreshes the
 token, never writes your credentials, and never logs, prints or stores the token. If it has expired, Flare does not
-send it: it waits until Claude Code renews it.
+send it: Claude's own program renews it first.
 
 **The endpoint is undocumented.** Anthropic can change or remove it; the popover then says "Unexpected answer".
 
@@ -240,14 +246,14 @@ or effort on the tab's own sidebar row when Settings > Tabs > Second line says s
 - **Login:** `auth.json` in `$CODEX_HOME`, else `~/.codex` (Windows `%USERPROFILE%\.codex`), read-only. Flare uses
   `tokens.access_token` and `tokens.account_id`. It checks the token's own expiry time first and never sends an
   expired token. Flare never refreshes it: open Codex to renew it.
-- **Request:** every 2 minutes while the card shows Codex or Settings > Accounts shows: `GET https://chatgpt.com/backend-api/wham/usage` with
+- **Request:** every 2 minutes while the card shows Codex or Settings > Accounts shows, every 15 minutes while the card shows another AI: `GET https://chatgpt.com/backend-api/wham/usage` with
   `Authorization: Bearer <token>`, `ChatGPT-Account-Id: <account id>` and `User-Agent: flare`. No redirect, 10 s
   timeout. Read: the plan, the 5-hour and weekly windows, the credits balance and any extra model limits.
 - **Without a request:** when the token has expired (or the login is kept in your system's keyring), Flare reads the
   newest limits Codex itself wrote in its session files (`<home>/sessions/**/*.jsonl`, the last 2 MiB of each). These
   can be old; a window whose reset time has passed reads "–". The popover says "Open Codex to refresh its login."
-- **Your other Codex accounts:** the same request, each with the `auth.json` in that account's own folder, only while
-  the popover or the account menu is open for Codex, or while Settings > Accounts shows. The pace is the same as for Claude's other accounts: one at a time, every 2
+- **Your other Codex accounts:** the same request, each with the `auth.json` in that account's own folder, while
+  the popover or the account menu is open for Codex, or while Settings > Accounts shows, and every 15 minutes while the card shows. The pace is the same as for Claude's other accounts: one at a time, every 2
   minutes, never twice in 60 seconds. Flare never refreshes or writes these logins. All Codex accounts share the session
   files, so Flare never takes the numbers in the list of accounts from there: they could be another account's.
 - **The tab shows** when `auth.json` holds a ChatGPT login, or a session file holds limits. An API-key login has no

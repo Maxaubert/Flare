@@ -29,7 +29,9 @@ use crate::codex_usage::CodexReading;
 use crate::pc_stats::{Caps, PcReading, PcSampler, bit};
 use crate::quick_drag::{Drag, GLIDE_MS, Slot};
 use crate::quick_items::{self as qi, AccountNote, CardRow, Facts, Foot, Pick};
-use crate::usage_api::{ApiAnswer, ApiPoller, ClaudeReading, FRESH_S, Failure};
+use crate::usage_api::{
+    ApiAnswer, ApiPoller, BACKGROUND_S, ClaudeReading, EVERY_S, FRESH_S, Failure,
+};
 use crate::usage_feed::{AgentKind, AiUsage};
 use crate::{AppWindow, QuickAccount, QuickAi, QuickLimitLine, QuickPick, QuickRow};
 
@@ -626,6 +628,13 @@ impl AppCtl {
         self.clear_tip();
         if ai != self.quick_ai() {
             set_quickview_provider(&self.prefs, ai.as_str());
+            // Its source ran slowly until now (rule 2217).
+            self.quick_poke_old(&[ai]);
+            let now = crate::usage_feed::unix_now();
+            let at = self.usage.ai(AgentKind::Agy, now).at;
+            if ai == AgentKind::Agy && at.is_none_or(|at| now - at > crate::agy_usage::STALE_S) {
+                self.quick.agy.poke();
+            }
         }
         self.quick_limits_opened();
         self.quick_redraw();
@@ -665,7 +674,11 @@ impl AppCtl {
             self.quick.agy_line_at = Some(now);
             self.quick.agy_note = None;
         }
+        let limits = !usage.limits.is_empty();
         self.usage.take(AgentKind::Agy, usage, now);
+        if limits {
+            self.quick_keep_agy(now);
+        }
         self.quick_keep_plan(AgentKind::Agy, false);
         self.quick_redraw();
     }
@@ -678,6 +691,14 @@ impl AppCtl {
             flare_settings::quick_view::remember_plan(&self.prefs, ai.as_str(), None);
         } else if let Some(p) = plan {
             flare_settings::quick_view::remember_plan(&self.prefs, ai.as_str(), Some(&p));
+        }
+    }
+
+    /// Keeps agy's limits, read at `at`, for the next start (rule 2215).
+    fn quick_keep_agy(&self, at: i64) {
+        if let Some(h) = &self.accounts {
+            let used = self.usage.ai(AgentKind::Agy, at);
+            h.borrow_mut().one_login_seen("agy", used, at);
         }
     }
 
@@ -719,7 +740,11 @@ impl AppCtl {
                 None
             }
             Ok(r) => {
+                let limits = !r.usage.limits.is_empty();
                 self.usage.take(AgentKind::Agy, r.usage, a.at_unix);
+                if limits {
+                    self.quick_keep_agy(a.at_unix);
+                }
                 self.quick_keep_plan(AgentKind::Agy, false);
                 None
             }
@@ -730,20 +755,28 @@ impl AppCtl {
         self.quick_redraw();
     }
 
-    /// Starts the selected AI's source and stops the others (rules 1408, 1464, 1465). agy's runs only while its
-    /// status line is quiet, at once only on a reading over 2 min old.
+    /// Starts the sources of the AIs the card has tabs for: the selected one at its normal pace (rules 1408, 1464,
+    /// 1465), the others slowly, so a press on a tab shows a number at once (rule 2217). agy's runs only while its status
+    /// line is quiet, at once only on a reading over 2 min old.
     fn quick_sources(&mut self, shown: bool, ai: AgentKind, facts: &Facts, ticked: &[&str]) {
         let now = facts.now_unix;
+        let tabs = if shown { self.quick_ais() } else { Vec::new() };
+        let pace = |fast: bool, normal: i64| if fast { normal } else { BACKGROUND_S };
         // Also while switching by itself is on (rule 1733): the usage call is then its reading of the account in use.
         // And while a tab that stopped on a usage limit needs one, to be continued.
-        self.quick.api.set_running(
-            (shown && ai == AgentKind::Claude)
-                || self.accounts_page_reads(AgentKind::Claude)
-                || self.auto_poll
-                || self.auto_msg.asking,
-        );
+        let claude = (shown && ai == AgentKind::Claude)
+            || self.accounts_page_reads(AgentKind::Claude)
+            || self.auto_poll
+            || self.auto_msg.asking;
+        self.quick.api.set_every(pace(claude, EVERY_S));
+        self.quick
+            .api
+            .set_running(claude || tabs.contains(&AgentKind::Claude));
         let codex = (shown && ai == AgentKind::Codex) || self.accounts_page_reads(AgentKind::Codex);
-        self.quick.codex.set_running(codex);
+        self.quick.codex.set_every(pace(codex, EVERY_S));
+        self.quick
+            .codex
+            .set_running(codex || tabs.contains(&AgentKind::Codex));
         let line_fresh = self
             .quick
             .agy_line_at
@@ -757,6 +790,10 @@ impl AppCtl {
         // Settings' Accounts page asks no credits: they start agy in full.
         let credits = shown && ai == AgentKind::Agy && ticked.contains(&"ai.credits");
         self.quick.agy_credits.store(credits, Ordering::Relaxed);
+        self.quick
+            .agy
+            .set_every(pace(agy, crate::agy_usage::EVERY_S));
+        let agy = agy || tabs.contains(&AgentKind::Agy);
         self.quick.agy.set_running_then(agy && !line_fresh, stale);
     }
 
@@ -915,10 +952,10 @@ impl AppCtl {
         self.account_weeks_step();
         self.push_quick_account(app, ai, account_y, facts.usage.plan.as_deref());
         self.push_quick_accounts(app, &facts);
-        // The other accounts are asked only while the popover, the account menu or Settings' Accounts page shows them, one
-        // at a time (rule 1410).
+        // The other accounts are asked at the normal pace while the popover, the account menu or Settings' Accounts page
+        // shows them (rule 1410), slowly while only the card shows (rule 2217), and one at a time.
         let open = self.quick.open || (shown && app.get_quick_account_open());
-        self.account_limits_step(open.then_some(ai));
+        self.account_limits_step(open.then_some(ai), shown);
         if self.quick.pushed.as_ref() == Some(&view) {
             return;
         }

@@ -7,6 +7,7 @@ pub mod agy_question;
 pub mod arm;
 pub mod background;
 pub mod badge;
+pub mod claude_screen;
 pub mod clock;
 pub mod close;
 pub mod codex_question;

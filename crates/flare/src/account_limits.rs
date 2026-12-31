@@ -11,6 +11,7 @@ use crate::usage_feed::{AgentKind, AiUsage, FABLE, NamedLimit, Report, Window};
 #[derive(Clone, Debug, PartialEq)]
 pub enum AccountUse {
     Claude(Report),
+    /// Codex's, and agy's one login's where the last use is kept (rule 2215).
     Codex(AiUsage),
 }
 
