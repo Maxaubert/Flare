@@ -13026,6 +13026,13 @@ talk in it. Held by `a_late_yes_is_no_answer_to_the_next_process_s_question`.
 2077. **A question that ends with its turn is answered with a no when an agent asked it.** Held by
 `an_agent_that_outlives_the_turn_is_not_left_waiting`.
 
+## A chat's tool never runs what lies in the chat's folder, 2026-12-31
+
+2214. **`flare-chat` starts every tool with `NoDefaultCurrentDirectoryInExePath` set (Windows).** A tool from npm is a
+`.cmd` that calls a bare `node`, and cmd.exe looks in the current folder first, which is the chat's own: a `node.cmd` in
+a cloned project would run. It is set in `command` (`run.rs`), so no caller can leave it out. Held by
+`a_tool_never_runs_a_program_that_lies_in_the_chats_folder`.
+
 ## The saved accounts are never written before they are read, 2026-12-30
 
 2212. **Nothing about the accounts is saved before the saved list is loaded.** Until then the list in memory holds the
@@ -13075,3 +13082,18 @@ gone or the AI hidden, nothing is asked. Coming to the front never waits for the
 `a_pace_can_change_and_a_faster_one_never_waits_longer` (`usage_api.rs`), `the_accounts_not_in_use_are_asked_slowly`
 (`accounts_page.rs`), `the_strip_shows_found_ais_and_a_pick_switches_the_source` and
 `the_account_menu_shows_what_is_used_without_a_wait` (`quickview_tests.rs`). Source: the owner, 2026-12-31.
+
+## Claude's full screen, and the mouse with it, survives an early stop, 2026-12-31
+
+2218. **A tab keeps the full screen the person chose for Claude.** Claude Code counts a full-screen start that ended
+within 10 seconds as failed, and after two of them turns full screen off on that computer until its next update, without
+a word in later sessions. On 2026-12-28 Flare restarted for an update and Windows ended the session 5 seconds later, with
+seven Claude tabs coming back. From then on no Claude there asked for the mouse, so a question's options could not be
+clicked; seen from a linked computer it looked like a fault of the link (all of the owner's `remote-press` crumbs said
+`mouse: none`). So a tab's shell gets `CLAUDE_CODE_NO_FLICKER=1`, Claude's own word for "full screen, and do not count
+this start", but only when the `settings.json` of the account it runs under says `"tui": "fullscreen"`, and never over
+`CLAUDE_CODE_NO_FLICKER` or `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN` of the person's own. Measured with Claude 2.1.358:
+with the note `fullscreenAutoDisabled` in its state no mouse mode is asked for, with the variable it is. Native:
+`flare_agent::claude_screen::keep_fullscreen`, `SessionManager::spec_for`. Held by
+`a_tab_keeps_the_full_screen_the_person_chose`, `only_the_word_fullscreen_counts` and
+`a_tabs_shell_gets_the_word_that_keeps_claudes_full_screen`. Source: the owner, 2026-12-31.
