@@ -24,7 +24,8 @@ pub const ARGS: [&str; 1] = ["app-server"];
 const TITLE_MAX: usize = 90;
 
 /// The words that [`Codex::heard`] reads. Any other one is an [`Event::Other`].
-const READ: [&str; 7] = [
+const READ: [&str; 8] = [
+    "account/rateLimits/updated",
     "item/started",
     "item/completed",
     "item/agentMessage/delta",
@@ -147,7 +148,49 @@ pub struct Codex {
     /// All that the session used before this turn, and with its newest answer.
     before: Option<Tokens>,
     total: Option<Tokens>,
+    limits: Limits,
+    /// Why the turn that ends now failed, in Flare's word for it.
+    failed: Option<&'static str>,
     out: Vec<String>,
+}
+
+/// How full the limits of the account are, as Codex says it while it works. Each limit has two windows (hours and a week).
+#[derive(Default)]
+struct Limits {
+    all: HashMap<String, [Option<(f64, i64)>; 2]>,
+    /// The one that was told about last: the model that answers uses it.
+    newest: String,
+}
+
+impl Limits {
+    /// Codex says only what changed: a window that it leaves out is as it was.
+    fn told(&mut self, r: &Value) {
+        if let Some(id) = r["limitId"].as_str() {
+            self.newest = id.to_string();
+        }
+        let has = self.all.entry(self.newest.clone()).or_default();
+        for (had, w) in has.iter_mut().zip([&r["primary"], &r["secondary"]]) {
+            if let (Some(used), Some(at)) = (w["usedPercent"].as_f64(), w["resetsAt"].as_i64()) {
+                *had = Some((used, at));
+            }
+        }
+    }
+
+    /// When the used-up one takes work again, in seconds of the clock. None: Codex did not say.
+    fn resets(&self) -> Option<i64> {
+        let all = self.all.get(&self.newest)?.iter().flatten();
+        let full = all.filter(|(used, _)| *used >= 100.0);
+        full.map(|(_, at)| *at).max()
+    }
+}
+
+/// Codex's own word for why a turn failed, in the words that a tab knows. Never read out of its text.
+fn reason(error: &Value) -> Option<&'static str> {
+    match error["codexErrorInfo"].as_str()? {
+        "usageLimitExceeded" => Some("rate_limit"),
+        "unauthorized" => Some("authentication_failed"),
+        _ => None,
+    }
 }
 
 impl Codex {
@@ -177,6 +220,8 @@ impl Codex {
             gap: false,
             before: None,
             total: None,
+            limits: Limits::default(),
+            failed: None,
             out: Vec::new(),
         }
     }
@@ -310,9 +355,12 @@ impl Codex {
     fn open(&mut self) {
         let mut p = json!({
             "cwd": self.start.folder,
-            "developerInstructions": self.start.instructions,
             "config": self.start.settings(),
         });
+        // An empty text would stand in for the ones in the person's own settings.
+        if !self.start.instructions.is_empty() {
+            p["developerInstructions"] = json!(self.start.instructions);
+        }
         if let Some(m) = &self.model {
             p["model"] = json!(m);
         }
@@ -390,6 +438,12 @@ impl Codex {
             End::Failed(_) => out.extend(left.into_iter().map(|m| Event::Took(m.id))),
         }
         let late = end == End::Done && !dropped.is_empty();
+        let why = self.failed.take();
+        if let (End::Failed(_), Some(why)) = (&end, why) {
+            let resets = self.limits.resets().filter(|_| why == "rate_limit");
+            out.extend(resets.map(Event::Resets));
+            out.push(Event::Why(why.into()));
+        }
         let model = self.model_after(&end);
         out.extend(dropped.into_iter().map(Event::NotTaken));
         out.push(Event::TurnEnd(end));
@@ -434,6 +488,11 @@ impl Codex {
                 let gone = self.waiting.remove(&id).map(|_| Event::AskGone(id));
                 return gone.into_iter().collect();
             }
+            // The account's, so of no thread.
+            "account/rateLimits/updated" => {
+                self.limits.told(&p["rateLimits"]);
+                return Vec::new();
+            }
             _ => {}
         }
         // An agent of its own has a thread of its own: what else it says is that step's business.
@@ -451,6 +510,7 @@ impl Codex {
                 if self.turn.is_some() && turn["id"].as_str() != self.turn.as_deref() {
                     return Vec::new();
                 }
+                self.failed = reason(&turn["error"]);
                 return self.over(match turn["status"].as_str() {
                     Some("completed") => End::Done,
                     Some("interrupted") => End::Stopped,
@@ -544,14 +604,21 @@ impl Codex {
     fn asks(&mut self, id: &Value, method: &str, p: &Value) -> Vec<Event> {
         let pick = |s: &str| json!({"decision": s});
         let (kind, how) = match method {
-            "item/commandExecution/requestApproval" => (
-                command(p),
-                How::Pick(
-                    pick("accept"),
-                    Some(pick("acceptForSession")),
-                    pick("decline"),
-                ),
-            ),
+            "item/commandExecution/requestApproval" => {
+                // A no is always possible. This one ends the turn too, and Codex may offer no other.
+                let no = if !takes(p, "decline") && takes(p, "cancel") {
+                    pick("cancel")
+                } else {
+                    pick("decline")
+                };
+                if !takes(p, "accept") {
+                    self.reply_raw(id, &no);
+                    return vec![Event::Refused(Refusal::Answers)];
+                }
+                let session = takes(p, "acceptForSession").then(|| pick("acceptForSession"));
+                let kind = command(p, session.is_some());
+                (kind, How::Pick(pick("accept"), session, no))
+            }
             "item/fileChange/requestApproval" => {
                 // Of the same thread, and with something in it: a yes for more than once is only for what the person can
                 // read.
@@ -925,7 +992,18 @@ const KNOWN: [&str; 10] = [
     "reason",
 ];
 
-fn command(p: &Value) -> AskKind {
+/// Codex names the decisions "the client may present for this prompt" (its schema, 0.180.0). With no list it takes each
+/// one, as an older Codex does.
+fn takes(p: &Value, decision: &str) -> bool {
+    match &p["availableDecisions"] {
+        Value::Null => true,
+        all => all
+            .as_array()
+            .is_some_and(|a| a.iter().any(|d| d == decision)),
+    }
+}
+
+fn command(p: &Value, session: bool) -> AskKind {
     let mut detail = Vec::new();
     let mut put = |k: &str, v: &Value| {
         if let Some(v) = v.as_str().filter(|v| !v.is_empty()) {
@@ -966,11 +1044,14 @@ fn command(p: &Value) -> AskKind {
         }
         .into(),
         detail,
-        for_chat: vec![match host {
-            Some(h) => format!("Connections to {}", shown(h)),
-            None if p["additionalPermissions"].is_null() => "This same command, again".into(),
-            None => "This same command, again, with the rights shown here".into(),
-        }],
+        for_chat: session
+            .then(|| match host {
+                Some(h) => format!("Connections to {}", shown(h)),
+                None if p["additionalPermissions"].is_null() => "This same command, again".into(),
+                None => "This same command, again, with the rights shown here".into(),
+            })
+            .into_iter()
+            .collect(),
     }
 }
 

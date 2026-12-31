@@ -121,6 +121,9 @@ fn refusal(r: &Refusal) -> String {
             let who = if of.is_empty() { "A tool" } else { of };
             format!("{who} sent a form. The chat cannot show forms, so it got no answer.")
         }
+        Refusal::Answers => {
+            "A command needed an answer that the chat cannot give, so it got a no.".into()
+        }
         Refusal::Model { id, why } => {
             let id = crate::offers::model_name(id);
             format!(
@@ -488,7 +491,7 @@ impl Chat {
                 self.no_asks();
             }
             // For who holds the session (`crate::writer`), and for who ends a quiet process.
-            Event::Gone | Event::Behind(_) | Event::Why(_) => {}
+            Event::Gone | Event::Behind(_) | Event::Why(_) | Event::Resets(_) => {}
         }
     }
 

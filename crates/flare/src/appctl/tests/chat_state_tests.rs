@@ -34,18 +34,18 @@ impl Room {
         self.until(word, |r| r.word(tab) == word);
     }
 
-    fn tip(&self, tab: &str) -> String {
+    pub(super) fn tip(&self, tab: &str) -> String {
         let i = self.w.f.ids().iter().position(|t| t == tab).unwrap();
         self.w.f.row(i).tip.to_string()
     }
 
     /// How many messages of these words the chat has.
-    fn sent(&self, tab: &str, words: &str) -> usize {
+    pub(super) fn sent(&self, tab: &str, words: &str) -> usize {
         let is = |i: &&Item| matches!(i, Item::Mine { text, .. } if text == words);
         self.chat(tab, |c| c.items.iter().filter(is).count())
     }
 
-    fn notes(&self, tab: &str) -> Vec<String> {
+    pub(super) fn notes(&self, tab: &str) -> Vec<String> {
         self.chat(tab, |c| {
             let all = c.items.iter().filter_map(|i| match i {
                 Item::Note(n) => Some(n.clone()),
@@ -55,7 +55,7 @@ impl Room {
         })
     }
 
-    fn limited(&self, tab: &str) {
+    pub(super) fn limited(&self, tab: &str) {
         self.until("the limit", |r| {
             r.w.f.ctl.borrow().hub.failed_kind(tab) == LIMIT
         });
@@ -252,7 +252,7 @@ fn pick_account(r: &Room) {
     });
 }
 
-fn account_room(live: bool) -> Room {
+pub(super) fn account_room(live: bool) -> Room {
     let mut r = window_with_chats();
     if live {
         let clock = Arc::new(AtomicI64::new(1_000_000));

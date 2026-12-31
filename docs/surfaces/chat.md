@@ -103,7 +103,7 @@ job; here `flare_proc` holds it. Its app puts the secrets in Codex's settings it
 
 - **Why a turn failed** comes as `Event::Why` right before its `TurnEnd`: Claude's own word (`rate_limit`,
   `authentication_failed`) from the `error` of its message, else `rate_limit` for a result with `api_error_status` 429. It is
-  never read out of the text. A Codex turn gives none yet.
+  never read out of the text.
 - After a `compact_boundary` and in another session `Usage::context` is not known until the next answer.
 
 ## What was said before: Claude's session file
@@ -135,6 +135,21 @@ file is Claude's: nothing writes to it. [convo.md](convo.md) has more about its 
   is always one: `shell_environment_policy.set.<NAME> = ""` in the thread's settings.
 - Codex counts its questions from 0 in each process. Our id for one also has the talk in it (`codex-<talk>-<id>`), so a late
   yes never answers a question of the next process.
+- **Why a turn failed** is Codex's own `codexErrorInfo`: `usageLimitExceeded` is `rate_limit`, `unauthorized` is
+  `authentication_failed`, any other one says nothing. Right before it comes `Event::Resets` with the second of the clock at
+  which the used-up limit resets, from `account/rateLimits/updated`. That one says only what changed: a window it leaves out
+  is as it was.
+- **When Codex names the answers that it takes** (`availableDecisions`: "Ordered list of decisions the client may present for
+  this prompt", its schema), the chat gives only those. With no list, or null, it takes each one. A yes for the chat is
+  offered only when `acceptForSession` is in the list. With no `decline` there, a no is `cancel`, which ends the turn too.
+  With no `accept` the chat has no yes to give: Codex gets a no at once, and the chat says so (`Refusal::Answers`).
+- **Codex takes any text as its folder and does not look.** The chat opens and answers, and the first command that it runs
+  fails: "The directory name is invalid" (os error 267). That was seen once on 2026-12-27. A test tool had read the folder
+  from a pipe and left a line end behind it. A folder that is gone gives the same error, and so does one with a path of more
+  than 258 characters, also when Windows has long paths on. So `folder::start_folder` looks before each start, and both the
+  process and `thread/start` get what it gives: the system's slashes, none at the end, no `\\?\` before a drive (`codex.cmd`
+  would start in the Windows folder with that). A folder that would be another one without `\\?\` (its name ends with a dot
+  or a space) is refused.
 - A refused model fails its turn, and it would fail each one after it. When the error names the model, the one before is on
   again and `Event::Refused` says so. A model counts as good once a turn with it was done.
 - A skill is `$name` in a message. `offers::said` makes it from `/name`.
@@ -157,8 +172,8 @@ file is Claude's: nothing writes to it. [convo.md](convo.md) has more about its 
 
 - A Claude that runs says its commands itself (`Event::Commands`). Before that, `run::claude_commands` and
   `run::codex_skills` ask in a short process of their own, in the tab's folder, with no message. Give the answer to the chat as
-  `Event::Commands`. Codex never says its skills by itself.
-- The third argument of `claude_commands` says that nobody waits any more. It is asked each 100 ms, and the process ends then.
+  `Event::Commands`. Codex never says its skills by itself, so they are read so also while it runs.
+- The third argument of both says that nobody waits any more. It is asked each 100 ms, and the process ends then.
 - **Ask Claude only in a folder that the person trusts.** `-p` runs the folder's hooks and MCP servers without a question.
   Give `environment` no tab and no control channel for it, or its start hooks speak for the tab.
 - Commands that need a terminal are left out (`HIDDEN` in `offers.rs`). `/clear` and `/init` stay: `/clear` is Claude's own
@@ -180,6 +195,16 @@ stays a terminal. With the same setting the New tab button and Ctrl+T open a cha
 menu opens in a terminal all the same, so there is always a way to a plain one. On a Mac a new tab stays a terminal: the
 window there cannot show a chat yet. The tab has its shell all the same,
 hidden behind the page, and nothing that is typed or sent goes there.
+
+**A chat with Codex** goes the same way, with these differences:
+
+- Nothing opens one yet but the test switch below. A tab that was saved as one comes back as one.
+- Codex names its session itself, so the ticket of a new one is taken at `Event::Ready`. That of an old one is taken before
+  the start. When another Codex has the session open, the chat says so and keeps it (`Lost::Taken`).
+- Trusted is: a yes in Flare before, or one in Claude. Codex's own `trust_level` is not read.
+- Its usage limit has its own time (`Event::Resets`). It never switches Claude's account, never reads Claude's numbers, and
+  "Continue after a usage limit" leaves it alone.
+- "Compact" is refused: Codex has no "/compact".
 
 A chat that is open when the person turns "Chat" off stays one until Flare starts again.
 
@@ -271,7 +296,10 @@ shell, put that folder first in `PATH`, set `FLARE_CHAT_TEST=1` and start a buil
 their name says. `mode` says which model and mode the stand-in was given. It refuses "Auto". With `CLAUDE_CONFIG_DIR` set to a folder for the trial it
 writes a session file there, so a new start of Flare shows the chat again.
 
-Tests: `appctl/tests/chat_run_tests.rs` and `chat_state_tests.rs`, with this test program itself as the agent.
+For Codex: a `codex.cmd` with `@node <repo>\tools\chat-page\codex.mjs %*`, and `FLARE_CHAT_TEST=codex`. Its messages are `run`,
+`which`, `wait`, `long`, `limit`, `folder` and `die`.
+
+Tests: `appctl/tests/chat_run_tests.rs` (Codex: `chat_run_tests/codex.rs`) and `chat_state_tests.rs`, with this test program itself as the agent.
 
 ## Traps
 
@@ -301,6 +329,8 @@ Only read in the published types (Agent SDK 0.3.326, Codex's own schema), and no
 - the `error` and `api_error_status` of a turn that a usage limit ended: no limit was reached for a recording
 - that a running chat uses a new live login on its next request: seen with a stand-in server only
 - whether a no to `elicitation` as a plain error is what Claude expects
+- `codexErrorInfo`, `account/rateLimits/updated` and `availableDecisions` of Codex: from its schema (0.180.0) only. No real
+  question with a list was seen yet
 - Codex's token numbers, its secret questions, and whether its `cacheWriteInputTokens` is a part of `inputTokens`
 - more than one picture in a message, and the size limits
 - Antigravity (`agy acp`): no driver yet

@@ -326,7 +326,11 @@ impl AppCtl {
         let limited: HashSet<Turn> = self
             .session_ids()
             .filter(|id| {
-                self.hub.failed_kind(id) == Some("rate_limit") && self.tab_on_live_login(id)
+                // A chat with another agent says nothing about Claude's account.
+                let chat = self.model.chat_of(id);
+                !chat.is_some_and(|c| c.agent != AgentKind::Claude)
+                    && self.hub.failed_kind(id) == Some("rate_limit")
+                    && self.tab_on_live_login(id)
             })
             .map(|id| (id.to_string(), self.hub.prompt_hooks(id)))
             .collect();

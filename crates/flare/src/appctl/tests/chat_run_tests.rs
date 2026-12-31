@@ -1,6 +1,8 @@
 //! A real chat from start to end: the page (a stand-in for the browser), the window, the engine and a process of its own.
 //! The agent is a stand-in too: this test program, started again as [`stand_in`]. No real one ever runs.
 
+mod codex;
+
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 
@@ -93,6 +95,10 @@ fn stand_in() {
     writeln!(starts, "{}", args.join(" ")).expect("a line");
     // The harness has begun a line of its own.
     println!();
+    if args.last().is_some_and(|a| a == "app-server") {
+        codex::stand_in();
+        std::process::exit(0);
+    }
     let at = args
         .iter()
         .position(|a| a == "--session-id" || a == "--resume");
@@ -287,6 +293,29 @@ pub(super) struct Room {
     slow: Arc<AtomicBool>,
 }
 
+/// As Flare's own end: a test that is over while an agent starts would leave that one behind, suspended for ever, and no
+/// build could write this program again.
+impl Drop for Room {
+    fn drop(&mut self) {
+        let desk = self.w.f.ctl.try_borrow().ok();
+        let desk = desk.and_then(|c| c.chats.as_ref().map(|c| c.desk()));
+        if let Some(runs) = desk.and_then(|d| d.try_borrow().ok().map(|d| d.runs())) {
+            runs.close();
+            runs.wait(LONG); // sync-ok: test code
+        }
+    }
+}
+
+#[test]
+fn a_test_that_ends_leaves_no_agent_behind() {
+    let r = room();
+    r.say(&r.id, "hello");
+    r.until("the start", |r| r.running() == 1);
+    let runs = r.desk().borrow().runs();
+    drop(r);
+    assert_eq!(runs.count(), 0);
+}
+
 pub(super) fn window_with_chats() -> Room {
     #[cfg(target_os = "macos")]
     flare_proc::guard::use_test_entry("appctl::tests::mods_tests::plugin_install::guard_entry")
@@ -303,10 +332,24 @@ pub(super) fn window_with_chats() -> Room {
     f.ctl
         .borrow_mut()
         .set_convo_claude_dir(Some(claude.path().to_path_buf()));
+    let n = lists.clone();
+    let find = move |_: &Path| {
+        let exe = std::env::current_exe().expect("this program");
+        p.load(Ordering::SeqCst).then_some(exe)
+    };
     f.ctl.borrow_mut().set_chats(Outside {
-        find: Arc::new(move |_| {
-            let exe = std::env::current_exe().expect("this program");
-            p.load(Ordering::SeqCst).then_some(exe)
+        find: Arc::new(find.clone()),
+        find_codex: Arc::new(find),
+        list_codex: Arc::new(move |_, _| {
+            n.fetch_add(1, Ordering::SeqCst);
+            Some(Offered {
+                commands: vec![Command {
+                    name: "draw".into(),
+                    about: "Draws".into(),
+                    args: String::new(),
+                }],
+                models: Vec::new(),
+            })
         }),
         trusts: Arc::new(move |_, _, _| t.load(Ordering::SeqCst)),
         args: Arc::new(|own| {

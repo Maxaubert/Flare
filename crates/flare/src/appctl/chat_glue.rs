@@ -398,7 +398,8 @@ mod on {
                 if let Some(c) = &mut self.chats {
                     c.told = true;
                 }
-                if limit {
+                // Codex says it by itself, and Claude's numbers say nothing about it.
+                if limit && !desk.borrow().is_codex(tab) {
                     // For when it resets, if the usage is read now.
                     self.quick.api.poke();
                 }
@@ -431,12 +432,17 @@ mod on {
             let Some(desk) = self.desk() else { return };
             let tabs = desk.borrow().limited();
             for tab in tabs {
-                if !self.report_is_for_active_account(&tab) {
-                    continue;
-                }
-                let model = self.usage.about_of(&tab).and_then(|a| a.model.as_deref());
-                let fable = model.is_some_and(|m| m.to_ascii_lowercase().contains("fable"));
-                let Some(at) = self.usage.spent_until(fable, self.auto_msg.now()) else {
+                let now = self.auto_msg.now();
+                let at = if desk.borrow().is_codex(&tab) {
+                    desk.borrow().resets(&tab).filter(|at| *at > now)
+                } else if self.report_is_for_active_account(&tab) {
+                    let model = self.usage.about_of(&tab).and_then(|a| a.model.as_deref());
+                    let fable = model.is_some_and(|m| m.to_ascii_lowercase().contains("fable"));
+                    self.usage.spent_until(fable, now)
+                } else {
+                    None
+                };
+                let Some(at) = at else {
                     continue;
                 };
                 let words = format!("The usage limit resets at {}.", self.auto_time(at));
@@ -494,7 +500,9 @@ mod on {
                 h.loaded() && h.store().claude.crossed
             });
             if crossed {
-                for id in self.chat_tabs_all() {
+                let mut all = self.chat_tabs_all();
+                all.retain(|id| !desk.borrow().is_codex(id));
+                for id in all {
                     let of = self.tab_claude_account(&id);
                     let hub = self.accounts.as_ref();
                     let lost = hub.is_some_and(|h| !h.borrow().store().claude.knows(&of));

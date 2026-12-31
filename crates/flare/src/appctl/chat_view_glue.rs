@@ -61,7 +61,8 @@ mod on {
     use crate::web_ctl::{WebMsg, WebMsgBox, key_event_for};
     use crate::{AppWindow, window};
 
-    /// Set to `1`: a new tab of the main menu is a chat in the place of a terminal, for a try by hand.
+    /// Set to `1`: a new tab of the main menu is a chat in the place of a terminal, for a try by hand. `codex`: one with
+    /// Codex.
     const TEST_VAR: &str = "FLARE_CHAT_TEST";
 
     /// A question to the system about the window with this handle (None: a window that is not the system's).
@@ -71,6 +72,8 @@ mod on {
     pub struct ChatTabs {
         /// New tabs are chats ([`TEST_VAR`]).
         pub test: bool,
+        /// Who they are with.
+        pub test_agent: AgentKind,
         /// The system's keyboard focus is on the window itself, not on a page in it and not with another app.
         pub window_has_keyboard: AskSystem,
         /// Ctrl is down now, whoever heard it go down.
@@ -100,8 +103,15 @@ mod on {
 
     impl ChatTabs {
         pub fn from_env() -> Self {
+            let set = std::env::var_os(TEST_VAR);
+            let codex = set.as_ref().is_some_and(|v| v == "codex");
             Self {
-                test: std::env::var_os(TEST_VAR).is_some_and(|v| v == "1"),
+                test: codex || set.is_some_and(|v| v == "1"),
+                test_agent: if codex {
+                    AgentKind::Codex
+                } else {
+                    AgentKind::Claude
+                },
                 window_has_keyboard: Rc::new(window_has_keyboard),
                 ctrl_down: Rc::new(ctrl_down),
             }
@@ -114,8 +124,13 @@ mod on {
         /// The tab shows its chat (true: one of Claude's with no session yet) or its terminal, which goes on behind it.
         // For [`TEST_VAR`] and the tests; the switch between the two brings a session along.
         pub(crate) fn set_chat_tab(&mut self, id: &str, on: bool) {
-            let chat = on.then_some(ChatTab {
-                agent: AgentKind::Claude,
+            self.set_chat_tab_of(id, on.then_some(AgentKind::Claude));
+        }
+
+        /// The same with this agent. None: the terminal.
+        pub(crate) fn set_chat_tab_of(&mut self, id: &str, agent: Option<AgentKind>) {
+            let chat = agent.map(|agent| ChatTab {
+                agent,
                 session: None,
             });
             self.set_tab_chat(id, chat);
@@ -143,7 +158,9 @@ mod on {
         /// "New tab", as a button, a menu row and Ctrl+T, when new agent tabs open in Chat (owner, 2026-12-29). Every way that
         /// names a folder, the arrow menu among them, stays a terminal.
         pub(in crate::appctl) fn chat_new_tab(&mut self, id: &str) {
-            if self.chat_tabs.test || self.new_tabs_are_chats() {
+            if self.chat_tabs.test {
+                self.set_chat_tab_of(id, Some(self.chat_tabs.test_agent));
+            } else if self.new_tabs_are_chats() {
                 self.set_chat_tab(id, true);
             }
         }
