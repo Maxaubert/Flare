@@ -1519,11 +1519,14 @@ mod tests {
         f.detach_gpu();
         f.sync();
         kept.borrow_mut().clear();
-        drop(a);
         if kept_for_good {
             eprintln!("only the CPU adapter: its lost device is kept, so there is no next one");
             return;
         }
+        // wgpu lets go of the device a moment later on a busy PC: the recovery waits for that, and so does this.
+        let raw = crate::gpu_recovery::raw_for_test(&a.device);
+        drop(a);
+        crate::gpu_recovery::released_for_test(raw);
         let b = crate::backend::build_prepared_on(plan, false).expect("a new device");
         assert_eq!(
             crate::gpu_recovery::luid_for_test(&b.device),

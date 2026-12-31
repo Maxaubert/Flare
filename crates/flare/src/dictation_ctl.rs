@@ -7336,7 +7336,11 @@ mod page_tests {
 
     #[test]
     fn a_download_uses_nothing_and_only_use_changes_the_model() {
-        let p = page(["a", "b", "c"]);
+        let p = page(["a", "b", "stall"]);
+        // Use while it is on its way does nothing. This one never ends: a fast one may be on disk by the click.
+        assert!(page_button("parakeet-v3", "download"));
+        assert!(page_button("parakeet-v3", "use"));
+        assert!(active_model().is_empty());
         assert!(page_button("base", "download"));
         // Under way until the UI thread takes the finish (not pumped yet). The percentage itself is
         // whatever the download worker has reached: a fast worker is already at 100 on a busy runner.
@@ -7344,9 +7348,6 @@ mod page_tests {
             run_view("base", 5).0.is_some(),
             "the card shows a download under way"
         );
-        // Use while it is on its way does nothing.
-        assert!(page_button("base", "use"));
-        assert!(active_model().is_empty());
         pump_until("the first model", || run_view("base", 5).0.is_none());
         assert_eq!(run_view("base", 5), (None, None));
         let s = page_store().unwrap();

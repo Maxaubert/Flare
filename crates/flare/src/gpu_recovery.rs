@@ -1058,6 +1058,17 @@ pub fn remove_for_test(device: &wgpu::Device) {
 }
 
 #[cfg(test)]
+pub fn raw_for_test(device: &wgpu::Device) -> ID3D12Device {
+    raw_device(device).unwrap()
+}
+
+/// The wait of the recovery's worker.
+#[cfg(test)]
+pub fn released_for_test(raw: ID3D12Device) {
+    wait_until_released(raw);
+}
+
+#[cfg(test)]
 pub fn luid_for_test(device: &wgpu::Device) -> i64 {
     luid(&raw_device(device).unwrap())
 }
