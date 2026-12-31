@@ -525,6 +525,18 @@ impl Room {
         self.page(&json!({"t": what, "chat": self.id, "id": id}));
     }
 
+    /// A mode is picked and a message sent before the agent's word about the mode can come in between, however slow
+    /// this PC is.
+    fn pick_and_say(&self, mode: &str, words: &str) {
+        for m in [
+            json!({"t": "mode", "chat": self.id, "id": mode}),
+            json!({"t": "say", "chat": self.id, "text": words, "files": []}),
+        ] {
+            self.w.fake().chat_says(&m.to_string());
+        }
+        self.w.turn();
+    }
+
     /// The agent has had nothing to do for so long that it ends.
     fn quiet_end(&self) {
         self.later(QUIET_MS + 1);
@@ -1416,8 +1428,7 @@ fn a_mode_that_nobody_said_yes_to_sends_no_message() {
     let r = room();
     // Asking would be looser than a plan mode that is refused.
     r.refuses("plan");
-    r.pick("mode", "plan");
-    r.say(&r.id, "hello");
+    r.pick_and_say("plan", "hello");
     r.failed(&r.id, MODE_NO);
     assert_eq!(r.heard(), ["mode plan"]);
     r.later(30);
@@ -1460,8 +1471,7 @@ fn a_message_after_a_picked_mode_waits_for_the_yes() {
         r.said(&r.id, "unsent").len()
     };
     // The person sends it at once, before anybody knows that this mode is not to be had.
-    r.pick("mode", "plan");
-    r.say(&r.id, "hello");
+    r.pick_and_say("plan", "hello");
     r.until("the message is back", |r| {
         r.chat(&r.id, Chat::state) == State::Idle && unsent(r) == 1
     });
