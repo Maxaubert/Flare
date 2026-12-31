@@ -157,6 +157,7 @@ fn run(program: &Path, job: &Job, works: &dyn Fn() -> bool) -> bool {
     if std::fs::create_dir_all(job.work_dir).is_err() {
         return false;
     }
+    // sync-ok: the usage or accounts worker, never the UI thread
     let mut cmd = Command::new(program);
     cmd.args(ARGS)
         .current_dir(job.work_dir)
