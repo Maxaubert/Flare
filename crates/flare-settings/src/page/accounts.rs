@@ -106,31 +106,31 @@ pub fn checked_text(ago_s: i64) -> String {
     }
 }
 
-/// What is left of an account's weekly limit, as the Weekly limit column and the quick view's account menu draw it.
+/// How much of an account's weekly limit is used, as the Weekly limit column and the quick view's account menu draw it.
 /// The app's `account_week` makes it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WeekLeft {
-    /// The percent left; `None`: no number.
-    pub left: Option<u8>,
+pub struct WeekUsed {
+    /// The percent used; `None`: no number.
+    pub used: Option<u8>,
     /// 0 plain, 1 warn, 2 danger.
     pub tone: i32,
     /// Not a fresh reading: drawn dim, whatever its tone.
     pub dim: bool,
     /// The bar and the ring are drawn (an empty track without a number); else only the words.
     pub meter: bool,
-    /// The menu's words: "74%", or why there is no number.
+    /// The menu's words: "26%", or why there is no number.
     pub short: String,
-    /// The page's words: "74% left", or why there is no number.
+    /// The page's words: "26% used", or why there is no number.
     pub text: String,
     /// The page's second line: "Resets Sat 14:00".
     pub sub: String,
 }
 
 /// No reading yet: the empty track and the dash.
-impl Default for WeekLeft {
+impl Default for WeekUsed {
     fn default() -> Self {
-        WeekLeft {
-            left: None,
+        WeekUsed {
+            used: None,
             tone: 0,
             dim: true,
             meter: true,
@@ -141,12 +141,12 @@ impl Default for WeekLeft {
     }
 }
 
-impl WeekLeft {
+impl WeekUsed {
     /// What a screen reader says of it.
     pub fn spoken(&self) -> String {
-        match self.left {
-            Some(n) if self.dim => format!("{n}% of the weekly limit left, old reading"),
-            Some(n) => format!("{n}% of the weekly limit left"),
+        match self.used {
+            Some(n) if self.dim => format!("{n}% of the weekly limit used, old reading"),
+            Some(n) => format!("{n}% of the weekly limit used"),
             None if self.meter => "Weekly limit not known yet".to_string(),
             None => self.text.clone(),
         }
@@ -154,7 +154,7 @@ impl WeekLeft {
 
     /// What a screen reader says of the page's cell: the second line too.
     pub fn spoken_row(&self) -> String {
-        let waiting = self.left.is_none() && self.meter;
+        let waiting = self.used.is_none() && self.meter;
         if waiting || self.sub.is_empty() {
             self.spoken()
         } else {
@@ -193,8 +193,8 @@ pub struct AccountRow {
     pub failed: String,
     /// No account of this AI is left (rule 1601): the row says so and offers Add account, and nothing else.
     pub empty: bool,
-    /// What is left of its weekly limit.
-    pub week: WeekLeft,
+    /// How much of its weekly limit is used.
+    pub week: WeekUsed,
 }
 
 /// The line of an account whose login changed or is another row's (rule 1606).
@@ -235,7 +235,7 @@ impl AccountRow {
             notice: None,
             failed: String::new(),
             empty: true,
-            week: WeekLeft::default(),
+            week: WeekUsed::default(),
         }
     }
 
@@ -419,7 +419,7 @@ mod tests {
             notice: None,
             failed: String::new(),
             empty: false,
-            week: WeekLeft::default(),
+            week: WeekUsed::default(),
         }
     }
 
@@ -605,27 +605,27 @@ mod tests {
 
     #[test]
     fn the_weekly_limit_is_spoken_in_words() {
-        let mut w = WeekLeft::default();
+        let mut w = WeekUsed::default();
         assert_eq!(w.spoken(), "Weekly limit not known yet");
-        (w.left, w.dim) = (Some(74), false);
-        assert_eq!(w.spoken(), "74% of the weekly limit left");
+        (w.used, w.dim) = (Some(26), false);
+        assert_eq!(w.spoken(), "26% of the weekly limit used");
         w.dim = true;
-        assert_eq!(w.spoken(), "74% of the weekly limit left, old reading");
-        (w.left, w.meter, w.text) = (None, false, "Sign in to see it".into());
+        assert_eq!(w.spoken(), "26% of the weekly limit used, old reading");
+        (w.used, w.meter, w.text) = (None, false, "Sign in to see it".into());
         assert_eq!(w.spoken(), "Sign in to see it");
     }
 
     /// The page's second line is heard too, also under words: what to do, or when it resets.
     #[test]
     fn the_second_line_of_the_weekly_limit_is_spoken_too() {
-        let mut w = WeekLeft::default();
+        let mut w = WeekUsed::default();
         assert_eq!(w.spoken_row(), "Weekly limit not known yet");
-        (w.left, w.dim, w.sub) = (Some(74), false, "Resets Sat 14:00".into());
+        (w.used, w.dim, w.sub) = (Some(26), false, "Resets Sat 14:00".into());
         assert_eq!(
             w.spoken_row(),
-            "74% of the weekly limit left. Resets Sat 14:00"
+            "26% of the weekly limit used. Resets Sat 14:00"
         );
-        (w.left, w.meter, w.text) = (None, false, "Usage is off".into());
+        (w.used, w.meter, w.text) = (None, false, "Usage is off".into());
         w.sub = "Turn it on in Agents".into();
         assert_eq!(w.spoken_row(), "Usage is off. Turn it on in Agents");
     }

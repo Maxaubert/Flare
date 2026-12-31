@@ -726,7 +726,7 @@ pub fn to_slint_machine(m: &flare_settings::page::machines::MachineRow, y: f64, 
 /// AI's name, `vendor` its id (the logo), `state` and `badge` the status, `sub` "Checked N min ago", `button-title`
 /// the status's button, `on` in use, `code` the default avatar's letter, `art` the account's own picture, `testing`
 /// the inline remove question, `placeholder` and `num-text` its words and its red button's, `sub-tip` the line under
-/// the row, `off` no account of the AI left, `week` what is left of its weekly limit.
+/// the row, `off` no account of the AI left, `week` how much of its weekly limit is used.
 pub fn to_slint_account(a: &flare_settings::page::accounts::AccountRow, y: f64, h: f64) -> SetRow {
     // The account's own picture: a 128 px PNG Flare made (rule 1541), kept until a picture changes.
     let art: Vec<slint::Image> = a
@@ -753,7 +753,7 @@ pub fn to_slint_account(a: &flare_settings::page::accounts::AccountRow, y: f64, 
         sub_tip: a.note().into(),
         off: a.empty,
         week: crate::SetWeek {
-            left: a.week.left.map_or(-1, i32::from),
+            used: a.week.used.map_or(-1, i32::from),
             tone: a.week.tone,
             dim: a.week.dim,
             meter: a.week.meter,
@@ -1612,7 +1612,7 @@ impl SettingsCtl {
     fn accounts_effect(&mut self, e: crate::accounts_page::Effect) {
         use crate::accounts_page::Effect;
         match e {
-            // The window hears the limits and gives the page what is left ([`Self::accounts_changed`]).
+            // The window hears the limits and gives the page what is used ([`Self::accounts_changed`]).
             Effect::Nothing | Effect::Limits | Effect::LimitsInUse(_) => {}
             Effect::Redraw => self.rebuild(),
             Effect::Removed(ai, in_use) => {

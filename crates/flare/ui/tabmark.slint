@@ -270,49 +270,63 @@ export component AgentIcon inherits Rectangle {
         : Px.snap(root.ay + (root.rest - root.box-h) / 2);
     property <bool> shut: root.kind == 1 && root.m == 1 && MarkMotion.blink;
 
+    // A turn stays inside a frame that clips (rule 2213). A clipped, rounded parent such as the tab's card is drawn as
+    // one picture sized by everything inside, and Slint 1.18.1 adds up a turned item's bounds in the wrong order: the
+    // picture then began at another part of a pixel in each frame and the tab's text shook. It does not look inside
+    // a frame that clips. reach: the room a turned square's corners need on each side (0.21 of its size), and some.
+    property <bool> turns: root.m == 2 || root.m == 5;
+    property <length> reach: root.turns ? Px.snap(root.size * 0.25) : 0px;
+
     // The agent's mark, in the box the motion squashes and lifts. Each path fills the box
     // (fit: fill; the default contain scales both ways by the smaller), so the hop squashes and stretches.
-    if root.kind >= 1 && root.kind <= 3 : body := Rectangle {
-        width: root.box-w;
-        height: root.box-h;
-        x: root.box-left - root.absolute-position.x;
-        y: root.box-top - root.absolute-position.y;
-        opacity: root.m == 2 ? MarkMotion.fade : root.m == 6 ? MarkMotion.grow-alpha : 1.0;
-        transform-rotation: root.m == 2 ? MarkMotion.spin-fade : root.m == 5 ? MarkMotion.turn : 0deg;
+    if root.kind >= 1 && root.kind <= 3 : Rectangle {
+        x: -root.reach;
+        y: -root.reach;
+        width: root.size + 2 * root.reach;
+        height: root.size + 2 * root.reach;
+        clip: root.turns;
+        body := Rectangle {
+            width: root.box-w;
+            height: root.box-h;
+            x: root.reach + root.box-left - root.absolute-position.x;
+            y: root.reach + root.box-top - root.absolute-position.y;
+            opacity: root.m == 2 ? MarkMotion.fade : root.m == 6 ? MarkMotion.grow-alpha : 1.0;
+            transform-rotation: root.m == 2 ? MarkMotion.spin-fade : root.m == 5 ? MarkMotion.turn : 0deg;
 
-        if root.kind == 1 : Path {
-            width: body.width;
-            height: body.height;
-            fit: fill;
-            viewbox-x: 0.5;
-            viewbox-y: -2.5;
-            viewbox-width: 17;
-            viewbox-height: 17;
-            // H1's blink swaps in Clawd with his eyes shut: one shape, no lid laid over the body to leave a seam.
-            commands: root.shut ? Glyphs.clawd-shut : Glyphs.clawd;
-            fill: root.tint ? root.ink : Theme.clawd;
-        }
-        if root.kind == 2 : Path {
-            width: body.width;
-            height: body.height;
-            fit: fill;
-            viewbox-width: 24;
-            viewbox-height: 24;
-            commands: Glyphs.openai;
-            fill: root.ink;
-        }
-        if root.kind == 3 : Rectangle {
-            for cells[i] in Glyphs.agy : Path {
+            if root.kind == 1 : Path {
                 width: body.width;
                 height: body.height;
                 fit: fill;
-                viewbox-x: -0.5;
-                viewbox-y: -1.5;
-                viewbox-width: 11;
-                viewbox-height: 11;
-                commands: cells;
-                // A1: each path's colour flows along the arch.
-                fill: root.tint ? root.ink.with-alpha(0.55 + i * 0.05) : root.flows ? MarkMotion.agy-flow[i] : Theme.agy[i];
+                viewbox-x: 0.5;
+                viewbox-y: -2.5;
+                viewbox-width: 17;
+                viewbox-height: 17;
+                // H1's blink swaps in Clawd with his eyes shut: one shape, no lid laid over the body to leave a seam.
+                commands: root.shut ? Glyphs.clawd-shut : Glyphs.clawd;
+                fill: root.tint ? root.ink : Theme.clawd;
+            }
+            if root.kind == 2 : Path {
+                width: body.width;
+                height: body.height;
+                fit: fill;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                commands: Glyphs.openai;
+                fill: root.ink;
+            }
+            if root.kind == 3 : Rectangle {
+                for cells[i] in Glyphs.agy : Path {
+                    width: body.width;
+                    height: body.height;
+                    fit: fill;
+                    viewbox-x: -0.5;
+                    viewbox-y: -1.5;
+                    viewbox-width: 11;
+                    viewbox-height: 11;
+                    commands: cells;
+                    // A1: each path's colour flows along the arch.
+                    fill: root.tint ? root.ink.with-alpha(0.55 + i * 0.05) : root.flows ? MarkMotion.agy-flow[i] : Theme.agy[i];
+                }
             }
         }
     }
