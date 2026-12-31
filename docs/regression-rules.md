@@ -190,6 +190,8 @@ Amended 2026-12-25: "Usage limits" also says when the limits of the accounts not
 popover is open and shows that AI, and for "Switch account at the limit"), with each account's own saved login, which is
 never refreshed or changed. "Accounts" names this exception. Held by `the_usage_limits_item_names_the_other_accounts`
 (`crates/flare/tests/privacy.rs`).
+Amended 2026-12-31: The item says that the other accounts are asked every 15 minutes while the card shows too, that a Claude
+login that has ended is renewed by the user's own `claude` program, and that the last limits are kept (rules 2215 to 2217).
 114. **One .ico feeds the app, installer, uninstaller and taskbar; frames are rendered from the full-size artwork.** Native: embed the frames listed in tools/make-icon.py; the window icon is the exe's own. Source: tools/make-icon.py.
 
 ## The e2e
@@ -7046,6 +7048,7 @@ or a tab that stopped on a usage limit needs a reading); at other times no threa
 (tests inject a fetcher); an answer that comes after it stopped is dropped. Held by
 `off_means_no_worker_and_a_restart_keeps_the_floor` (`usage_api.rs`), `the_account_is_asked_only_while_the_card_shows`
 and `a_failed_try_says_why_and_a_late_answer_is_dropped` (`quickview_tests.rs`).
+Amended 2026-12-31: It also runs, every 15 minutes, while the card shows another AI (rule 2217).
 1409. **Claude Code's token is read-only and goes only into one request header.** Flare reads
 `claudeAiOauth.accessToken` (and `expiresAt`) from `<CLAUDE_CONFIG_DIR or ~/.claude>/.credentials.json`, on macOS from
 the keychain item "Claude Code-credentials" first, and never refreshes, writes, logs, prints or stores it. It lives in
@@ -7056,6 +7059,7 @@ variants (no serde or ureq error text is ever formatted, since it can quote the 
 says. An expired token is never sent. Held by `raw_http_traces_never_reach_the_log`,
 `the_token_never_appears_in_any_debug_or_error`, `an_expired_or_missing_login_makes_no_call`,
 `the_token_is_read_unless_missing_or_expired` and `the_request_carries_the_token_only_in_its_header` (`usage_api.rs`).
+Amended 2026-12-31: Still so for Flare itself. A login that has ended is renewed first by Claude's own program (rule 2216).
 
 1410. **The account is asked every 2 minutes at most, backs off, and never twice within 60 s.** At once when switched on
 or when the card appears, then every 120 s; when the popover, the account menu or Settings > Accounts opens and the
@@ -7822,6 +7826,7 @@ never used for it, because all Codex accounts share them and the numbers can be 
 refused login gives the failure. A reading of the account in use that came from the session files is not kept for that
 account either. Held by `a_codex_account_not_in_use_never_reads_the_session_files` (`codex_usage.rs`) and
 `codex_numbers_from_the_session_files_are_never_given_to_an_account` (`quickview_tests.rs`).
+Amended 2026-12-31: It also runs, every 15 minutes, while the card shows another AI (rule 2217).
 
 1465. **`agy usage` runs only while the agy tab or Settings > Accounts shows and its status line is quiet, with no
 window, killed after 20 s.** It runs on the poller's worker at most every 5 min (never twice within 60 s), at once on
@@ -7836,6 +7841,7 @@ may hold the pipe); a timeout ends the whole tree (a job object on Windows). Hel
 `the_fixture_reads_groups_by_id` and `amounts_unknown_groups_and_junk` (`agy_usage.rs`), and
 `an_agy_line_fills_agys_tab_only` (`quickview_tests.rs`, the quiet poller). Not held by a test: the 20 s kill against a
 real hung agy. Source: the spec, 2026-12-10.
+Amended 2026-12-31: It also runs, every 15 minutes, while the card shows another AI (rule 2217).
 
 1466. **The agy hook keeps every other key of agy's settings, is written atomically, and never touches a file that does
 not parse.** Install reads `~/.gemini/antigravity-cli/settings.json` with `preserve_order`, changes only `statusLine`,
@@ -8388,7 +8394,7 @@ email on the left, the ring and the percent used (rule 2210) at the line's right
 left), the ring always at the same place. The check of the account in use sits left of the ring and touches neither it
 nor the email; a long email is cut with "…" before them. The lines are changed in place while the menu is open. Held by
 `the_account_menus_limits_end_at_the_right_edge_clear_of_the_check` (`ui_tests` `quick_view.rs`) at every scale and
-`the_account_menu_asks_and_shows_what_is_used_only_while_it_is_open` (`quickview_tests.rs`), and seen in the images of
+`the_account_menu_shows_what_is_used_without_a_wait` (`quickview_tests.rs`), and seen in the images of
 `screenshots_of_the_account_row_and_menu` (`FLARE_ACCOUNTS_SHOTS`). Source: Max, 2026-12-13, and the owner, 2026-12-29.
 
 1547. **The AI strip's logos are changed in place, never rebuilt.** The card is given to the window again on every tooltip,
@@ -8953,8 +8959,8 @@ Amended 2026-12-25 (audit 475-51): A clock that steps back never holds the reads
 between two switches or the wait after a switch for longer than their own time. Held by
 `a_clock_that_steps_back_holds_nothing_for_longer_than_its_interval`.
 Amended 2026-12-25: An account's use is read through one door, `AccountsIo::usage_of(ai, id)`, with that account's own
-login wherever it is now (its own folder, its parked folder or the live place). It is never refreshed, written or
-logged. A failure says why (`Unread`), and `gone` only when the login is proven absent: no file, or a whole file with no
+login wherever it is now (its own folder, its parked folder or the live place). Flare itself never refreshes, writes
+or logs it (rule 2216). A failure says why (`Unread`), and `gone` only when the login is proven absent: no file, or a whole file with no
 token. A half-written or unreadable file, a Codex login (it can be in the system's keyring) and any Claude login on a
 Mac (it can be in the keychain) are never called gone. The automatic reads keep each account's floor and back-off (rule
 1871); with no account due no call is made, and the decision waits while a Claude account is being asked for the
@@ -10297,7 +10303,7 @@ While a drag runs the block does not change. The card does not change, and no `D
 (`quickview_glue.rs`), `QuickViewPopover` (`quick_view.slint`). Held by the tests in `account_limits.rs`,
 `every_account_gives_its_own_limits_and_state`, `a_twin_is_named_and_a_reading_of_another_login_is_left_out`,
 `a_mac_claude_draws_no_block` (`accounts_page.rs`), `the_popover_shows_every_accounts_limits`,
-`the_accounts_block_goes_when_the_popover_closes_and_nothing_more_is_asked`,
+`the_accounts_block_goes_when_the_popover_closes`,
 `an_answer_during_a_drag_changes_the_block_only_after_it`, `the_card_is_the_same_with_two_accounts`,
 `a_status_line_reading_after_a_failed_try_is_fresh`,
 `codex_numbers_from_the_session_files_are_never_given_to_an_account` (`quickview_tests.rs`),
@@ -10317,7 +10323,7 @@ is dropped. Readings stay in memory. Native: `AccountsHub::limits_step`, `limits
 `the_others_are_asked_only_while_the_popover_is_open_one_at_a_time`, `an_account_skipped_by_its_pace_keeps_its_reading`,
 `two_rows_with_one_login_are_asked_once`, `a_switch_hands_the_pace_over_both_ways`,
 `a_changed_login_drops_the_old_reading` (`accounts_page.rs`),
-`the_account_menu_asks_and_shows_what_is_used_only_while_it_is_open` (`quickview_tests.rs`),
+`the_account_menu_shows_what_is_used_without_a_wait` (`quickview_tests.rs`),
 `the_accounts_page_shows_what_is_used_and_asks_only_while_it_shows` (`ui_tests/settings_live.rs`) and
 `a_held_pace_keeps_its_floor_and_back_off_on_another_clock` (`usage_api.rs`). Source: the owner, 2026-12-25.
 1872. **Pace is words only.** Beside a limit's detail in the quick view's popover: "runs out early" when the used share
@@ -13038,3 +13044,33 @@ of a pixel in each frame and the tab's text shook. Slint does not look inside a 
 round the logo while it turns, with room for its corners. Any other part that turns inside a rounded, clipped card needs
 the same. Native: `AgentIcon` (`ui/tabmark.slint`). Held by `a_turning_logo_moves_nothing_else_in_its_tab`, which draws
 with the GPU renderer. Source: the owner, 2026-12-30.
+
+## The usage is always there, 2026-12-31
+
+2215. **The last use read of every AI and account shows at once after a start.** It is kept in `usage.json` in the profile
+(numbers, names of limits, times and the account's email; never a login) at every good answer, and read before the
+accounts. It keeps its real time, so it is dim as any old reading, and a limit whose reset has passed gives no number
+rather than an invented 0%. The automatic switch never acts on a kept reading: it waits for a new one. A reading of
+another login is not shown. Nothing is written before the file was read. Native: `usage_keep.rs`,
+`AccountsHub::limits_save`, `AppCtl::last_use_shows`. Held by `the_readings_come_back_as_they_were`,
+`what_does_not_read_is_left_out` (`usage_keep.rs`), `the_last_use_is_there_after_a_restart` (`accounts_page.rs`) and
+`the_card_shows_the_last_use_right_after_a_start` (`quickview_tests.rs`). Source: the owner, 2026-12-31.
+
+2216. **A saved Claude login that has ended is renewed by Claude's own program, never by Flare.** The login lasts about 8
+hours without a session, and then no account could be asked. The program is started with no message, no user settings,
+hooks or MCP servers, none of Flare's or Claude's own variables, no window and in an empty folder; it ends when the login
+on disk works. This is for the accounts not in use and for the one in use (the owner's two yeses, 2026-12-31), only when
+the login has ended, one at a time, and never while a switch, a removal or a sign-out moves logins (`claude_renew::hold`,
+taken before `LINKING`). The program gets 20 s, then 10 s to end by itself, since ending it by force in the middle of a
+write can lose the login. After a failure the login is left alone for an hour. One that can no longer be renewed says
+"Sign in again". Not on a Mac, where logins are in the keychain. Held by `a_login_says_when_it_ends`,
+`no_login_or_tab_of_this_flare_reaches_the_program` and `only_an_ended_login_starts_the_program` (`claude_renew.rs`). Not
+held by a test: the real program (tried by hand, 2026-12-31).
+
+2217. **Every AI with a tab and every account is asked while the card shows, slowly.** What is on screen keeps its own pace
+(rules 1410 and 1465); the other AIs and the accounts not in use are asked once at the start and then every 15 minutes
+(`BACKGROUND_S`), so a press on a tab or on the account menu shows a number at once. With the quick view off, the card
+gone or the AI hidden, nothing is asked. Coming to the front never waits for the slow pace. Held by
+`a_pace_can_change_and_a_faster_one_never_waits_longer` (`usage_api.rs`), `the_accounts_not_in_use_are_asked_slowly`
+(`accounts_page.rs`), `the_strip_shows_found_ais_and_a_pick_switches_the_source` and
+`the_account_menu_shows_what_is_used_without_a_wait` (`quickview_tests.rs`). Source: the owner, 2026-12-31.

@@ -167,7 +167,11 @@ impl AppCtl {
             Effect::Added(ai) => self.account_in_use_changed(ai),
             Effect::Removed(ai, in_use) => self.account_removed(ai, in_use),
             Effect::Listed(ai) => self.account_removed(ai, false),
-            Effect::Loaded => self.accounts_loaded(),
+            Effect::Loaded => {
+                self.accounts_loaded();
+                self.last_use_shows();
+            }
+            Effect::LastUse => self.last_use_shows(),
             Effect::SignIn(ai, id) => self.open_sign_in(ai, &id),
             Effect::LiveSwitched {
                 from,
@@ -557,6 +561,33 @@ impl AppCtl {
             AgentKind::Codex => self.quick.codex_note = failed.map(|(f, _)| f),
             AgentKind::Agy => {}
         }
+    }
+
+    /// At start (rule 2215): the card shows what the last run read of each AI's account in use, with its real age, until
+    /// the first answer. Nothing newer is replaced.
+    fn last_use_shows(&mut self) {
+        let Some(hub) = self.accounts.clone() else {
+            return;
+        };
+        let now = crate::usage_feed::unix_now();
+        for kind in flare_agent::kinds::RESUMABLE_AGENTS {
+            if self.usage.ai(kind, now).at.is_some() {
+                continue;
+            }
+            match hub.borrow().last_of_active(kind.as_str()) {
+                Some(k) => match k.used {
+                    AccountUse::Claude(r) => {
+                        self.usage.account(r, k.at);
+                    }
+                    AccountUse::Codex(mut u) => {
+                        u.at = Some(k.at);
+                        self.usage.take(kind, u, k.at);
+                    }
+                },
+                None => continue,
+            }
+        }
+        self.quick_redraw();
     }
 
     /// The account in use of `ai` was asked for the popover, or for the automatic switch, when it came into use, and

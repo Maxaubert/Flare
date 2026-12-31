@@ -57,14 +57,20 @@ impl AppCtl {
     }
 
     /// Asks the next account not in use, one at a time: those of `open`, the AI whose popover or account menu is open,
-    /// and those Settings' Accounts page shows.
-    pub(super) fn account_limits_step(&self, open: Option<AgentKind>) {
+    /// and those Settings' Accounts page shows. While the card shows (`card`) the others are asked too, slowly (rule
+    /// 2217).
+    pub(super) fn account_limits_step(&self, open: Option<AgentKind>, card: bool) {
+        let slow = if card { self.quick_ais() } else { Vec::new() };
         for ai in RESUMABLE_AGENTS {
             let reads = open == Some(ai) || self.accounts_page_reads(ai);
             if let Some(h) = &self.accounts
                 && let Ok(mut h) = h.try_borrow_mut()
             {
-                h.limits_step(ai.as_str(), reads);
+                if !reads && slow.contains(&ai) {
+                    h.limits_step_slow(ai.as_str());
+                } else {
+                    h.limits_step(ai.as_str(), reads);
+                }
             }
         }
     }

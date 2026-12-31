@@ -3833,7 +3833,8 @@ strip). User doc: `docs/quick-view.md`.
 - **Sources.** Claude: the account source as before, plus the plan from the login and the credits from the same answer.
   Codex: `chatgpt.com/backend-api/wham/usage` with Codex's own login, else its session files. agy: `agy usage --json`
   and `/credits` on a worker, and Flare's status line helper in front of the user's own agy status line (installed
-  only when one exists; restored on hide, switch off and uninstall). Each source runs only while its tab shows.
+  only when one exists; restored on hide, switch off and uninstall). Each source runs at its own pace while its tab shows,
+  and every 15 minutes while another tab does (rule 2217).
 - **Settings.** Agents > Quick view: Usage in the sidebar (moved from Claude Code) and one switch per AI. Prefs:
   `flare.quickview.provider`, `flare.quickview.hidden_ais`, `flare.quickview.found_ais` (written by the window).
 - **Tests.** `quick_items.rs`, `usage_feed.rs`, `usage_api.rs`, `codex_usage.rs`, `agy_usage.rs`,
@@ -4421,9 +4422,9 @@ Rules 1870 to 1872. User doc: `docs/quick-view.md`.
 - **Every account.** With two or more Claude or Codex accounts, the quick view's popover starts with each account's 5-hour
   and weekly limit and its reset time, the account in use first. An old or failed reading is dim and says why and how old
   it is. The card does not change. On a Mac there is no such list for Claude.
-- **When Flare asks.** Only while the popover, the account menu or Settings > Accounts
-  shows, one account at a time, with each account's own saved login, never
-  twice in a minute. Flare never renews a login that is not in use, so "Login expired, renews when used" is normal there.
+- **When Flare asks.** One account at a time, with each account's own saved login, never twice in a minute: every 2
+  minutes while the popover, the account menu or Settings > Accounts shows, every 15 minutes while only the card shows.
+  A Claude login that has ended is renewed by Claude's own program first (rule 2216, not on a Mac).
 - **Pace.** Each limit in the popover says "runs out early" or "will last" when Flare can tell from the use so far.
 - **Tests.** `account_limits.rs`, `accounts_page.rs`, `quick_items.rs`, `usage_api.rs`, `codex_usage.rs`,
   `appctl/tests/quickview_tests.rs`, `ui_tests/quick_view.rs`.
@@ -4616,8 +4617,9 @@ User doc: `docs/quick-view.md`.
 - **Colours.** Grey is fine, orange is from 70% used, red is 100%. An old number is dim. The 5-hour limit is in neither
   place.
 - **No number.** A few words say why, such as "Sign in again", "No weekly limit" or "Usage is off".
-- **When Flare asks.** Only while the menu, the popover or the page shows, one account at a time and never twice in a
-  minute. With the usage turned off in Settings > Agents the page asks nothing (rules 2210 and 2211).
+- **When Flare asks.** Every 2 minutes while the menu, the popover or the page shows and every 15 while only the card
+  shows, one account at a time and never twice in a minute.
+- **After a restart** the last numbers of every AI and account show at once, dim until the first new answer (rule 2215). With the usage turned off in Settings > Agents the page asks nothing (rules 2210 and 2211).
 ## A linked computer's agent asks for a browser page: the host's half, 2026-12-29
 
 - **Off for now.** No Flare says yet that it takes such calls, so the agent of a hidden session hears what it always

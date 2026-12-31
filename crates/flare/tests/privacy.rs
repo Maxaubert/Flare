@@ -401,9 +401,11 @@ fn the_usage_limits_item_names_the_other_accounts() {
     let limits = item("Usage limits");
     for part in [
         "also reads the other accounts' limits",
-        "only while the quick view's popover or its account menu is open for that AI, or while Settings > Accounts shows",
+        "while the quick view's popover or its account menu is open for that AI, or while Settings > Accounts shows, and every 15 minutes while the card shows",
         "each with that account's own saved login",
-        "never refreshes or changes that login",
+        "is renewed by your own `claude` program",
+        "Flare never sends or writes that login itself",
+        "kept in your profile (`usage.json`",
     ] {
         assert!(limits.contains(part), "Usage limits lacks: {part}");
     }
