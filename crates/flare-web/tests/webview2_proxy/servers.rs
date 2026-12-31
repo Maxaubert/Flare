@@ -2,6 +2,7 @@
 //! ports beside it, and a small SOCKS5 proxy that leads a port to another one.
 
 use std::collections::BTreeMap;
+use std::hash::{BuildHasher, Hasher, RandomState};
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -84,9 +85,13 @@ fn tls_config() -> rustls::ServerConfig {
 
 /// One free port number, taken for TCP and UDP on both loopback addresses.
 fn bind_all(seen: &Arc<Seen>, who: &'static str, tls: Option<Arc<rustls::ServerConfig>>) -> u16 {
+    // Spread over the numbers below Windows' own range (49152 and up). There it hands out neighbours, and it can hold
+    // back 600 in a row for UDP, so 200 tries one after the other all failed. RandomState is a new number each time.
     for _ in 0..200 {
-        let v4 = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = v4.local_addr().unwrap().port();
+        let port = 20_000 + (RandomState::new().build_hasher().finish() % 25_000) as u16;
+        let Ok(v4) = TcpListener::bind(("127.0.0.1", port)) else {
+            continue;
+        };
         let v6_at: SocketAddr = format!("[::1]:{port}").parse().unwrap();
         let (Ok(v6), Ok(u4), Ok(u6)) = (
             TcpListener::bind(v6_at),

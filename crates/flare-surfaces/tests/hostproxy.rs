@@ -179,7 +179,11 @@ fn try_ask(c: &mut TcpStream, address: &[u8], to: u16) -> Option<u8> {
 /// The proxy closed `c` (or reset it) before `limit`.
 fn closed_within(c: &mut TcpStream, limit: Duration) -> bool {
     let from = Instant::now();
-    c.set_read_timeout(Some(limit)).unwrap();
+    match c.set_read_timeout(Some(limit)) {
+        // macOS answers EINVAL once the other side has closed the connection; a read then never waits.
+        Err(e) if cfg!(target_os = "macos") && e.kind() == io::ErrorKind::InvalidInput => {}
+        set => set.unwrap(),
+    }
     let ended = loop {
         match c.read(&mut [0u8; 64]) {
             Ok(0) => break true,
