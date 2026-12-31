@@ -13112,6 +13112,7 @@ another one is refused, and it is looked at before each start. Held by `a_folder
 
 2144. **A chat test ends its agents and waits for them.** Else a suspended process holds the test program, and the next
 build cannot write it. Held by `a_test_that_ends_leaves_no_agent_behind`.
+
 ## A turning logo moves nothing else in its tab, 2026-12-30
 
 2213. **A logo that turns sits in a frame that clips.** The tab's card is clipped to its round corners, so the GPU
