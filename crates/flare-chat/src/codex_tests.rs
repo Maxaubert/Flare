@@ -130,7 +130,9 @@ fn an_answer_in_pieces_with_a_step_between() {
         [Event::Step {
             id: "e".into(),
             title,
+            kind: Kind::Run,
             input: Input::of(&json!({"command": "dir", "cwd": null})),
+            diffs: Vec::new(),
         }]
     );
     let done = hear(&mut c, "item/completed", step("failed"));
@@ -243,10 +245,12 @@ fn a_turn_that_fails_before_it_took_the_message_is_its_answer() {
 
 #[test]
 fn a_stop_reaches_a_turn_that_has_no_id_yet() {
-    let stopped = [Event::TurnEnd(End::Stopped)];
+    let not = |id: &str| Event::NotTaken(id.into());
+    let stopped = [not("a"), Event::TurnEnd(End::Stopped)];
     let mut c = up();
+    assert!(!c.stop(), "there is nothing to stop");
     c.say("a", "Hi");
-    c.stop();
+    assert!(c.stop());
     c.lines();
     ok(&mut c, &json!({"turn": {"id": "t1"}}));
     let (how, p) = one(&mut c);
@@ -275,12 +279,27 @@ fn a_stop_reaches_a_turn_that_has_no_id_yet() {
         let got = end(&mut c, "completed", &Value::Null);
         assert_eq!(
             got,
-            [Event::TurnEnd(End::Done), Event::TurnEnd(End::Stopped)]
+            [
+                not("b"),
+                Event::TurnEnd(End::Done),
+                Event::TurnEnd(End::Stopped)
+            ]
         );
         assert_eq!(sent(&mut c).len(), 0, "refused: {refused}");
         c.say("c", "Three");
         assert_eq!(one(&mut c).1["clientUserMessageId"], "c");
     }
+
+    // The turn was done: it answered the message it began with, also when Codex never named that one.
+    let mut c = up();
+    c.say("a", "Hi");
+    ok(&mut c, &json!({"turn": {"id": "t1"}}));
+    c.say("b", "Two");
+    c.stop();
+    let got = end(&mut c, "completed", &Value::Null);
+    let ends = [End::Done, End::Stopped].map(Event::TurnEnd);
+    assert_eq!(got[..2], [Event::Took("a".into()), not("b")]);
+    assert_eq!(got[2..], ends);
 
     // Before the session is up.
     let mut c = codex(None);
@@ -293,6 +312,96 @@ fn a_stop_reaches_a_turn_that_has_no_id_yet() {
     let got = ok(&mut c, &json!({"thread": {"id": T}}));
     assert_eq!(got[1..], stopped);
     assert_eq!(sent(&mut c).len(), 0);
+}
+
+#[test]
+fn a_model_that_codex_refuses_is_not_sent_again() {
+    let mut c = in_turn();
+    end(&mut c, "completed", &Value::Null);
+    c.model("nope");
+    c.say("b", "Hi");
+    assert_eq!(one(&mut c).1["model"], "nope");
+    ok(&mut c, &json!({"turn": {"id": "t2"}}));
+    took(&mut c, "b");
+    // Any other failure is no reason to go back.
+    let got = end(&mut c, "failed", &json!({"message": "Limit reached"}));
+    assert_eq!(got, [Event::TurnEnd(End::Failed("Limit reached".into()))]);
+    c.say("d", "Hi");
+    assert_eq!(one(&mut c).1["model"], "nope");
+    let why = "The 'nope' model is not supported.";
+    let got = no(&mut c, why);
+    let refused = Refusal::Model {
+        id: "nope".into(),
+        why: why.into(),
+    };
+    assert_eq!(got.last(), Some(&Event::Refused(refused)));
+    c.say("e", "Hi");
+    assert_eq!(one(&mut c).1["model"], "gpt-6-luna");
+    ok(&mut c, &json!({"turn": {"id": "t3"}}));
+    // Picked while a turn runs: that turn's end says nothing of it.
+    c.model("gpt-6-sol");
+    let done = Event::TurnEnd(End::Done);
+    let got = end(&mut c, "completed", &Value::Null);
+    assert_eq!(got.last(), Some(&done));
+    c.say("f", "Hi");
+    ok(&mut c, &json!({"turn": {"id": "t4"}}));
+    let got = end(&mut c, "completed", &Value::Null);
+    assert_eq!(got[1..], [done, Event::Model("gpt-6-sol".into())]);
+}
+
+#[test]
+fn a_chat_with_the_default_model_goes_back_to_it_by_name() {
+    let mut c = codex(None);
+    (c.model, c.good) = (None, None);
+    c.open();
+    ok(
+        &mut c,
+        &json!({"thread": {"id": T}, "model": "the-default"}),
+    );
+    c.lines();
+    c.model("nope");
+    c.say("a", "Hi");
+    assert_eq!(one(&mut c).1["model"], "nope");
+    no(&mut c, "The 'nope' model is not supported.");
+    c.say("b", "Hi");
+    assert_eq!(one(&mut c).1["model"], "the-default");
+}
+
+#[test]
+fn a_look_at_the_page_is_no_step() {
+    let mut c = in_turn();
+    let call = |tool: &str| json!({"item": {"type": "mcpToolCall", "id": "i", "server": "flare-browser", "tool": tool, "arguments": {}}});
+    assert_eq!(hear(&mut c, "item/started", call("snapshot")), []);
+    assert_eq!(hear(&mut c, "item/started", call("click")).len(), 1);
+}
+
+#[test]
+fn its_skills_come_from_a_short_talk() {
+    let s = Skills::new("C:\\chat");
+    let ask = s
+        .line(r#"{"id":1,"result":{"userAgent":"x"}}"#)
+        .expect("more");
+    let ask: Value = serde_json::from_str(&ask[1]).expect("json");
+    assert_eq!(
+        (&ask["method"], &ask["params"]["cwds"][0]),
+        (&json!("skills/list"), &json!("C:\\chat"))
+    );
+    assert_eq!(s.line(r#"{"method":"x","params":{}}"#), Ok(Vec::new()));
+    assert_eq!(s.line("no json"), Ok(Vec::new()));
+    let r = json!({"id": 2, "result": {"data": [{"cwd": "C:\\chat", "skills": [
+        {"name": "sheet:sheet", "description": "Long words", "enabled": true, "interface": {"shortDescription": "Makes sheets"}},
+        {"name": "off", "description": "No", "enabled": false},
+        {"name": "draw", "description": "Draws"},
+    ]}]}});
+    let c = |n: &str, a: &str| Command {
+        name: n.into(),
+        about: a.into(),
+        args: String::new(),
+    };
+    let all = vec![c("sheet:sheet", "Makes sheets"), c("draw", "Draws")];
+    assert_eq!(s.line(&r.to_string()), Err(Ok(all)));
+    let no = s.line(r#"{"id":2,"error":{"message":"no"}}"#);
+    assert_eq!(no, Err(Err("no".into())));
 }
 
 #[test]
@@ -410,7 +519,7 @@ fn a_command_waits_for_a_yes_and_the_reason_is_not_the_title() {
 fn a_file_change_shows_what_it_changes() {
     let mut c = in_turn();
     let change = json!([{"path": "C:\\chat\\b.txt", "kind": {"type": "add"}, "diff": "hi\n"}]);
-    let item = json!({"item": {"type": "fileChange", "id": "f", "changes": change, "status": "inProgress"}});
+    let item = json!({"item": {"type": "fileChange", "id": "f", "changes": change.clone(), "status": "inProgress"}});
     let e = hear(&mut c, "item/started", item);
     let title = "Write b.txt".to_string();
     assert_eq!(
@@ -418,6 +527,8 @@ fn a_file_change_shows_what_it_changes() {
         [Event::Step {
             id: "f".into(),
             title,
+            kind: Kind::Edit,
+            diffs: of_codex(&change),
             input: Input::of(&json!({"changes": [
                 {"path": "C:\\chat\\b.txt", "kind": {"type": "add"}, "diff": "hi\n"}]})),
         }]
@@ -484,7 +595,7 @@ fn a_server_s_tool_asks_and_a_form_is_not_answered() {
 
     assert_eq!(
         ask(&mut c, &json!(3), how, p(Value::Null, json!({"name": {}}))),
-        []
+        [Event::Refused(Refusal::Form("flare-browser".into()))]
     );
     assert_eq!(sent(&mut c)[0]["result"]["action"], "cancel");
     let got = ask(&mut c, &json!(4), "item/tool/call", json!({}));

@@ -1136,6 +1136,7 @@ impl AppCtl {
             .map(|t| self.move_facts(&t.id))
             .collect();
         self.account_moves.switch(to, &tabs);
+        self.chat_accounts_switch();
         self.account_moves_step();
     }
 
@@ -1262,6 +1263,7 @@ impl AppCtl {
     /// accounts change.
     pub(super) fn account_moves_step(&mut self) {
         self.account_shells_step();
+        self.chat_accounts_step();
         self.account_orphans_step();
         self.account_folders_step();
         if !self.account_moves.active() {
@@ -1350,13 +1352,17 @@ impl AppCtl {
 
     /// Tab `id`'s shell ends and a new one of its kind starts in the tab, in `cwd`, under the accounts `picks` (one not
     /// listed any more gives way to the one in use), resuming `session` (none: a plain shell).
-    fn account_respawn(
+    pub(super) fn account_respawn(
         &mut self,
         id: &str,
         cwd: &str,
         session: Option<&str>,
         picks: &[(String, String)],
     ) {
+        // A chat's session has its writer already: a shell that resumes it would be a second one.
+        if self.is_chat(id) {
+            return;
+        }
         let env = self.restored_account_env(picks);
         if !self.deps.host.respawn_with(id, cwd, session, env) {
             return;

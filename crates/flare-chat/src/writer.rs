@@ -2,7 +2,8 @@
 //!
 //! Two processes on one Claude Code session lose messages with no word about it (measured 2026-12-27, 2.1.358), and
 //! nothing in Claude Code stops them. So inside one Flare a session has one writer, and the next one starts only when the
-//! process of the one before is really gone ([`crate::Event::Closed`], or the end of the terminal's own process):
+//! process of the one before is really gone ([`crate::Event::Gone`], or the end of the terminal's own process). The end of
+//! the chat's talk ([`crate::Event::Closed`]) is not enough: a process that the system cannot end may still write.
 //!
 //! 1. The chat takes the session: [`Take::Wait`], as the terminal has it. The app ends the terminal's process.
 //! 2. That process is gone: [`Writers::gone`] with the terminal's ticket gives the chat's, and only now the chat starts.
@@ -10,6 +11,8 @@
 //! It knows nothing of a tool that runs outside this Flare.
 
 use std::collections::HashMap;
+
+use crate::event::Event;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
@@ -91,6 +94,13 @@ impl Writers {
         };
         (h.side, h.ticket) = (side, ticket);
         Some((side, ticket))
+    }
+
+    /// The chat's process of `ticket` said `e`: [`Writers::gone`], once that is what it means.
+    pub fn heard(&mut self, ticket: Ticket, e: &Event) -> Option<(Side, Ticket)> {
+        matches!(e, Event::Gone)
+            .then(|| self.gone(ticket))
+            .flatten()
     }
 
     /// The one that waits does not want it any more. True when it did wait: the one before keeps the session, but its
@@ -180,6 +190,20 @@ mod tests {
         assert_eq!(w.gone(chat), Some((Side::Terminal, term)));
         assert_eq!(w.gone(term), None);
         assert_eq!(w.who("s"), None);
+    }
+
+    #[test]
+    fn the_end_of_the_talk_does_not_free_the_session() {
+        let mut w = Writers::default();
+        let chat = yours(w.take("s", Side::Chat));
+        let term = waits(w.take("s", Side::Terminal));
+        let closed = Event::Closed {
+            error: Some("It did not end.".into()),
+        };
+        assert_eq!(w.heard(chat, &closed), None);
+        assert!(w.may_write("s", chat) && !w.may_write("s", term));
+        assert_eq!(w.heard(chat, &Event::Gone), Some((Side::Terminal, term)));
+        assert!(w.may_write("s", term));
     }
 
     #[test]

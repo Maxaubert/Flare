@@ -7,6 +7,7 @@ pub mod accounts;
 pub mod actions;
 pub mod agent_prefs;
 pub mod app_icon;
+pub mod chat_prefs;
 pub mod colour_format;
 pub mod copy_rules;
 pub mod drawer;

@@ -2,6 +2,7 @@
 crates/flare-tabs/src/close_flow.rs | #dedacf | M3's default close-question ink, the test value; at run time the dialogs pass the theme's --p-text (chrome_apply::text_ink)
 // M6: the agent marks' fixed colours.
 crates/flare/src/ui_tests/skeleton.rs | #dedacf | a comment naming the theme text ink that the skeleton test's expected pixels are worked out from
+crates/flare/src/appctl/tests/chat_run_tests.rs | #010203 | a test's own colour, set as the accent to see it reach the chat's page
 crates/flare-agent/src/badge.rs | #25242c | the taskbar disc's fill: a fixed dark disc, as Prism Terminal draws it, so it reads on any taskbar; never a theme value
 crates/flare-agent/src/badge.rs | #ffffff | the taskbar disc's count ink, white on the fixed dark disc
 crates/flare-agent/src/icon.rs | #d77757 | Clawd's orange as Claude Code draws it in the terminal: the agent's own colour, never a theme value

@@ -75,6 +75,8 @@ mod live;
 use crate::panel_ctl::PanelCtl;
 
 pub mod arrows;
+#[cfg(any(test, feature = "chat"))]
+pub mod chat;
 pub use arrows::PointReq;
 pub mod dialogs;
 pub use dialogs::PageDialog;
@@ -149,6 +151,27 @@ pub enum WebMsg {
     DiagTick,
     /// Escape reached the page while the person draws an arrow: the draw mode ends.
     DrawCancel,
+    /// The picture of the chat's page, decoded on a worker; none when it never came.
+    #[cfg(any(test, feature = "chat"))]
+    ChatStill {
+        token: u64,
+        image: Option<SharedPixelBuffer<Rgba8Pixel>>,
+    },
+    /// The chat's page had its time to start.
+    #[cfg(any(test, feature = "chat"))]
+    ChatStartOver,
+    /// The chat's page ended, and it is time for a new one.
+    #[cfg(any(test, feature = "chat"))]
+    ChatBack,
+    /// The clipboard of a paste into the chat was read on a worker.
+    #[cfg(any(test, feature = "chat"))]
+    ChatPaste {
+        id: u64,
+        text: String,
+    },
+    /// Something moved the keyboard: the window looks where it belongs (the sync after every message does it).
+    #[cfg(any(test, feature = "chat"))]
+    ChatSettle,
 }
 
 /// A `WebMsg` that can sit in a `UiMsg` (which is `Debug`): it prints its kind only, never an
@@ -165,6 +188,16 @@ impl std::fmt::Debug for WebMsgBox {
             WebMsg::DragSettled => f.write_str("WebMsg::DragSettled"),
             WebMsg::DiagTick => f.write_str("WebMsg::DiagTick"),
             WebMsg::DrawCancel => f.write_str("WebMsg::DrawCancel"),
+            #[cfg(any(test, feature = "chat"))]
+            WebMsg::ChatStill { .. } => f.write_str("WebMsg::ChatStill"),
+            #[cfg(any(test, feature = "chat"))]
+            WebMsg::ChatStartOver => f.write_str("WebMsg::ChatStartOver"),
+            #[cfg(any(test, feature = "chat"))]
+            WebMsg::ChatBack => f.write_str("WebMsg::ChatBack"),
+            #[cfg(any(test, feature = "chat"))]
+            WebMsg::ChatPaste { .. } => f.write_str("WebMsg::ChatPaste"),
+            #[cfg(any(test, feature = "chat"))]
+            WebMsg::ChatSettle => f.write_str("WebMsg::ChatSettle"),
         }
     }
 }
@@ -194,6 +227,12 @@ pub enum WebOut {
     Key(KeyPress),
     /// The page took (true) or gave up (false) the keyboard.
     PageFocus(bool),
+    /// The app took a key from the chat's page.
+    #[cfg(any(test, feature = "chat"))]
+    ChatKey(KeyPress),
+    /// The person clicked in the chat's page: the keys are its, whoever had them.
+    #[cfg(any(test, feature = "chat"))]
+    ChatClicked,
     /// The tab's browser is gone for good (the panel should say so).
     Changed,
     /// The browser for a link the person clicked could not start: the link is the system browser's.
@@ -812,6 +851,9 @@ pub struct WebCtl {
     /// When each tab's page was last opened again by itself after its browser died (the agent's clock), kept apart
     /// from the tab's state, which the reopening replaces (rule 1786).
     reopens: HashMap<String, Vec<u64>>,
+    /// The chat's page in the place of the main grid.
+    #[cfg(any(test, feature = "chat"))]
+    chat: chat::ChatView,
 }
 
 /// The keys WebView2 reports in Win32 virtual-key codes, as the chord table knows them.
@@ -1191,6 +1233,8 @@ impl WebCtl {
             end_engine: end_engine_timed,
             arrows: arrows::Arrows::default(),
             reopens: HashMap::new(),
+            #[cfg(any(test, feature = "chat"))]
+            chat: chat::ChatView::default(),
         }
     }
 
@@ -1269,9 +1313,13 @@ impl WebCtl {
         if self.backend.is_none() {
             let sink = self.sink();
             let filter = self.key_filter();
+            #[cfg(any(test, feature = "chat"))]
+            let chat_filter = self.chat_key_filter();
             let f = self.factory.as_mut()?;
             let mut b = f(sink);
             b.set_key_filter(filter);
+            #[cfg(any(test, feature = "chat"))]
+            b.set_chat_key_filter(chat_filter);
             self.backend = Some(b);
         }
         self.backend.as_mut()
@@ -1291,6 +1339,16 @@ impl WebCtl {
         self.has_focus
     }
 
+    /// Any page of the window has the keyboard: the web panel's or the chat's.
+    pub fn any_focus(&self) -> bool {
+        // Only what the page said: one that was asked and never answers must not hide the window's own loss.
+        #[cfg(any(test, feature = "chat"))]
+        if self.chat_said_focus() {
+            return true;
+        }
+        self.has_focus
+    }
+
     pub fn tab_url(&self, tab: &str) -> Option<&str> {
         self.tabs.get(tab).map(|t| t.url.as_str())
     }
@@ -1300,6 +1358,8 @@ impl WebCtl {
         if !self.tabs.get(tab).is_some_and(|t| t.ready) {
             return false;
         }
+        #[cfg(any(test, feature = "chat"))]
+        self.chat_yields_to_panel(tab);
         match self.backend() {
             Some(b) => {
                 b.focus(tab);
@@ -1311,6 +1371,8 @@ impl WebCtl {
 
     /// The window gets the keyboard back from the page (a click on the terminal, the chord, Escape).
     pub fn release_focus(&mut self, hwnd: Option<isize>) {
+        #[cfg(any(test, feature = "chat"))]
+        self.chat_unfocus(hwnd);
         #[cfg(not(windows))]
         let _ = hwnd;
         if !self.has_focus {
@@ -1364,6 +1426,8 @@ impl WebCtl {
         self.arrows_off();
         self.backgrounds.clear();
         self.bars.clear();
+        #[cfg(any(test, feature = "chat"))]
+        self.chat_ends();
         if let Some(mut b) = self.backend.take() {
             b.close_all();
         }
@@ -2112,6 +2176,10 @@ impl WebCtl {
 
     /// The browser goes when no view of any kind is left in it.
     fn drop_idle_backend(&mut self) {
+        #[cfg(any(test, feature = "chat"))]
+        if !self.chat_idle() {
+            return;
+        }
         if self.tabs.is_empty() && self.backgrounds.is_empty() && self.bars.is_empty() {
             self.backend = None;
         }
@@ -3628,6 +3696,28 @@ impl WebCtl {
                 self.cancel_draw();
                 vec![]
             }
+            #[cfg(any(test, feature = "chat"))]
+            WebMsg::ChatStill { token, image } => {
+                self.on_chat_still(app, token, image);
+                vec![]
+            }
+            #[cfg(any(test, feature = "chat"))]
+            WebMsg::ChatStartOver => {
+                self.on_chat_start_over();
+                vec![]
+            }
+            #[cfg(any(test, feature = "chat"))]
+            WebMsg::ChatBack => {
+                self.on_chat_back();
+                vec![]
+            }
+            #[cfg(any(test, feature = "chat"))]
+            WebMsg::ChatPaste { id, text } => {
+                self.chat_paste_read(id, &text);
+                vec![]
+            }
+            #[cfg(any(test, feature = "chat"))]
+            WebMsg::ChatSettle => vec![],
         }
     }
 
@@ -3643,7 +3733,10 @@ impl WebCtl {
                 };
                 (tab, note, view)
             }
-            WebEvent::View { event, .. } => match &**event {
+            WebEvent::View { slot, event } => match &**event {
+                WebEvent::Note { tab, note } if slot.kind == flare_web::ViewKind::Chat => {
+                    (tab, note, "chat")
+                }
                 WebEvent::Note { tab, note } => (tab, note, "mod"),
                 _ => return,
             },
@@ -3913,6 +4006,12 @@ impl WebCtl {
             // Logged above; any other note changes nothing on screen, whichever view said it.
             WebEvent::Note { .. } => {}
             WebEvent::View { event, .. } if matches!(*event, WebEvent::Note { .. }) => {}
+            // Only the chat's view says it, in a `View` of its slot.
+            WebEvent::ChatMessage { .. } => {}
+            #[cfg(any(test, feature = "chat"))]
+            WebEvent::View { slot, event } if slot.kind == flare_web::ViewKind::Chat => {
+                self.on_chat_event(app, &mut out, *event);
+            }
             WebEvent::View { slot, event } => self.on_view(&mut out, slot, *event),
         }
         out.extend(mod_note);
@@ -4178,6 +4277,13 @@ impl WebCtl {
     /// The page took or lost the keyboard.
     fn on_focus(&mut self, out: &mut Vec<WebOut>, tab: String, has: bool) {
         self.has_focus = has;
+        // Only one page has the keyboard.
+        #[cfg(any(test, feature = "chat"))]
+        if has {
+            self.chat_missed();
+        } else {
+            self.chat_panel_answered();
+        }
         out.push(WebOut::PageFocus(has));
         // The person's click on a page that had no focus gives it the keyboard: that is a
         // takeover too, whatever the mouse poll saw (the agent's own events never move the
@@ -4424,25 +4530,33 @@ impl WebCtl {
     /// Decodes a still on a worker thread; the answer is a `WebMsg::Decoded`.
     fn decode_still(&self, tab: String, token: u64, bytes: Vec<u8>) {
         let post = std::sync::Arc::clone(&self.post);
-        let job = move || {
-            let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
-                .ok()
-                .map(|i| {
-                    let rgba = i.to_rgba8();
-                    SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
-                        rgba.as_raw(),
-                        rgba.width(),
-                        rgba.height(),
-                    )
-                });
+        decode_png("flare-web-still", bytes, move |image| {
             post(UiMsg::Web(WebMsgBox(WebMsg::Decoded { tab, token, image })));
-        };
-        if let Err(e) = std::thread::Builder::new()
-            .name("flare-web-still".into())
-            .spawn(job)
-        {
-            log::warn!("could not start the still decoder: {e}");
-        }
+        });
+    }
+}
+
+/// Decodes a page's still on a worker thread named `name`; `done` runs there with the picture (none: it is no PNG).
+fn decode_png(
+    name: &str,
+    bytes: Vec<u8>,
+    done: impl FnOnce(Option<SharedPixelBuffer<Rgba8Pixel>>) + Send + 'static,
+) {
+    let job = move || {
+        let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
+            .ok()
+            .map(|i| {
+                let rgba = i.to_rgba8();
+                SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
+                    rgba.as_raw(),
+                    rgba.width(),
+                    rgba.height(),
+                )
+            });
+        done(image);
+    };
+    if let Err(e) = std::thread::Builder::new().name(name.into()).spawn(job) {
+        log::warn!("could not start the still decoder: {e}");
     }
 }
 

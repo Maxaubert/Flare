@@ -11,6 +11,7 @@ use flare_term::handle::TermHandle;
 use flare_win::pick::PickWhat;
 
 use super::{AppCtl, UiMsg};
+use crate::agent_send::{CHAT_CANNOT, ChatSend, Typed};
 use crate::ask_agent::NOTE_QUESTION_UP;
 use crate::drop_flow::path_text;
 
@@ -56,7 +57,13 @@ impl AppCtl {
         else {
             return;
         };
-        if self.attach_held(tab, &handle) {
+        // A chat that cannot take files says so before the person picks some.
+        if self.is_chat(tab) {
+            if !self.chat_port.as_ref().is_some_and(|p| p.takes_files()) {
+                self.ask_note(CHAT_CANNOT);
+                return;
+            }
+        } else if self.attach_held(tab, &handle) {
             self.ask_note(NOTE_QUESTION_UP);
             return;
         }
@@ -101,12 +108,15 @@ impl AppCtl {
             log::info!("attach: the tab that asked is gone; nothing is typed");
             return;
         };
+        let paths: Vec<String> = paths.iter().filter_map(|p| path_text(p)).collect();
+        if self.to_chat_said(tab, ChatSend::Files(&paths)).is_some() {
+            return;
+        }
         if self.attach_held(tab, &handle) {
             self.ask_note(NOTE_QUESTION_UP);
             return;
         }
-        let texts = paths.iter().filter_map(|p| path_text(p)).collect();
-        self.term.send_files(tab, &handle, remote, texts);
+        let _ = self.send_to_agent(tab, None, Typed::Files { paths, remote });
         if self.model.active_shell().is_some_and(|t| t.id == tab) {
             self.keys_to_main();
             self.focus_terminal();

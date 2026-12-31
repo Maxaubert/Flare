@@ -60,6 +60,16 @@ impl FirstStart {
         })
     }
 
+    /// The first message, for a start that is no command line.
+    pub fn message(&self) -> Option<&str> {
+        self.message.as_deref()
+    }
+
+    /// It is to be steered from elsewhere too.
+    pub fn remote_control(&self) -> bool {
+        self.name.is_some()
+    }
+
     /// The variables of the start; `quoted` for a Windows program's command line.
     fn env(&self, quoted: bool) -> Vec<(String, String)> {
         let text = |s: &str| if quoted { win_quote(s) } else { s.to_string() };

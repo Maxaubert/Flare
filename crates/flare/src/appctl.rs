@@ -160,6 +160,9 @@ pub enum UiMsg {
     Ctl(CtlRequestBox),
     /// The web panel's browser told the window something, or a still was decoded (Surfaces stage 3).
     Web(WebMsgBox),
+    /// A chat's page, its agent or a feature of Flare's said something (`chat_ctl`).
+    #[cfg(any(test, feature = "chat"))]
+    Chat(crate::chat_ctl::ChatMsgBox),
     /// A transcript tracker's snapshot, or a path clicked in a diff (Surfaces stage 6).
     Convo(ConvoMsgBox),
     /// The window lost the keyboard while it was still the foreground window: asks again once the
@@ -258,6 +261,8 @@ mod ask_glue;
 mod attach_glue;
 mod auto_msg_glue;
 mod bar_glue;
+mod chat_glue;
+mod chat_view_glue;
 mod claude_glue;
 mod device_glue;
 mod drawer_glue;
@@ -279,6 +284,7 @@ mod rc_glue;
 mod remote_files_glue;
 mod remote_glue;
 mod review_glue;
+mod send_glue;
 mod session_list_glue;
 mod session_rows;
 mod session_search_glue;
@@ -747,6 +753,9 @@ pub struct AppCtl {
     agent_view: Rc<dyn AgentView>,
     /// The window has the keyboard focus (a look needs it).
     focused: bool,
+    /// The tabs that show their chat in the place of their terminal.
+    #[cfg(any(test, feature = "chat"))]
+    chat_tabs: chat_view_glue::ChatTabs,
     /// Asks the taskbar to flash its button (a bell rang). The window decides whether anyone is
     /// looking: the real one flashes only while the window is not in front.
     flash: Rc<dyn Fn()>,
@@ -881,6 +890,12 @@ pub struct AppCtl {
     launcher: launcher_glue::LauncherState,
     /// The system's picker of the terminal menu's Attach rows (issue #66). None: the window handed in none.
     pick_attach: Option<attach_glue::PickAttach>,
+    /// The chats of this window, once their code is there: what goes to a chat tab's agent goes to it. Without it, it is
+    /// refused.
+    pub(crate) chat_port: Option<Rc<dyn crate::agent_send::ChatPort>>,
+    /// Those chats themselves. None: a chat tab shows the test page.
+    #[cfg(any(test, feature = "chat"))]
+    chats: Option<chat_glue::Chats>,
     /// The panel had the keys at the last look, so they go back to the terminal when it goes away.
     panel_focus_seen: bool,
     /// The key being handled is one the page's key filter handed back (macOS): it never goes to the page again.
@@ -1261,7 +1276,10 @@ impl AppCtl {
     pub fn new(app: &AppWindow, deps: Deps) -> Rc<RefCell<AppCtl>> {
         let prefs = deps.prefs.clone();
         let now = (deps.clock)();
-        let boot_saved = deps.tabs_store.load(); // sync-ok: startup read of tabs.json
+        let mut boot_saved = deps.tabs_store.load(); // sync-ok: startup read of tabs.json
+        if !crate::chat_gate::chat_usable(&prefs) {
+            boot_saved.all_terminal();
+        }
         let mut model = TabModel::boot(&boot_saved, now);
         // A placeholder comes back to the agent it was saved with: its icon and ring from the first
         // frame.
@@ -1272,7 +1290,8 @@ impl AppCtl {
                 model.set_agent(id, saved.agent);
             }
             // Kept until the tab resumes it, or its Claude names another one (rule 1609).
-            if saved.remote.is_none() && saved.agent == Some(AgentKind::Claude) {
+            // A chat keeps its own.
+            if saved.remote.is_none() && !saved.chat && saved.agent == Some(AgentKind::Claude) {
                 model.keep_session(id, saved.session.as_deref());
             }
         }
@@ -1473,6 +1492,8 @@ impl AppCtl {
             skel_resumed: false,
             agent_view,
             focused: true,
+            #[cfg(any(test, feature = "chat"))]
+            chat_tabs: chat_view_glue::ChatTabs::from_env(),
             dictation: crate::dictation_ctl::DictationKeys,
             flash: Rc::new(|| {}),
             looked: None,
@@ -1535,6 +1556,9 @@ impl AppCtl {
             quiet_reads: quiet_glue::QuietReads::default(),
             launcher: launcher_glue::LauncherState::default(),
             pick_attach: None,
+            chat_port: None,
+            #[cfg(any(test, feature = "chat"))]
+            chats: None,
             panel_focus_seen: false,
             key_from_page: false,
             copy_held: None,
@@ -2195,6 +2219,10 @@ impl AppCtl {
             .page_find_step(false));
         bind!(app, rc, on_panel_web_find_close, |c| c.page_find_close());
         bind!(app, rc, on_overlay_changed, |c| c.web_moved());
+        #[cfg(any(test, feature = "chat"))]
+        bind!(app, rc, on_chat_moved, |c| c.web_moved());
+        #[cfg(any(test, feature = "chat"))]
+        bind!(app, rc, on_chat_again_clicked, |c| c.chat_again());
         // The device panel (issue #248): the pointer, the wheel and the keys over the picture, the header and the
         // setup state's button.
         bind!(
@@ -2330,6 +2358,10 @@ impl AppCtl {
     fn focus_terminal(&mut self) {
         // A worktree that failed behind a question says so now; the sheet then takes the keys.
         self.show_waiting_wtree();
+        // On a tab that shows its chat they are the chat's, never the hidden terminal's.
+        if self.chat_takes_focus() {
+            return;
+        }
         if let Some(app) = self.app() {
             // The page may hold the Windows keyboard focus: take it back, or the terminal types nothing.
             let hwnd = crate::window::hwnd_of(&app);
@@ -2747,6 +2779,7 @@ impl AppCtl {
 
     /// `tabs.json` records an agent only for a present Claude or Codex (never `other`), and for a
     /// tab coming back to one until the hub has seen it.
+    /// A chat tab has its own agent and session, which nothing under its shell changes.
     fn sync_model_agents(&mut self) {
         let ids: Vec<String> = self
             .model
@@ -2754,6 +2787,7 @@ impl AppCtl {
             .tabs
             .iter()
             .filter(|t| t.kind == TabKind::Shell && t.pending.is_none())
+            .filter(|t| self.model.chat_of(&t.id).is_none())
             .chain(self.model.hidden().iter().map(|h| &h.tab))
             .map(|t| t.id.clone())
             .collect();
@@ -2880,6 +2914,9 @@ impl AppCtl {
     /// The window gained or lost the keyboard focus. Coming back is not a look for a mark held while
     /// away (2026-10-21); it still takes down a background tab's mark when that tab is in front.
     pub fn on_focus(&mut self, focused: bool) {
+        if focused {
+            self.chat_window_back();
+        }
         if focused == self.focused {
             return;
         }
@@ -3017,6 +3054,7 @@ impl AppCtl {
             Self::push_rainbow(&app, &self.marks);
         }
         self.apply_font();
+        self.chat_look();
         self.refresh();
     }
 
@@ -3532,6 +3570,9 @@ impl AppCtl {
             if self.model.is_hidden(&s.id) {
                 self.hub.on_hidden_tab(&s.id);
             }
+            if self.is_chat(&s.id) {
+                self.chat_applied(&s.id);
+            }
             // Only an id that passed the check is a resume; the rest is a plain shell.
             let kind = valid_resume(s.resume.as_deref()).map(agent_of_resume);
             self.model.set_agent(&s.id, kind);
@@ -3655,6 +3696,9 @@ impl AppCtl {
         shell: &str,
         front: bool,
     ) -> String {
+        if let Some(id) = self.open_claude_chat(dir, &first, front) {
+            return id;
+        }
         let before = self.model.state.active_id.clone();
         let id = self.model.open_tab(dir);
         if !front && let Some(b) = before {
@@ -3824,7 +3868,8 @@ impl AppCtl {
     pub fn new_tab(&mut self) {
         self.close_menu_quietly();
         let dir = self.new_tab_dir();
-        self.open_folder(&dir);
+        let id = self.open_folder(&dir);
+        self.chat_new_tab(&id);
         self.deps.host.prewarm(&dir);
         self.focus_terminal();
     }
@@ -3883,6 +3928,7 @@ impl AppCtl {
         self.withdraw_toasts();
         self.s7.ends.forget(id);
         self.web.close_tab(id);
+        self.chat_tab_gone(id);
         self.drawer.drop_tab(id);
         // Its fitted conversation view, if any (remote sessions PR 7), and the host's own (rule 1211).
         self.rconvo.forget(id);
@@ -4726,6 +4772,10 @@ impl AppCtl {
             self.drawer_toggle_find();
             return;
         }
+        // The terminal behind a chat is not on screen to search.
+        if self.app().is_some_and(|a| a.get_chat_on()) {
+            return;
+        }
         let Some(front) = self.front_tab() else {
             return;
         };
@@ -4926,6 +4976,7 @@ impl AppCtl {
         self.md_page_fallback(app);
         self.sync_bar_views(app);
         self.sync_web_full();
+        self.chat_sync();
         self.sync_convo();
         let kind = front
             .as_deref()
@@ -4947,6 +4998,8 @@ impl AppCtl {
         if had && !app.get_panel_shown() {
             self.panel_focus_seen = false;
             app.invoke_focus_terminal();
+            // On a chat tab the keys the panel had are the chat's.
+            self.chat_settle();
         }
     }
 
@@ -5823,6 +5876,14 @@ impl AppCtl {
                 }
                 // The tab's own context, for its menu's "Compact" row (rule 1531) and, when chosen, its row's second
                 // line (rule 1819): the quick view is not drawn for it (rule 1418).
+                // A chat's agent says its context and its model to the chat itself: two sources would take turns.
+                let (context, about) = if self.is_chat(&tab) {
+                    let model = crate::usage_feed::WordNews::Keep;
+                    let keep = crate::usage_feed::ContextNews::Keep;
+                    (keep, crate::usage_feed::AboutNews { model, ..about })
+                } else {
+                    (context, about)
+                };
                 self.set_context(&tab, context);
                 // So are its model and effort (rule 1820).
                 self.set_about(&tab, about);
@@ -6324,7 +6385,7 @@ impl AppCtl {
         if self.drawer_has_keys() {
             self.drawer_key_context(ctx)
         } else {
-            ctx
+            self.chat_key_context(ctx)
         }
     }
 
@@ -6452,6 +6513,8 @@ impl AppCtl {
                     KeyOutcome::Slint
                 } else if second {
                     self.drawer_key(ev, &ctx)
+                } else if self.chat_key(ev) {
+                    KeyOutcome::Consumed
                 } else if shell_in_front {
                     self.term_key(ev, &ctx)
                 } else {
@@ -6469,6 +6532,8 @@ impl AppCtl {
             return;
         }
         chords::on_key_up(ev, &mut Target(self));
+        // A held Ctrl+Tab is over: the chat it ended on takes the keys.
+        self.chat_settle();
     }
 
     /// The window lost the keyboard: a Most recent walk ends, tips go, a right-click menu shuts
@@ -6479,7 +6544,7 @@ impl AppCtl {
         // same until Windows has finished it, so that case asks again one turn later.
         match crate::web_ctl::focus_loss(
             self.web.has_backend(),
-            self.web.has_focus(),
+            self.web.any_focus(),
             self.window_is_foreground(),
         ) {
             crate::web_ctl::FocusLoss::Skip => return,
@@ -6552,8 +6617,8 @@ impl AppCtl {
         crate::dictation_ctl::on_press();
         // A press on Flare's own window (the page's window takes its own) is a press away from the page. On a Mac
         // the page is drawn in the window: a press on it keeps the keys there (no blur and focus again).
-        if self.web.has_focus()
-            && let Some(app) = self.app()
+        // `release_focus` does nothing when no page has the keyboard or was asked to take it.
+        if let Some(app) = self.app()
             && !app.get_panel_web_hovered()
         {
             let hwnd = crate::window::hwnd_of(&app);
@@ -6582,7 +6647,11 @@ impl AppCtl {
                 self.drawer_dropped(&path);
             } else if cursor_css.1 >= BAR_H && !over_panel {
                 let front = self.front_tab();
-                {
+                if let Some(id) = self.front_id().filter(|id| self.is_chat(id)) {
+                    let paths: Vec<String> =
+                        crate::drop_flow::path_text(&path).into_iter().collect();
+                    self.to_chat_said(&id, crate::agent_send::ChatSend::Files(&paths));
+                } else {
                     let info = front.as_ref().map(FrontTab::info);
                     self.term.on_dropped(info.as_ref(), &path);
                 }
@@ -6714,6 +6783,7 @@ impl AppCtl {
         }
         // The second shell too, also when the tabs' own grid kept its columns and rows.
         self.sync_drawer();
+        self.chat_look();
         if let Some(app) = self.app() {
             app.window().request_redraw();
         }
@@ -6926,6 +6996,8 @@ impl AppCtl {
         // A name still in its field is kept, as by a press elsewhere.
         self.rename_done();
         self.ended = true;
+        // The chats' agents are told first, so they are gone by the time the shells are.
+        self.chats_close();
         self.staged_on_finish();
         // A remote tab's Preview tunnels end with the app: their ssh is killed now, not left running (rule 1213).
         self.s7.tunnels.clear();
@@ -6973,6 +7045,7 @@ impl AppCtl {
         );
         self.drawer
             .shells_gone(crate::tab_host::QUIT_WAIT.saturating_sub(quit.elapsed()));
+        self.chats_gone(crate::tab_host::QUIT_WAIT.saturating_sub(quit.elapsed()));
         // The shells are gone: the `quit` line is the last line of the log.
         crate::diag_ctl::quit();
     }
@@ -7210,7 +7283,7 @@ impl AppCtl {
                 }
             }
             UiMsg::FocusLostCheck => {
-                if !self.window_is_foreground() && !self.web.has_focus() {
+                if !self.window_is_foreground() && !self.web.any_focus() {
                     self.blur();
                 }
             }
@@ -7230,6 +7303,8 @@ impl AppCtl {
             UiMsg::ToastFailed => self.on_toast_failed(),
             UiMsg::Mods(crate::mods_ctl::ModsMsgBox(m)) => self.on_mods_msg(m),
             UiMsg::Staged(m) => self.on_staged_msg(m),
+            #[cfg(any(test, feature = "chat"))]
+            UiMsg::Chat(m) => self.on_chat_msg(m.0),
             UiMsg::Web(WebMsgBox(m)) => {
                 if let Some(app) = self.app() {
                     // A DevTools answer or a timer turn changes the window's properties only when a
@@ -7434,7 +7509,12 @@ impl AppCtl {
             match ev {
                 HostEvent::Revealed { .. } => changed = true,
                 HostEvent::Cwd { id, path } => {
-                    if !is_unsafe_restore_folder(&path) && self.model.set_cwd(&id, &path) {
+                    // A chat's agent works in the folder its tab was opened with, and its session is found there only:
+                    // the shell behind it moves nothing (a profile may go somewhere as the shell starts).
+                    if !is_unsafe_restore_folder(&path)
+                        && !self.is_chat(&id)
+                        && self.model.set_cwd(&id, &path)
+                    {
                         changed = true;
                     }
                     self.remember_remote_home(&id, &path);
@@ -7705,6 +7785,7 @@ mod tests {
     mod arrow_tests;
     mod ask_tests;
     mod auto_msg_tests;
+    mod chat_tests;
     mod claude_sessions_tests;
     mod folder_window_tests;
     mod open_claude_tests;
@@ -7723,6 +7804,9 @@ mod tests {
         assert!(!timer_steps_slide(true, false, false));
     }
 
+    mod chat_run_tests;
+    mod chat_state_tests;
+    mod chat_view_tests;
     #[cfg(target_os = "macos")]
     mod ctl_socket_tests;
     mod device_input_tests;
@@ -7798,6 +7882,8 @@ mod tests {
         plugin_dir: Option<String>,
         /// The places of saved tabs that are remote tabs on the machine `mac` (rule 1390).
         saved_remote: Vec<usize>,
+        /// The places of saved tabs that are chats.
+        saved_chat: Vec<usize>,
         /// The extra accounts each saved tab ran under, by place (rule 1542); missing places: the default ones.
         saved_accounts: Vec<Vec<(&'static str, &'static str)>>,
     }
@@ -7828,6 +7914,7 @@ mod tests {
                     .iter()
                     .enumerate()
                     .map(|(i, (cwd, agent))| SavedTab {
+                        chat: opts.saved_chat.contains(&i),
                         name: None,
                         accounts: opts
                             .saved_accounts

@@ -41,6 +41,29 @@ pub struct SavedTab {
     /// A local tab only (rule 1542): the extra accounts its shell ran under, as (ai, id) pairs (`claude`, `codex`; an
     /// 8 hex character id). Empty: the default accounts, and the key is left out of the file.
     pub accounts: Vec<(String, String)>,
+    /// A local Claude or Codex tab shown as a chat, not as a terminal. The key is `"view":"chat"`; anything else, and no
+    /// key, is a terminal. An older Flare does not know the key and resumes the agent in the terminal.
+    pub chat: bool,
+}
+
+/// What a chat tab talks to: the chat's own facts, since no agent runs under the tab's shell.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChatTab {
+    pub agent: AgentKind,
+    /// The session (Claude) or thread (Codex) of the chat, a lower-case UUID. None: nothing was sent yet.
+    pub session: Option<String>,
+}
+
+/// The word a chat tab saves under `view`.
+const VIEW_CHAT: &str = "chat";
+
+/// Whether a chat can talk to this agent.
+pub fn can_chat(agent: AgentKind) -> bool {
+    match agent {
+        AgentKind::Claude => true,
+        AgentKind::Codex => true,
+        AgentKind::Agy => false,
+    }
 }
 
 /// The longest name a tab keeps, in characters.
@@ -264,6 +287,15 @@ pub struct SavedTabs {
     pub hidden: Vec<SavedHidden>,
 }
 
+impl SavedTabs {
+    /// Every tab a terminal again: for a Flare that has no chat, or whose Chat setting is off.
+    pub fn all_terminal(&mut self) {
+        for t in &mut self.tabs {
+            t.chat = false;
+        }
+    }
+}
+
 /// Defensive reader: anything not shaped right is an empty strip, never a crash.
 pub fn parse_tabs(raw: &str) -> SavedTabs {
     let Ok(v) = serde_json::from_str::<Value>(raw) else {
@@ -324,12 +356,16 @@ pub fn parse_tabs(raw: &str) -> SavedTabs {
                 .and_then(Value::as_str)
                 .and_then(AgentKind::parse)
                 .filter(|_| !broken_remote);
-            // Only a local Claude tab keeps its session (rule 1286); a file from before the key has none.
+            let chat = remote.is_none()
+                && agent.is_some_and(can_chat)
+                && e.get("view").and_then(Value::as_str) == Some(VIEW_CHAT);
+            // Only a local Claude tab keeps its session (rule 1286), and a chat, which knows its own; a file from before
+            // the key has none.
             let session = e
                 .get("session")
                 .and_then(Value::as_str)
                 .and_then(saved_session)
-                .filter(|_| remote.is_none() && agent == Some(AgentKind::Claude));
+                .filter(|_| remote.is_none() && (chat || agent == Some(AgentKind::Claude)));
             // Only a local tab keeps its accounts (rule 1542): a remote one runs on its host.
             let accounts = if remote.is_none() {
                 parse_accounts(e.get("accounts"))
@@ -337,6 +373,7 @@ pub fn parse_tabs(raw: &str) -> SavedTabs {
                 Vec::new()
             };
             Some(SavedTab {
+                chat,
                 name: e.get("name").and_then(Value::as_str).and_then(tab_name),
                 accounts,
                 cwd: cwd.to_string(),
@@ -365,7 +402,7 @@ pub fn parse_tabs(raw: &str) -> SavedTabs {
 /// key for any tab but a local Claude tab whose session is known (rule 1286). A remote tab is
 /// `{"cwd":..,"agent":..,"remote":{"machine":..,"host_tab":..,"last_seq":n,"open_id":..}}` (`agent` for its icon only,
 /// rule 1390, left out with none; `host_tab` left out until the host answered, `open_id` for a tab that has none).
-/// `name` is last, for any tab the user named.
+/// A chat tab also has `"view":"chat"`. `name` is last, for any tab the user named.
 pub fn tabs_json(s: &SavedTabs) -> String {
     // Written by hand: the key order (cwd, agent, session; tabs, then active) is part of the file shape.
     let quote = |t: &str| Value::String(t.to_string()).to_string();
@@ -401,16 +438,22 @@ pub fn tabs_json(s: &SavedTabs) -> String {
                 let session = t
                     .session
                     .as_deref()
-                    .filter(|_| a == AgentKind::Claude)
+                    .filter(|_| t.chat || a == AgentKind::Claude)
                     .and_then(saved_session)
                     .map(|s| format!(r#","session":{}"#, quote(&s)))
                     .unwrap_or_default();
+                let view = if t.chat && can_chat(a) {
+                    format!(r#","view":{}"#, quote(VIEW_CHAT))
+                } else {
+                    String::new()
+                };
                 format!(
-                    r#"{{"cwd":{},"agent":{}{}{}{}}}"#,
+                    r#"{{"cwd":{},"agent":{}{}{}{}{}}}"#,
                     quote(&t.cwd),
                     quote(a.as_str()),
                     session,
                     accounts_key(&t.accounts),
+                    view,
                     name_key(t.name.as_deref())
                 )
             }
@@ -465,6 +508,8 @@ pub struct RestoredTab {
     pub from: Option<usize>,
     /// Some for a remote tab: it attaches to its host session again (rule 288).
     pub remote: Option<SavedRemote>,
+    /// Some for a chat tab: its shell starts plain (`resume` is None), since the chat is the session's one writer.
+    pub chat: Option<ChatTab>,
 }
 
 /// A hidden session that comes back (rule 1302): hidden, never a strip tab, resumed as a local tab is (rule 1286).
@@ -585,6 +630,24 @@ pub fn plan_restore_in(
         .collect();
     // The sessions handed out so far: two tabs never resume one session.
     let mut taken: HashSet<String> = HashSet::new();
+    // A chat keeps the session it had, unseen by `used`: the chat itself says when it is gone. It never takes another.
+    let mut chats: HashMap<usize, ChatTab> = HashMap::new();
+    for (i, t) in saved.tabs.iter().enumerate() {
+        let Some(agent) = t
+            .agent
+            .filter(|a| t.chat && t.remote.is_none() && can_chat(*a))
+        else {
+            continue;
+        };
+        if !local_folder_ok(&t.cwd, exists) {
+            continue;
+        }
+        let session = t
+            .session
+            .clone()
+            .filter(|s| is_session_id(s) && taken.insert(s.clone()));
+        chats.insert(i, ChatTab { agent, session });
+    }
     let mut resume_of =
         |cwd: &str, agent: Option<AgentKind>, session: Option<&str>, account: Option<&str>| {
             match agent {
@@ -621,13 +684,15 @@ pub fn plan_restore_in(
             active = tabs.len();
         }
         let account = claude_account(&t.accounts).filter(|_| here);
+        let chat = chats.remove(&i);
         let resume = resume_of(
             &t.cwd,
-            t.agent.filter(|_| here),
+            t.agent.filter(|_| here && chat.is_none()),
             t.session.as_deref(),
             account,
         );
         tabs.push(RestoredTab {
+            chat,
             accounts: here.then(|| t.accounts.clone()),
             cwd: t.cwd.clone(),
             resume,
@@ -685,6 +750,7 @@ pub fn with_launch_folders(plan: &mut Restored, folders: &[String]) {
     }
     for f in folders {
         plan.tabs.push(RestoredTab {
+            chat: None,
             accounts: None,
             cwd: f.clone(),
             resume: None,
@@ -784,8 +850,8 @@ pub fn peek_state(saved: &SavedTabs, new_id: &mut dyn FnMut() -> String) -> Boot
             kind: TabKind::Shell,
             cwd: t.cwd.clone(),
             // A remote tab never resumes here: it wears its saved agent's icon (rule 1390) with no loading ring and no
-            // resume skeleton.
-            pending: Some(if t.agent.is_some() && t.remote.is_none() {
+            // resume skeleton. Nor does the shell of a chat tab.
+            pending: Some(if t.agent.is_some() && t.remote.is_none() && !t.chat {
                 Pending::Agent
             } else {
                 Pending::Shell
@@ -814,6 +880,8 @@ pub struct Spawn {
     pub resume: Option<String>,
     /// Some for a remote tab: it attaches to its host session again and is not new work (rule 288).
     pub remote: Option<SavedRemote>,
+    /// As [`RestoredTab::chat`].
+    pub chat: Option<ChatTab>,
 }
 
 /// The settled strip and the shells to start.
@@ -886,6 +954,7 @@ pub fn settle_restore_from(
         }
         by_at.push(Some(id.clone()));
         spawn.push(Spawn {
+            chat: rt.chat.clone(),
             accounts: rt.accounts.clone(),
             id,
             cwd: rt.cwd.clone(),
@@ -957,11 +1026,12 @@ mod tests {
             format!("t{n}")
         }
     }
-    fn all(_: &str) -> bool {
+    pub(super) fn all(_: &str) -> bool {
         true
     }
-    fn st(cwd: &str, agent: Option<AgentKind>) -> SavedTab {
+    pub(super) fn st(cwd: &str, agent: Option<AgentKind>) -> SavedTab {
         SavedTab {
+            chat: false,
             name: None,
             accounts: Vec::new(),
             cwd: cwd.into(),
@@ -972,6 +1042,7 @@ mod tests {
     }
     fn rt(cwd: &str, resume: Option<&str>, from: Option<usize>) -> RestoredTab {
         RestoredTab {
+            chat: None,
             // A saved local tab keeps its own accounts (the default ones here); a launch folder gets those in use.
             accounts: from.map(|_| Vec::new()),
             cwd: cwd.into(),
@@ -1413,8 +1484,9 @@ mod tests {
         assert_eq!(r.tabs, vec![rt("C:\\a", Some(CLAUDE_NEW), Some(0))]);
     }
 
-    fn sst(cwd: &str, session: &str) -> SavedTab {
+    pub(super) fn sst(cwd: &str, session: &str) -> SavedTab {
         SavedTab {
+            chat: false,
             name: None,
             accounts: Vec::new(),
             session: Some(session.into()),
@@ -1472,6 +1544,7 @@ mod tests {
         // A session on a tab that is not Claude is never written.
         let codex = SavedTabs {
             tabs: vec![SavedTab {
+                chat: false,
                 name: None,
                 accounts: Vec::new(),
                 session: Some(USED.into()),
@@ -1819,6 +1892,7 @@ mod tests {
             s.spawn,
             vec![
                 Spawn {
+                    chat: None,
                     accounts: Some(Vec::new()),
                     id: "t1".into(),
                     cwd: "C:\\a".into(),
@@ -1826,6 +1900,7 @@ mod tests {
                     remote: None,
                 },
                 Spawn {
+                    chat: None,
                     accounts: Some(Vec::new()),
                     id: "t3".into(),
                     cwd: "C:\\c".into(),
@@ -1855,6 +1930,7 @@ mod tests {
         assert_eq!(
             s.spawn.last().unwrap(),
             &Spawn {
+                chat: None,
                 accounts: None,
                 id: "new".into(),
                 cwd: "D:\\handed".into(),
@@ -1976,6 +2052,7 @@ mod tests {
     fn a_strip_of_more_than_fifty_tabs_is_saved_and_read_whole() {
         let tabs: Vec<SavedTab> = (0..120)
             .map(|i| SavedTab {
+                chat: false,
                 name: None,
                 accounts: Vec::new(),
                 cwd: format!(r"C:\w{i}"),
@@ -2068,11 +2145,13 @@ mod tests {
 /// Remote sessions PR 3: a remote tab in `tabs.json` and through the restore.
 #[cfg(test)]
 mod remote_tests {
+    use super::tests::{all, sst, st};
     use super::*;
     use crate::tabs::Os;
 
     fn remote_tab(cwd: &str, host_tab: Option<&str>, seq: u64) -> SavedTab {
         SavedTab {
+            chat: false,
             name: None,
             accounts: Vec::new(),
             cwd: cwd.into(),
@@ -2089,6 +2168,7 @@ mod remote_tests {
 
     fn local(cwd: &str) -> SavedTab {
         SavedTab {
+            chat: false,
             name: None,
             accounts: Vec::new(),
             cwd: cwd.into(),
@@ -2319,5 +2399,95 @@ mod remote_tests {
         let tab = &settled.state.tabs[0];
         assert_eq!(tab.kind, TabKind::Shell);
         assert_eq!(tab.remote.as_ref().map(|m| m.id.as_str()), Some("mac"));
+    }
+
+    const CHAT_A: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    const CHAT_B: &str = "1f8fad5b-d9cb-469f-a165-70867728950e";
+
+    #[test]
+    fn the_view_reads_back_and_everything_unknown_is_a_terminal() {
+        let one =
+            |json: &str| parse_tabs(&format!(r#"{{"tabs":[{json}],"active":0}}"#)).tabs[0].clone();
+        let raw =
+            format!(r#"{{"cwd":"C:\\a","agent":"codex","session":"{CHAT_A}","view":"chat"}}"#);
+        let t = one(&raw);
+        assert!(t.chat);
+        assert_eq!(
+            t.session.as_deref(),
+            Some(CHAT_A),
+            "a chat knows its thread"
+        );
+        assert_eq!(
+            tabs_json(&SavedTabs {
+                tabs: vec![t],
+                ..SavedTabs::default()
+            }),
+            format!(r#"{{"tabs":[{raw}],"active":0}}"#)
+        );
+        for json in [
+            r#"{"cwd":"C:\\a","agent":"claude"}"#,
+            r#"{"cwd":"C:\\a","agent":"claude","view":"terminal"}"#,
+            r#"{"cwd":"C:\\a","agent":"claude","view":"later"}"#,
+            r#"{"cwd":"C:\\a","agent":"claude","view":true}"#,
+            r#"{"cwd":"C:\\a","view":"chat"}"#,
+            r#"{"cwd":"C:\\a","agent":"agy","view":"chat"}"#,
+            r#"{"cwd":"/a","agent":"claude","view":"chat","remote":{"machine":"m"}}"#,
+            r#"{"cwd":"C:\\a","agent":"claude","view":"chat","remote":{}}"#,
+        ] {
+            let t = one(json);
+            assert!(!t.chat, "{json}");
+            // And a terminal never writes the key.
+            let back = tabs_json(&SavedTabs {
+                tabs: vec![t],
+                ..SavedTabs::default()
+            });
+            assert!(!back.contains("view"), "{back}");
+        }
+    }
+
+    #[test]
+    fn a_chat_comes_back_with_a_plain_shell_and_its_session_alone() {
+        let chat = |session: &str| SavedTab {
+            chat: true,
+            ..sst(r"C:\a", session)
+        };
+        let saved = SavedTabs {
+            tabs: vec![
+                sst(r"C:\a", CHAT_A),
+                chat(CHAT_A),
+                chat(SESSION_NEW),
+                st(r"C:\a", Some(AgentKind::Claude)),
+            ],
+            ..SavedTabs::default()
+        };
+        let plan = |s: &SavedTabs| {
+            plan_restore(s, &all, &|_| vec![CHAT_A.to_string(), CHAT_B.to_string()])
+        };
+        let r = plan(&saved);
+        let resumes: Vec<_> = r.tabs.iter().map(|t| t.resume.as_deref()).collect();
+        // One writer for a session: the chat has it, so the terminal that saved it too starts anew.
+        assert_eq!(resumes, [Some(CLAUDE_NEW), None, None, Some(CHAT_B)]);
+        let chats: Vec<_> = r
+            .tabs
+            .iter()
+            .map(|t| t.chat.as_ref().map(|c| c.session.as_deref()))
+            .collect();
+        assert_eq!(chats, [None, Some(Some(CHAT_A)), Some(None), None]);
+        // The strip after it says the same again.
+        let mut m = crate::model::TabModel::boot(&saved, 0);
+        assert!(
+            m.loading_ids().len() == 2,
+            "a chat has no resume to wait for"
+        );
+        m.settle(&r);
+        let back: Vec<bool> = m.saved().tabs.iter().map(|t| t.chat).collect();
+        assert_eq!(back, [false, true, true, false]);
+        // With no chat in this Flare the tab is a terminal that resumes its session.
+        let mut off = saved;
+        off.tabs.remove(0);
+        off.all_terminal();
+        let r = plan(&off);
+        assert_eq!(r.tabs[0].resume.as_deref(), Some(CHAT_A));
+        assert!(r.tabs.iter().all(|t| t.chat.is_none()));
     }
 }

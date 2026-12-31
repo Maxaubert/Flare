@@ -2279,3 +2279,79 @@ fn an_answer_to_a_linked_machine_is_refused_when_it_cannot_be_checked() {
     );
     assert_eq!(far.keys().len(), pressed.len() + 3, "one arrow key only");
 }
+
+/// A chat tab: a plugin's typing, message and answer never reach the shell behind it. Refused with a plain reason while no
+/// chat is there to take them; a chat that is there gets a message and an answer, each logged first.
+#[test]
+fn a_plugin_never_types_behind_a_chat() {
+    use crate::agent_send::{CHAT_CANNOT, ChatPort, ChatSend};
+    #[derive(Default)]
+    struct Port(RefCell<Vec<&'static str>>);
+    impl ChatPort for Port {
+        fn send(&self, _: &str, what: ChatSend<'_>) -> Result<(), &'static str> {
+            self.0.borrow_mut().push(match what {
+                ChatSend::Draft(_) => "draft",
+                ChatSend::Message(_) => "message",
+                ChatSend::Answer { digest, .. } => {
+                    assert_eq!(digest, "0123456789abcdef", "what the plugin read");
+                    "answer"
+                }
+                _ => "other",
+            });
+            Ok(())
+        }
+    }
+    let (f, a, _b) = two_tabs();
+    let slot = with_fake(&f);
+    let _w = world(&f, |r| {
+        bare_plugin(r, "bridge", &["input", "tabs", "sessions"])
+    });
+    f.ctl
+        .borrow_mut()
+        .set_plugin_helpers(f.dir.path().join("plugins-logs"), "p".into());
+    turn(&f, "bridge", true);
+    bg_up(&f, &slot, "bridge");
+    let chat = flare_tabs::restore::ChatTab {
+        agent: AgentKind::Claude,
+        session: None,
+    };
+    assert!(f.ctl.borrow_mut().set_tab_chat(&a, Some(chat)));
+    let answer = json!({"tab": a, "id": "q1", "digest": "0123456789abcdef", "kind": "permission",
+        "answer": "allow_once", "tool": "Bash"});
+    let calls = [
+        ("tabs.input", json!({"tab": a, "text": "hi"})),
+        ("tabs.input", json!({"tab": a, "text": "hi", "enter": true})),
+        ("tabs.send", json!({"tab": a, "text": "Run the tests"})),
+        ("tabs.answer", answer),
+    ];
+    let mut n = 0;
+    for (method, p) in &calls {
+        n += 1;
+        let v = spaced_call(&f, &slot, "bridge", n, method, p.clone());
+        assert_eq!(code_of_reply(&v), "unavailable", "{method}: {v}");
+        assert_eq!(v["error"]["message"], CHAT_CANNOT, "{method}: {v}");
+    }
+    assert!(log_lines(&f).is_empty());
+    assert_eq!(
+        refused_lines(&f, "bridge").len(),
+        2,
+        "the send and the answer"
+    );
+    let port = Rc::new(Port::default());
+    f.ctl.borrow_mut().chat_port = Some(port.clone());
+    for (method, p) in &calls {
+        n += 1;
+        let v = spaced_call(&f, &slot, "bridge", n, method, p.clone());
+        assert!(v["result"].is_object(), "{method}: {v}");
+        if *method == "tabs.input" {
+            assert_eq!(v["result"]["enter"], false, "it is not sent: {v}");
+        }
+    }
+    assert_eq!(*port.0.borrow(), ["draft", "draft", "message", "answer"]);
+    assert_eq!(log_lines(&f).len(), 2);
+    for _ in 0..60 {
+        std::thread::sleep(Duration::from_millis(10)); // sync-ok: test code only, an Enter would wait 300 ms
+        f.pump();
+    }
+    assert_eq!(written(&f, "C:\\a"), b"", "no Enter either");
+}

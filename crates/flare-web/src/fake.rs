@@ -6,6 +6,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use flare_surfaces::app::AppSpec;
 use flare_surfaces::hostproxy::Side;
@@ -17,7 +18,7 @@ use crate::backend::{
     ViewFrame, ViewLife, ViewSink, WebBackend, WebEvent,
 };
 use crate::remote::{Computer, RemoteBrowser, side_for};
-use crate::seal::{Seal, plugin_seal};
+use crate::seal::{Seal, chat_seal, plugin_seal};
 
 /// One call the window made.
 #[derive(Clone, Debug, PartialEq)]
@@ -79,6 +80,15 @@ pub enum Call {
         bounds: PhysRect,
         visible: bool,
     },
+    /// The chat's view was asked for.
+    OpenChat {
+        bounds: PhysRect,
+        visible: bool,
+    },
+    /// The chat's page got the keyboard.
+    FocusView(Slot),
+    /// A still of the chat's page.
+    CaptureView(Slot, u64),
     ViewBounds(Slot, PhysRect),
     ViewVisible(Slot, bool),
     CloseView(Slot),
@@ -128,6 +138,13 @@ pub struct FakeState {
     /// When set, a still is never answered (a page that is hung).
     pub still_silent: bool,
     pub filter: Option<KeyFilter>,
+    pub chat_filter: Option<KeyFilter>,
+    /// The document the chat's view was opened with last.
+    pub chat_doc: Option<Arc<str>>,
+    /// When set, this backend has no chat (the Mac's, for now).
+    pub no_chat: bool,
+    /// When set, the chat's view is made but the browser does not say so yet (an engine that starts).
+    pub chat_starting: bool,
     /// Answers a DevTools call at once with this (else the call stays unanswered, like a hung page).
     pub cdp: Option<CdpResponder>,
     /// When set, the fake draws off screen (as the macOS backend does): every view's picture is this one.
@@ -171,6 +188,29 @@ impl FakeWeb {
     /// Plays the browser: tells the window something.
     pub fn say(&self, e: WebEvent) {
         (self.sink)(e);
+    }
+
+    /// Plays the chat's page posting `json`: the window hears it only when it passes the rule the hosts share.
+    pub fn chat_says(&self, json: &str) {
+        self.chat_says_from(flare_surfaces::chatview::URL, json);
+    }
+
+    /// As [`FakeWeb::chat_says`], from a page at `source`.
+    pub fn chat_says_from(&self, source: &str, json: &str) {
+        let sink = self.view_sink(&Slot::chat());
+        if let Some(sink) = sink
+            && flare_surfaces::chatview::message_ok(source, json)
+        {
+            let json = json.to_string();
+            sink.send(|_| WebEvent::ChatMessage { json });
+        }
+    }
+
+    /// Plays an event of the chat's view.
+    pub fn chat_event(&self, make: impl FnOnce(String) -> WebEvent) {
+        if let Some(sink) = self.view_sink(&Slot::chat()) {
+            sink.send(make);
+        }
     }
 
     pub fn calls(&self) -> Vec<Call> {
@@ -372,6 +412,78 @@ impl WebBackend for FakeWeb {
         events.send(|tab| WebEvent::Ready { tab });
     }
 
+    fn open_chat(&mut self, doc: Arc<str>, bounds: PhysRect, visible: bool) -> bool {
+        let slot = Slot::chat();
+        let mut s = self.state.borrow_mut();
+        if s.no_chat {
+            return false;
+        }
+        s.calls.push(Call::OpenChat { bounds, visible });
+        s.chat_doc = Some(doc);
+        if let Some((why, missing_runtime)) = s.fail.clone() {
+            drop(s);
+            ViewSink::new(&self.sink, &slot).send(|tab| WebEvent::Failed {
+                tab,
+                why,
+                missing_runtime,
+            });
+            return true;
+        }
+        if !s.views.contains_key(&slot) {
+            s.born(&slot);
+        }
+        let app = flare_surfaces::chatview::spec();
+        s.views.insert(
+            slot.clone(),
+            FakeView {
+                url: app.url.clone(),
+                app: Some(app),
+                bounds,
+                visible,
+                seal: Some(chat_seal()),
+                remote: None,
+                page: PageAsk::default(),
+            },
+        );
+        let starting = s.chat_starting;
+        drop(s);
+        if !starting {
+            self.chat_event(|tab| WebEvent::Ready { tab });
+        }
+        true
+    }
+
+    fn focus_view(&mut self, slot: &Slot) {
+        if slot.is_panel() {
+            self.focus(&slot.owner);
+        } else {
+            self.state
+                .borrow_mut()
+                .calls
+                .push(Call::FocusView(slot.clone()));
+        }
+    }
+
+    fn capture_view(&mut self, slot: &Slot, token: u64) {
+        if slot.is_panel() {
+            self.capture_still(&slot.owner, token);
+            return;
+        }
+        let png = {
+            let mut s = self.state.borrow_mut();
+            s.calls.push(Call::CaptureView(slot.clone(), token));
+            if s.still_silent {
+                return;
+            }
+            s.still.clone()
+        };
+        ViewSink::new(&self.sink, slot).send(|tab| WebEvent::Still { tab, token, png });
+    }
+
+    fn set_chat_key_filter(&mut self, filter: KeyFilter) {
+        self.state.borrow_mut().chat_filter = Some(filter);
+    }
+
     fn navigate(&mut self, tab: &str, url: &str) {
         let mut s = self.state.borrow_mut();
         s.calls.push(Call::Navigate(tab.into(), url.into()));
@@ -561,11 +673,12 @@ impl WebBackend for FakeWeb {
 
     fn post_to_view(&mut self, slot: &Slot, json: &str) {
         let mut s = self.state.borrow_mut();
-        // Only a mod's view has a bridge.
-        if s.views
-            .get(slot)
-            .is_some_and(|v| v.app.as_ref().is_some_and(|a| a.module.is_some()))
-        {
+        // Only a mod's view has a bridge, and the chat a channel.
+        if s.views.get(slot).is_some_and(|v| {
+            v.app
+                .as_ref()
+                .is_some_and(|a| a.module.is_some() || flare_surfaces::chatview::is_chat(a))
+        }) {
             s.calls.push(if slot.is_panel() {
                 Call::Post(slot.owner.clone(), json.into())
             } else {
@@ -668,6 +781,8 @@ impl WebBackend for FakeWeb {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
     use super::*;
     use crate::remote::tests::browser;
 
@@ -688,5 +803,54 @@ mod tests {
         assert_eq!(web.computer_of("t"), Some(b));
         web.open("t", own, at, true);
         assert_eq!(web.computer_of("t"), None);
+    }
+
+    fn with_sink() -> (FakeWeb, Arc<Mutex<Vec<String>>>) {
+        let said: Arc<Mutex<Vec<String>>> = Arc::default();
+        let keep = Arc::clone(&said);
+        let fake = FakeWeb::new(Arc::new(move |e| {
+            let line = match e {
+                WebEvent::View { slot, event } => match *event {
+                    WebEvent::ChatMessage { json } => format!("{}:{json}", slot.kind.name()),
+                    other => format!("{}:{}", slot.kind.name(), other.kind()),
+                },
+                other => other.kind().to_string(),
+            };
+            keep.lock().unwrap().push(line);
+        }));
+        (fake, said)
+    }
+
+    #[test]
+    fn the_chat_speaks_both_ways_and_only_from_its_own_page() {
+        let (mut fake, said) = with_sink();
+        fake.post_to_view(&Slot::chat(), "{}");
+        assert!(fake.calls().is_empty(), "no page yet");
+        assert!(fake.open_chat("<p>x</p>".into(), PhysRect::default(), true));
+        fake.post_to_view(&Slot::chat(), "{}");
+        assert_eq!(
+            fake.calls().last(),
+            Some(&Call::PostView(Slot::chat(), "{}".into()))
+        );
+        fake.chat_says("1");
+        fake.chat_says_from("https://example.com/", "2");
+        fake.chat_says(&"a".repeat(flare_surfaces::chatview::MESSAGE_MAX + 1));
+        assert_eq!(*said.lock().unwrap(), ["chat:Ready", "chat:1"]);
+        // A closed page is heard by no one.
+        let late = fake.view_sink(&Slot::chat()).unwrap();
+        fake.close_view(&Slot::chat());
+        late.send(|_| WebEvent::ChatMessage { json: "3".into() });
+        assert_eq!(said.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn the_chats_view_has_the_chats_walls_and_a_private_profile() {
+        let (mut fake, _) = with_sink();
+        fake.open_chat("x".into(), PhysRect::default(), true);
+        let v = fake.view(&Slot::chat()).unwrap();
+        assert_eq!(v.seal, Some(chat_seal()));
+        assert!(v.app.is_some_and(|a| !a.allow_network));
+        let p = fake.probe_view(&Slot::chat()).unwrap();
+        assert!(p.private && !p.autofill);
     }
 }

@@ -1130,6 +1130,7 @@ impl AppCtl {
             }
         });
         self.quick_redraw();
+        self.chat_limits();
         // The account switch reads the answer first, then a stopped tab (never the other way round). With every tab
         // stopped nothing else wakes the window for either.
         if self.auto_poll || self.auto_msg.limits.active() {

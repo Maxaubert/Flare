@@ -611,6 +611,33 @@ fn program_here(ai: &str, home: Option<&Path>) -> Option<PathBuf> {
     }
 }
 
+/// The chat's `claude`. A worker's: it reads the disk.
+#[cfg(any(test, feature = "chat"))]
+#[cfg_attr(not(feature = "chat"), allow(dead_code))] // the tests give a stand-in
+pub(crate) fn claude_here(home: &Path) -> Option<PathBuf> {
+    program_here("claude", Some(home))
+}
+
+/// The person said yes to this very folder in Claude Code itself, whose settings are in `config` (an extra account's
+/// `CLAUDE_CONFIG_DIR`) or in the home folder. A worker's: it reads the disk.
+#[cfg(any(test, feature = "chat"))]
+pub(crate) fn claude_trusts(config: Option<&Path>, home: &Path, folder: &str) -> bool {
+    use flare_settings::chat_prefs::folder_key;
+    let file = config.unwrap_or(home).join(".claude.json");
+    let Ok(Some(text)) = text_at(&file) else {
+        return false;
+    };
+    let Ok(all) = serde_json::from_str::<Value>(&text) else {
+        return false;
+    };
+    let key = folder_key(folder);
+    let projects = all["projects"].as_object().into_iter().flatten();
+    !key.is_empty()
+        && projects
+            .filter(|(f, _)| folder_key(f) == key)
+            .any(|(_, p)| p["hasTrustDialogAccepted"] == true)
+}
+
 // ---- the shared setup ----
 
 /// What an AI's account shares with the user's own folder: (folders, files).
@@ -3336,6 +3363,36 @@ mod tests {
 
     fn json_at(p: &Path) -> Value {
         serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_folder_trusted_in_claude_is_known_by_its_own_name_alone() {
+        let home = tempfile::tempdir().unwrap();
+        let own = tempfile::tempdir().unwrap();
+        let (a, key, under) = if cfg!(windows) {
+            ("C:\\Work\\App", "C:/work/app", "C:\\Work\\App\\lib")
+        } else {
+            ("/work/app/", "/work/app", "/work/app/lib")
+        };
+        assert!(!claude_trusts(None, home.path(), a), "no file");
+        let put = |dir: &Path, v: Value| {
+            std::fs::write(dir.join(".claude.json"), v.to_string()).unwrap(); // sync-ok: test code
+        };
+        put(
+            home.path(),
+            serde_json::json!({"projects": {key: {"hasTrustDialogAccepted": true}}}),
+        );
+        assert!(claude_trusts(None, home.path(), a));
+        assert!(!claude_trusts(None, home.path(), under));
+        assert!(!claude_trusts(None, home.path(), ""));
+        // Another account has said nothing yet.
+        put(
+            own.path(),
+            serde_json::json!({"projects": {key: {"hasTrustDialogAccepted": false}}}),
+        );
+        assert!(!claude_trusts(Some(own.path()), home.path(), a));
+        put(home.path(), serde_json::json!({"projects": [key]}));
+        assert!(!claude_trusts(None, home.path(), a));
     }
 
     /// What Claude writes for a folder by itself, with nothing chosen but the trust (2.1.347).

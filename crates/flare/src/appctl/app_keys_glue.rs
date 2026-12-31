@@ -6,7 +6,7 @@
 //! its own session when the hooks named it. When they did not while the hooks are on, nothing was sent in it and it
 //! comes back as a new blank Claude (rule 1286); with the hooks off a worker finds the newest session of the folder
 //! that no open tab holds, and a new blank Claude when there is none (rule 4: nothing is guessed beyond that). Codex and agy come back with their own resume (`codex resume
-//! --last`, `agy -c`). A remote tab comes back on its machine, in its folder; the host owns its session.
+//! --last`, `agy -c`). A chat comes back as a chat with its own session, over a plain shell. A remote tab comes back on its machine, in its folder; the host owns its session.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -14,6 +14,7 @@ use std::sync::Arc;
 use flare_agent::kinds::{AGY_RESUME, AgentKind, CLAUDE_NEW, CODEX_RESUME};
 use flare_agent::resume::valid_resume;
 use flare_agent::reveal::agent_of_resume;
+use flare_tabs::restore::ChatTab;
 use flare_tabs::tabs::{Tab, TabKind, computer};
 
 use super::{AppCtl, BAR_H, UiMsg};
@@ -43,6 +44,8 @@ pub(crate) struct ClosedTab {
     pub machine: Option<String>,
     /// The name the user gave it.
     pub name: Option<String>,
+    /// It was a chat, with this agent and session.
+    pub chat: Option<ChatTab>,
 }
 
 /// A worker's answer for a closed Claude tab whose session was not known (rule 1236).
@@ -110,8 +113,10 @@ impl AppCtl {
             .and_then(|s| valid_resume(Some(s)))
             .filter(|s| flare_agent::signal::is_session_id(s))
             .map(str::to_string);
-        let unused =
-            session.is_none() && saved.as_deref() == Some(flare_tabs::restore::SESSION_NEW);
+        let chat = self.model.chat_of(id).cloned();
+        // A chat with no session had nothing sent in it, whatever the hooks of its shell.
+        let unused = session.is_none()
+            && (chat.is_some() || saved.as_deref() == Some(flare_tabs::restore::SESSION_NEW));
         push_closed(
             &mut self.closed,
             ClosedTab {
@@ -122,6 +127,7 @@ impl AppCtl {
                 unused,
                 machine,
                 name: self.model.name_of(id).map(str::to_string),
+                chat,
             },
         );
     }
@@ -142,6 +148,17 @@ impl AppCtl {
         // Two Claudes on one session write one file: a session an open tab took since is not resumed again (rule 4),
         // the tab looks for one no open tab holds instead.
         let held = self.held_sessions();
+        if let Some(chat) = t.chat.clone()
+            && crate::chat_gate::chat_usable(&self.prefs)
+        {
+            let id = self.open_resuming(&t.cwd, None, t.at, None);
+            let session = chat.session.filter(|s| !held.contains(s));
+            self.model.set_chat(&id, Some(ChatTab { session, ..chat }));
+            self.chat_applied(&id);
+            self.refresh();
+            self.named_again(&id, t.name.as_deref());
+            return;
+        }
         match resume_of(&t) {
             Ok(Some(s)) if t.agent == Some(AgentKind::Claude) && held.contains(&s) => {
                 self.find_session_then_reopen(t, held);
@@ -154,13 +171,18 @@ impl AppCtl {
         }
     }
 
-    /// The Claude sessions the open tabs hold.
+    /// The Claude sessions the open tabs hold, and the sessions of their chats.
     fn held_sessions(&self) -> HashSet<String> {
         self.model
             .state
             .tabs
             .iter()
-            .filter_map(|o| self.hub.claude_session(&o.id).map(str::to_string))
+            .flat_map(|o| {
+                let chat = self.model.chat_of(&o.id).and_then(|c| c.session.clone());
+                let claude = self.hub.claude_session(&o.id).map(str::to_string);
+                [chat, claude]
+            })
+            .flatten()
             .collect()
     }
 
@@ -357,6 +379,7 @@ mod tests {
             unused: false,
             machine: None,
             name: None,
+            chat: None,
         }
     }
 

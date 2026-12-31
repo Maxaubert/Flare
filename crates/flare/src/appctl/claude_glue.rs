@@ -9,6 +9,7 @@ use flare_tabs::tabs::TabKind;
 use flare_term::handle::{FixedLine, SessionKey};
 
 use super::{AppCtl, BAR_H};
+use crate::agent_send::{ChatSend, Typed};
 use crate::claude_sessions::{
     Act, Outcome, Pick, Press, Runner, TabFacts, ask_words, box_text, busy_among,
     cancel_continue_row, end_targets, mark_rows, pr_messages_row, tab_rows,
@@ -77,6 +78,14 @@ impl AppCtl {
     /// Flare types `line` into the idle Claude of this tab by itself (rule 2's exception for the automatic messages):
     /// true when the job started. Nothing is typed yet then; `Runner::take_lines_done` says what became of it.
     pub(super) fn claude_say(&mut self, tab: &str, line: FixedLine) -> bool {
+        // The chat takes it whole: there is nothing to look at and no Enter to wait for.
+        let words = line.text();
+        if self.is_chat(tab) && words.is_empty() {
+            return false;
+        }
+        if let Some(r) = self.to_chat(tab, ChatSend::Message(&words)) {
+            return r.is_ok();
+        }
         let f = self.line_facts(tab, line);
         let now = self.now();
         let acts = self.claude_run.say(&f, line, now);
@@ -109,6 +118,9 @@ impl AppCtl {
     /// [`AppCtl::claude_facts`] for a tab of this window, a hidden session included (rule 1581: a `remote.compact`
     /// acts on one). A remote tab of this window (a viewer's) has the host's facts instead: [`AppCtl::remote_facts`].
     pub(super) fn claude_facts_of(&self, id: &str) -> TabFacts {
+        if self.is_chat(id) {
+            return self.chat_facts(id);
+        }
         let shell_here = |t: &flare_tabs::tabs::Tab| {
             t.id == id && t.kind == TabKind::Shell && t.remote.is_none()
         };
@@ -190,6 +202,27 @@ impl AppCtl {
             prompts: self.hub.prompts_seen(id),
             context: claude.then(|| self.usage.context_of(id)).flatten(),
             remote_compact: false,
+            chat: false,
+            chat_takes: false,
+        }
+    }
+
+    /// A chat tab's facts: its marks and its session. Nothing is read from the shell behind it.
+    fn chat_facts(&self, id: &str) -> TabFacts {
+        let question = self.hub.question_up(id);
+        TabFacts {
+            id: id.to_string(),
+            shell_tab: true,
+            chat: true,
+            chat_takes: self.chat_port.is_some(),
+            agent: self.hub.agent_kind(id),
+            busy: question || self.hub.working(id),
+            question,
+            session_now: self.hub.claude_session(id).map(str::to_string),
+            typed: self.hub.typed_count(id),
+            prompt_hooks: self.hub.prompt_hooks(id),
+            context: self.usage.context_of(id),
+            ..TabFacts::default()
         }
     }
 
@@ -294,7 +327,7 @@ impl AppCtl {
         let head = rows.len();
         rows.extend(tab_rows(Some(&this), queued, rc.first(), head));
         // Not in WSL: a Claude there is never told.
-        if this.claude_here()
+        if (this.claude_here() || this.claude_chat_takes())
             && self.tab_runs_here(tab)
             && flare_settings::agent_prefs::pr_tell_on(&self.prefs)
         {
@@ -384,18 +417,27 @@ impl AppCtl {
             Pick::EndTab => {
                 let ids: Vec<String> = all
                     .iter()
-                    .filter(|t| t.id == tab && t.can_end())
+                    .filter(|t| t.id == tab && (t.can_end() || t.chat))
                     .map(|t| t.id.clone())
                     .collect();
                 self.claude_end(ids);
             }
             Pick::StartTab => {
-                let one: Vec<TabFacts> = all.into_iter().filter(|t| t.id == tab).collect();
-                let acts = Runner::start(&one);
-                self.claude_acts(acts);
+                // Never "claude" typed behind a chat: that would be a second writer of its session.
+                if self.to_chat_said(tab, ChatSend::Start).is_none() {
+                    let one: Vec<TabFacts> = all.into_iter().filter(|t| t.id == tab).collect();
+                    let acts = Runner::start(&one);
+                    self.claude_acts(acts);
+                }
             }
             Pick::ForkTab => self.fork_tab(tab),
-            Pick::CompactAll => self.claude_compact(&all),
+            Pick::CompactAll => {
+                let takers: Vec<TabFacts> = all
+                    .into_iter()
+                    .filter(|t| !t.chat || t.chat_takes)
+                    .collect();
+                self.claude_compact(&takers);
+            }
             Pick::EndAll => self.claude_end(end_targets(&all)),
             Pick::StartAll => {
                 let acts = Runner::start(&all);
@@ -421,6 +463,9 @@ impl AppCtl {
 
     /// Compacts `tabs` (rule 1722): at once where the agent is idle, queued after the turn where it works.
     fn claude_compact(&mut self, tabs: &[TabFacts]) {
+        for t in tabs.iter().filter(|t| t.chat) {
+            self.to_chat_said(&t.id, ChatSend::Compact);
+        }
         let now = self.now();
         let acts = self.claude_run.compact(tabs, now);
         self.claude_acts(acts);
@@ -430,7 +475,14 @@ impl AppCtl {
 
     /// Ends `ids`: at once when none is busy, else after the busy question (rule 1382). Nothing for no
     /// tab, and nothing while another question has the dialog.
-    fn claude_end(&mut self, ids: Vec<String>) {
+    fn claude_end(&mut self, mut ids: Vec<String>) {
+        if self.chat_port.is_none() {
+            // No question first about a chat that will not end.
+            ids.retain(|id| {
+                self.to_chat_said(id, ChatSend::End { now: false })
+                    .is_none()
+            });
+        }
         if ids.is_empty() {
             return;
         }
@@ -502,7 +554,11 @@ impl AppCtl {
     pub(super) fn claude_run_end(&mut self, ids: &[String], interrupt: bool) {
         // One job a tab (rule 1524): a Remote Control job that waits goes first, with no key; a tab whose job is typing
         // is left out of the End.
-        let ids = self.rc_cancel(ids);
+        let mut ids = self.rc_cancel(ids);
+        ids.retain(|id| {
+            self.to_chat_said(id, ChatSend::End { now: interrupt })
+                .is_none()
+        });
         let facts: Vec<TabFacts> = ids.iter().map(|id| self.claude_facts(id)).collect();
         let now = self.now();
         let acts = self.claude_run.end(&facts, interrupt, now);
@@ -648,25 +704,23 @@ impl AppCtl {
         for act in acts {
             match act {
                 Act::Press { tab, key } => {
-                    if let Some(h) = self.handle_of(&tab) {
-                        h.session_key(match key {
-                            Press::Exit => SessionKey::Exit,
-                            Press::Compact => SessionKey::Compact,
-                            Press::AccountExit => SessionKey::AccountExit,
-                            Press::Enter => SessionKey::Enter,
-                            Press::Interrupt => SessionKey::Interrupt,
-                            Press::Line(l) => SessionKey::Line(l),
-                        });
-                    }
+                    let key = match key {
+                        Press::Exit => SessionKey::Exit,
+                        Press::Compact => SessionKey::Compact,
+                        Press::AccountExit => SessionKey::AccountExit,
+                        Press::Enter => SessionKey::Enter,
+                        Press::Interrupt => SessionKey::Interrupt,
+                        Press::Line(l) => SessionKey::Line(l),
+                    };
+                    let _ = self.send_to_agent(&tab, None, Typed::Session(key));
                 }
                 Act::Start { tab, shell, resume } => {
-                    if let Some(h) = self.handle_of(&tab) {
-                        h.session_key(SessionKey::Start {
-                            shell: &shell,
-                            resume: resume.as_deref(),
-                            switch: self.deps.host.account_switch(),
-                        });
-                    }
+                    let key = SessionKey::Start {
+                        shell: &shell,
+                        resume: resume.as_deref(),
+                        switch: self.deps.host.account_switch(),
+                    };
+                    let _ = self.send_to_agent(&tab, None, Typed::Session(key));
                 }
                 Act::LookSoon => self.hub.look_soon(),
                 Act::Look { tab } => self.hub.ask_look(&tab),

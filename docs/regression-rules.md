@@ -12969,7 +12969,6 @@ sign-in.** The same id with another host key is another computer. Held by
 panel there, and a public pop-up never gets to the computer. Held by
 `a_public_page_never_runs_in_the_browser_of_the_computers_own_pages`. Source: the plan of the browser in remote tabs,
 2026-12-29.
-
 ## The engine of the chat, 2026-12-28
 
 2067. **A chat's `Closed` is said only when its process and all that it started are gone.** An npm program is a script

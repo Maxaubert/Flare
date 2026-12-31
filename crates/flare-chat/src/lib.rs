@@ -12,6 +12,10 @@
 //!
 //! Flare's own, not in `fb-agents` (2026-12-28):
 //! - [`attach`]: pictures and files that go with a message.
+//! - [`step`]: what a step is, and what an edit changes. Pure.
+//! - [`page`]: the page that draws a chat, and what it and the app say to each other. Pure.
+//! - [`offers`]: the commands and skills of the "/" menu. Pure. (From Flare Browser's app, 2026-12-29.)
+//! - [`history`]: what was said in a session before, from Claude Code's own file. It reads the disk.
 //! - [`input`]: what a step was given, bounded. Pure.
 //! - [`writer`]: who writes to a session now, the terminal or the chat. Pure.
 //! - `tree`: a process with all that it starts, through `flare_proc`.
@@ -25,14 +29,19 @@ pub mod claude;
 pub mod codex;
 pub mod event;
 pub mod handoff;
+pub mod history;
 pub mod input;
+pub mod offers;
+pub mod page;
 pub mod run;
+pub mod step;
 mod tree;
 pub mod writer;
 
 pub use attach::Attachments;
 pub use chat::Chat;
 pub use event::{
-    Ask, AskKind, Command, End, Event, Lost, Mode, Question, Reply, Tokens, Usage, lost,
+    Ask, AskKind, Command, End, Event, Lost, Mode, ModelOffer, Question, Refusal, Reply, Tokens,
+    Usage, lost,
 };
 pub use input::Input;

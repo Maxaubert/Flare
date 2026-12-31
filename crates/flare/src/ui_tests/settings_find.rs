@@ -203,9 +203,11 @@ fn the_index_has_31_rows_on_this_pc() {
     let device = usize::from(flare_settings::page::agents::device_section_drawn());
     // The Explorer menu row is drawn on Windows only.
     let explorer = usize::from(cfg!(windows));
+    // The two rows of the chat are drawn only in a build that has it.
+    let chat = 2 * usize::from(flare_settings::chat_prefs::rows_drawn());
     assert_eq!(
         n,
-        73 + device + explorer,
+        73 + device + explorer + chat,
         "the 65 rows of the other pages (Add a word, Git worktrees, Open web links in, the three ways an agent stops, the keep-awake switch of rule 296, the two automatic messages, Second line of rule 1819, Agent animations of rule 1818, the two recent folder rows of rule 1470, no Mark colours with Ring, Computer sharing, Add a machine, the app icon, Git info, the two caret rows, the 17 Colours rows of rule 1807 and no Theme menu or Edit all colours since 2026-12-21, Add account, Switch account at the limit, Usage in the sidebar and its three AIs among them; no account row, no tab mark switches and no Exact status row since 2026-12-04; no See-through row since 2026-11-28; no Tab position row since 2026-12-25) and the 9 dictation rows (the look row since 2026-12-17, one row for the voice models and no Spoken language row since 2026-12-26)"
     );
     assert!(n >= 30, "PT's own gate says at least 30");

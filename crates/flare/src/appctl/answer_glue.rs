@@ -50,6 +50,7 @@ use flare_term::remote_pty::{Errand, LinkState};
 use serde_json::{Value, json};
 
 use super::{AppCtl, UiMsg};
+use crate::agent_send::{ChatSend, Typed};
 use crate::mods_ctl::{ModsMsg, ModsMsgBox};
 use crate::pending_question::{DETAIL_MAX, TEXT_MAX};
 use crate::plugin_answer::{
@@ -112,6 +113,21 @@ impl AppCtl {
     ) -> Result<Value, CtlError> {
         self.sweep_form_runs(None);
         let what = format!("{} {} to {id}", answer.kind(), answer.describe());
+        if self.is_chat(&tab) && self.action_scope(&plugin, &tab, generation).is_ok() {
+            let send = ChatSend::Answer {
+                id: &id,
+                digest: &digest,
+                answer: &answer,
+            };
+            return self.chat_action(
+                &plugin,
+                &tab,
+                "answer",
+                &what,
+                send,
+                json!({"answered": true}),
+            );
+        }
         let plan = match self.tab_answer_checked(&plugin, &tab, &id, &digest, &answer, generation) {
             Ok(p) => p,
             Err(e) => {
@@ -159,9 +175,7 @@ impl AppCtl {
                 plugin, tab, id, digest, what, key, page, extra, done, generation,
             );
         }
-        let pressed = self
-            .handle_of(&tab)
-            .is_some_and(|h| h.plugin_input(PluginInput::Choose(key)));
+        let pressed = self.plugin_types(&tab, PluginInput::Choose(key));
         if !pressed {
             let r = Err(refuse(code::UNAVAILABLE, "the key could not be written"));
             let _ = self.log_plugin_action(&plugin, &tab, "answer", &what, &extra, &r);
@@ -418,10 +432,19 @@ impl AppCtl {
             };
             return far.is_some_and(|far| self.press_far(tab, far, bytes));
         }
-        self.handle_of(tab).is_some_and(|h| match input {
-            FormInput::Key(k) => h.plugin_input(PluginInput::Key(*k)),
-            FormInput::Text(t) => h.plugin_input(PluginInput::Type(t)),
-        })
+        let typed = match input {
+            FormInput::Key(k) => PluginInput::Key(*k),
+            FormInput::Text(t) => PluginInput::Type(t),
+        };
+        self.plugin_types(tab, typed)
+    }
+
+    /// One piece of a plugin's typing into the terminal of `tab`; false when nothing was written.
+    fn plugin_types(&self, tab: &str, input: PluginInput<'_>) -> bool {
+        matches!(
+            self.send_to_agent(tab, None, Typed::Plugin(input)),
+            Ok(true)
+        )
     }
 
     /// The next step of the form answer `run` in `tab`, asked by the call's thread: `{"running": n}` while keys remain,
@@ -640,6 +663,16 @@ impl AppCtl {
         generation: u64,
     ) -> Result<Value, CtlError> {
         self.sweep_form_runs(None);
+        if self.is_chat(&tab) && self.action_scope(&plugin, &tab, generation).is_ok() {
+            return self.chat_action(
+                &plugin,
+                &tab,
+                "send",
+                &text,
+                ChatSend::Message(&text),
+                json!({"typed": true, "enter": true}),
+            );
+        }
         let working = self.hub.indicator().working_ids().contains(&tab);
         let checked = self
             .tab_send_checked(&plugin, &tab, generation)
@@ -668,9 +701,7 @@ impl AppCtl {
                 "the actions log could not be written, so nothing was typed",
             ));
         }
-        let pasted = self
-            .handle_of(&tab)
-            .is_some_and(|h| h.plugin_input(PluginInput::Paste(&text)));
+        let pasted = self.plugin_types(&tab, PluginInput::Paste(&text));
         if !pasted {
             let r = Err(refuse(code::BAD_PARAMS, "there is nothing to type"));
             let _ = self.log_plugin_action(&plugin, &tab, "send", &text, &Value::Null, &r);
@@ -754,7 +785,17 @@ impl AppCtl {
 
     /// The tab and the plugin, as both methods need them: a strip shell tab, the plugin still on with `input`, `tabs`
     /// and `sessions`, and an actions log to write to.
+    /// Never a chat: what was planned for the terminal's screen ends when the tab became one.
     fn plugin_scope(&self, plugin: &str, tab: &str, generation: u64) -> Result<(), CtlError> {
+        self.action_scope(plugin, tab, generation)?;
+        if self.is_chat(tab) {
+            return Err(refuse(code::UNAVAILABLE, "that tab is a chat now"));
+        }
+        Ok(())
+    }
+
+    /// What a terminal and a chat both need for an answer or a message.
+    fn action_scope(&self, plugin: &str, tab: &str, generation: u64) -> Result<(), CtlError> {
         if !self.is_shell_tab(tab) {
             return Err(refuse(code::NO_TAB, "that tab is closed"));
         }
@@ -1135,8 +1176,8 @@ impl AppCtl {
                 let rows = h.question_rows();
                 !looks_like_question(&rows)
                     && prompt_text(&rows).is_some_and(|b| plugin_answer::box_holds(&b, text))
-                    && h.plugin_input(PluginInput::Enter)
-            });
+            })
+            && self.plugin_types(tab, PluginInput::Enter);
         let r = if pressed {
             Ok(json!({"enter": true}))
         } else {
@@ -1163,7 +1204,7 @@ impl AppCtl {
 
     /// One line in the plugin's actions log (done) or refused log (`plugin_answer`). Err when there is no logs
     /// folder or the line could not be written; a done action is then not carried out.
-    fn log_plugin_action(
+    pub(super) fn log_plugin_action(
         &self,
         plugin: &str,
         tab: &str,

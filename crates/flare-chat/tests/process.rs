@@ -44,6 +44,7 @@ fn stand_in() {
         #[cfg(windows)]
         "escapes" => leaves(false, flare_proc::job::BREAKAWAY),
         "quiet" => quiet(),
+        "deaf" => deaf(),
         other => panic!("{other}"),
     }
     std::process::exit(0);
@@ -88,6 +89,17 @@ fn as_claude() {
     // Its input closed. The session's file is written yet.
     std::thread::sleep(Duration::from_millis(300));
     std::fs::write("written", "").expect("the last write");
+}
+
+/// Takes a message, and nothing stops it.
+fn deaf() {
+    for l in lines() {
+        if l["type"] == "user" {
+            let back = json!({"type": "user", "uuid": l["uuid"], "isReplay": true, "message": l["message"]});
+            say(&back.to_string());
+        }
+    }
+    std::thread::sleep(LONG);
 }
 
 /// Refuses the session.
@@ -190,6 +202,7 @@ fn next(rx: &Receiver<Event>) -> Event {
 fn closed(rx: &Receiver<Event>) -> Option<String> {
     loop {
         if let Event::Closed { error } = next(rx) {
+            assert_eq!(next(rx), Event::Gone, "now the session is free");
             assert!(rx.recv().is_err(), "nothing comes after it");
             return error;
         }
@@ -272,7 +285,7 @@ fn a_session_goes_on_with_all_that_flare_gives_it_and_is_written_when_closed_is_
     assert_eq!(closed(&rx), None);
     assert!(dir.path().join("written").exists());
     assert!(!alive(run.pid()));
-    assert_eq!(w.gone(chat), Some((Side::Terminal, mine)));
+    assert_eq!(w.heard(chat, &Event::Gone), Some((Side::Terminal, mine)));
     assert!(!run.say("m2", "Too late"));
 }
 
@@ -311,7 +324,7 @@ fn a_kill_and_a_drop_end_the_whole_tree() {
     let (run, rx) = start(dir.path(), "holds", Vec::new(), plain());
     let (own, child) = (run.pid(), left(dir.path()));
     assert!(alive(own) && alive(child));
-    run.end();
+    assert!(run.end());
     assert!(!alive(own) && !alive(child), "its end waits for all of it");
     closed(&rx);
 
@@ -328,6 +341,24 @@ fn a_program_that_says_no_more_but_stays_is_ended() {
     let dir = tempfile::tempdir().expect("a folder");
     let (run, rx) = start(dir.path(), "quiet", Vec::new(), plain());
     closed(&rx);
+    assert!(!alive(run.pid()));
+}
+
+#[test]
+fn a_tool_that_does_not_stop_is_ended_and_the_chat_says_why() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let (mut run, rx) = start(dir.path(), "deaf", Vec::new(), plain());
+    let soon = Duration::from_millis(500);
+    assert!(!run.stop_within(soon), "there is nothing to stop");
+    assert!(run.say("m1", "Hi"));
+    assert_eq!(next(&rx), Event::Took("m1".into()));
+    let from = Instant::now();
+    assert!(run.stop_within(soon));
+    // Said again, it gives it no more time.
+    assert!(run.stop_within(LONG));
+    let error = closed(&rx).expect("why");
+    assert!(error.contains("did not stop"), "{error}");
+    assert!(from.elapsed() >= soon);
     assert!(!alive(run.pid()));
 }
 

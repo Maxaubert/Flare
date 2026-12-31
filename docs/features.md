@@ -4590,6 +4590,8 @@ Rules 1989 to 2025. Spec: `docs/superpowers/specs`, the design round of 2026-12-
 - Dictate from any app (Windows): Flare notices when Windows does not pass the dictation key on and tries again by
   itself. If it still fails, the key keeps working inside Flare and Settings says so.
 
+- The chat's engine (`crates/flare-chat`, not used by the app yet). See `docs/surfaces/chat.md`.
+
 - The tooltip of a tab that waits for an answer names the question, for local tabs and for tabs on another machine.
 - End session and Compact session say why they wait or cannot act: text in the box, no prompt box, or a turn that
   still runs.
@@ -4633,4 +4635,3 @@ User doc: `docs/quick-view.md`.
 - **Its pages can do less than your own:** no downloads, no saved passwords, no windows over others, no devices, no
   sound while hidden and no copy by a script (rules 2104 to 2109). Ctrl+C works.
 - **Known gap:** after a click, a page of the linked computer can still replace what is on the clipboard here.
-- The chat's engine (`crates/flare-chat`, not used by the app yet). See `docs/surfaces/chat.md`.

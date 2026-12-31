@@ -14,6 +14,8 @@ pub enum ViewKind {
     Bar,
     /// A plugin's hidden page, tied to no tab.
     Background,
+    /// The chat of the tab in front: one view for the whole window, tied to no tab.
+    Chat,
 }
 
 impl ViewKind {
@@ -23,6 +25,7 @@ impl ViewKind {
             ViewKind::Panel => "panel",
             ViewKind::Bar => "bar",
             ViewKind::Background => "background",
+            ViewKind::Chat => "chat",
         }
     }
 }
@@ -59,11 +62,19 @@ impl Slot {
         }
     }
 
-    /// The tab the view sits in: the owner of a panel or a bar, none for a background page.
+    /// The window's one chat view.
+    pub fn chat() -> Self {
+        Self {
+            owner: "chat".to_string(),
+            kind: ViewKind::Chat,
+        }
+    }
+
+    /// The tab the view sits in: the owner of a panel or a bar, none for a background page or the chat.
     pub fn tab(&self) -> Option<&str> {
         match self.kind {
             ViewKind::Panel | ViewKind::Bar => Some(&self.owner),
-            ViewKind::Background => None,
+            ViewKind::Background | ViewKind::Chat => None,
         }
     }
 
@@ -101,6 +112,8 @@ mod tests {
         assert_eq!(Slot::bar("t1").tab(), Some("t1"));
         assert_eq!(Slot::background("notes").tab(), None);
         assert_eq!(Slot::background("notes").owner, "notes");
+        assert_eq!(Slot::chat().tab(), None);
+        assert_ne!(Slot::chat(), Slot::panel("chat"));
     }
 
     #[test]

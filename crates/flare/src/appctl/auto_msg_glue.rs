@@ -107,15 +107,22 @@ impl AppCtl {
             .accounts
             .as_ref()
             .is_some_and(|h| h.borrow().switch_pending());
+        // A chat took its line whole at once: no runner will say what became of it.
+        let mut chats = Vec::new();
         for tab in due.into_iter().filter(|_| !switching) {
             if self.claude_say(&tab, FixedLine::Continue) {
                 self.auto_msg.limits.sending(&tab);
+                chats.extend(self.chat_line(&tab, FixedLine::Continue));
             }
         }
         for (tab, line) in news.into_iter().filter(|_| !switching) {
             let started = self.claude_say(&tab, line);
             self.auto_msg.pulls.asked(&tab, started, now);
+            if started {
+                chats.extend(self.chat_line(&tab, line));
+            }
         }
+        self.auto_lines_done(chats);
         for (tab, why) in self.auto_msg.limits.take_notes() {
             auto_crumb(tab, "continue-wait", why);
         }
@@ -152,6 +159,23 @@ impl AppCtl {
         self.auto_msg.limits.account_switched(now, after, fable)
     }
 
+    /// The line a chat just took, as the runner tells of one that a terminal got; None for a terminal.
+    fn chat_line(&mut self, tab: &str, line: FixedLine) -> Option<LineDone> {
+        if !self.is_chat(tab) {
+            return None;
+        }
+        let typed = self.hub.typed_count(tab);
+        // Counted as the words and the Enter of a terminal are, which the tally expects: else the person's next message
+        // would not end the pause after three in a row.
+        self.hub.chat_line_sent(tab);
+        Some(LineDone {
+            tab: tab.to_string(),
+            line,
+            typed,
+            why: Outcome::Sent,
+        })
+    }
+
     /// The tabs whose agent stopped on a usage limit, hidden ones too: a stop that may not be continued is known as well,
     /// so it is not a new one later. A tab that shows a session of another computer is that computer's to continue.
     fn limit_stops(&self) -> Vec<Stop> {
@@ -182,7 +206,7 @@ impl AppCtl {
                 } else {
                     self.claude_facts(id)
                 };
-                let ok = f.claude_here()
+                let ok = (f.claude_here() || f.chat_takes)
                     && f.session_now.is_some()
                     && self.session_runs_here(id)
                     && self.report_is_for_active_account(id)
@@ -196,7 +220,7 @@ impl AppCtl {
                     session: f.session_now,
                     prompt_hooks,
                     typed: f.typed,
-                    box_up: f.prompt_box.is_some(),
+                    box_up: f.prompt_box.is_some() || f.chat_takes,
                     fable: self.tab_on_fable(id),
                 }
             })
@@ -237,7 +261,11 @@ impl AppCtl {
                         && here
                         && self.hub.agent_kind(id) == Some(DetectedAgent::Claude)
                         && self.hub.claude_session(id).is_some()
-                        && self.hub.looks(id).1
+                        && if self.is_chat(id) {
+                            self.chat_port.is_some()
+                        } else {
+                            self.hub.looks(id).1
+                        }
                         && self.hub.failed_kind(id).is_none()
                         && self.tab_runs_here(id)
                         && self.auto_msg.limits.view(id, now).is_none()
@@ -418,7 +446,7 @@ impl AppCtl {
         })
     }
 
-    fn auto_time(&self, at: i64) -> String {
+    pub(super) fn auto_time(&self, at: i64) -> String {
         reset_text(at, self.auto_msg.now(), &local_fields)
     }
 }
