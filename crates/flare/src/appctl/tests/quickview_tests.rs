@@ -1274,7 +1274,6 @@ fn the_card_shows_the_last_use_right_after_a_start() {
     use crate::account_limits::AccountUse;
     use crate::usage_feed::{AgentKind, AiUsage, NamedLimit, Window};
     let f = live_side();
-    let io = with_limits(&f);
     let at = unix_now() - 40_000;
     let saved = |ai: &str, used| crate::usage_keep::Saved {
         ai: ai.into(),
@@ -1302,15 +1301,15 @@ fn the_card_shows_the_last_use_right_after_a_start() {
         saved("claude", AccountUse::Claude(claude)),
         saved("agy", AccountUse::Codex(agy)),
     ]);
-    // As if this Flare had just started: nothing is known yet.
-    *io.usage_file.lock().unwrap() = text;
-    let hub = f.ctl.borrow().accounts_hub().unwrap();
-    hub.borrow_mut().limits_forget_all();
-    f.ctl.borrow_mut().usage.forget(AgentKind::Claude);
-    hub.borrow().start();
-    f.pump_until("the last use", |f| {
-        f.ctl.borrow().usage.limits_at() == Some(at)
+    let io = super::live_switch_tests::with_accounts_live_and_use(&f, false, None, text);
+    // The start makes the account in use live again, which starts its numbers over.
+    f.pump_until("the live login", |f| {
+        let hub = f.ctl.borrow().accounts_hub().unwrap();
+        let busy = hub.borrow().live_busy();
+        !busy && io.calls().iter().any(|c| c == "make-live claude default")
     });
+    assert_eq!(f.ctl.borrow().usage.limits_at(), Some(at));
+    assert!(values(&f)[0].starts_with("97%"), "{:?}", values(&f));
     let c = f.ctl.borrow();
     let seen = |ai, w| c.usage.ai(ai, unix_now()).main(w).and_then(|l| l.used);
     assert_eq!(seen(AgentKind::Claude, Window::Weekly), Some(97.0));

@@ -515,12 +515,17 @@ impl AppCtl {
                 .as_ref()
                 .zip(left)
                 .and_then(|(h, (held, f))| h.borrow_mut().limits_moved(kind.as_str(), held, f));
+            let same = moved.is_none();
             let (held, kept, failed) = match moved {
                 Some(m) => (Some(m.held), m.kept, m.failed),
                 None => (None, None, None),
             };
             self.usage.forget(kind);
             self.account_limits_known(kind, kept, failed);
+            // The same account as before (each start makes it live again): its last reading stands (rule 2215).
+            if same {
+                self.last_use_of(kind);
+            }
             match kind {
                 AgentKind::Claude => self.quick.api.fresh_account_held(held),
                 AgentKind::Codex => self.quick.codex.fresh_account_held(held),
@@ -566,28 +571,29 @@ impl AppCtl {
     /// At start (rule 2215): the card shows what the last run read of each AI's account in use, with its real age, until
     /// the first answer. Nothing newer is replaced.
     fn last_use_shows(&mut self) {
-        let Some(hub) = self.accounts.clone() else {
-            return;
-        };
-        let now = crate::usage_feed::unix_now();
         for kind in flare_agent::kinds::RESUMABLE_AGENTS {
-            if self.usage.ai(kind, now).at.is_some() {
-                continue;
-            }
-            match hub.borrow().last_of_active(kind.as_str()) {
-                Some(k) => match k.used {
-                    AccountUse::Claude(r) => {
-                        self.usage.account(r, k.at);
-                    }
-                    AccountUse::Codex(mut u) => {
-                        u.at = Some(k.at);
-                        self.usage.take(kind, u, k.at);
-                    }
-                },
-                None => continue,
-            }
+            self.last_use_of(kind);
         }
         self.quick_redraw();
+    }
+
+    /// [`Self::last_use_shows`] for one AI.
+    fn last_use_of(&mut self, kind: AgentKind) {
+        let now = crate::usage_feed::unix_now();
+        if self.usage.ai(kind, now).at.is_some() {
+            return;
+        }
+        let last = (self.accounts.as_ref()).and_then(|h| h.borrow().last_of_active(kind.as_str()));
+        match last.map(|k| (k.used, k.at)) {
+            Some((AccountUse::Claude(r), at)) => {
+                self.usage.account(r, at);
+            }
+            Some((AccountUse::Codex(mut u), at)) => {
+                u.at = Some(at);
+                self.usage.take(kind, u, at);
+            }
+            None => {}
+        }
     }
 
     /// The account in use of `ai` was asked for the popover, or for the automatic switch, when it came into use, and

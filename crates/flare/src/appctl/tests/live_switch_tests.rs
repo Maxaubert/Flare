@@ -19,10 +19,21 @@ pub(super) fn with_accounts_live(
     relay: bool,
     clock: Option<Arc<AtomicI64>>,
 ) -> Arc<crate::accounts::FakeIo> {
+    with_accounts_live_and_use(f, relay, clock, String::new())
+}
+
+/// [`with_accounts_live`] with `usage`, the text of the use the last run kept.
+pub(super) fn with_accounts_live_and_use(
+    f: &Fx,
+    relay: bool,
+    clock: Option<Arc<AtomicI64>>,
+    usage: String,
+) -> Arc<crate::accounts::FakeIo> {
     let io = Arc::new(crate::accounts::FakeIo::sample(std::path::PathBuf::from(
         "prof",
     )));
     io.set_no_login("claude", "5be0a7c4");
+    *io.usage_file.lock().unwrap() = usage;
     let post: Post = {
         let q = f.q.clone();
         Arc::new(move |m| q.lock().unwrap().push_back(m))

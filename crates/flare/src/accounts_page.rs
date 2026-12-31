@@ -1174,13 +1174,6 @@ impl AccountsHub {
         self.limits_save();
     }
 
-    /// As a Flare that has just started: no reading is known.
-    #[cfg(test)]
-    pub fn limits_forget_all(&mut self) {
-        self.limits.kept.clear();
-        self.limits.restored = false;
-    }
-
     /// Keeps the readings for the next start (rule 2215).
     fn limits_save(&self) {
         if !self.limits.restored {
