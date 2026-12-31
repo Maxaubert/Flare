@@ -437,6 +437,8 @@ pub struct AccountsHub {
     discard_at: HashMap<Key, i64>,
     /// When the Accounts page last had the unfinished accounts looked at again.
     unfinished_look: Option<i64>,
+    /// The page came before the saved list was read: its look runs once the list is here.
+    page_waits: bool,
     /// The open sign-in tabs, by tab id.
     sign_ins: HashMap<String, SignInTab>,
     confirm: Option<(String, String)>,
@@ -504,6 +506,7 @@ impl AccountsHub {
             discarding: HashSet::new(),
             discard_at: HashMap::new(),
             unfinished_look: None,
+            page_waits: false,
             sign_ins: HashMap::new(),
             confirm: None,
             checking: HashSet::new(),
@@ -1542,7 +1545,14 @@ impl AccountsHub {
 
     /// The Settings page opened: every account is read again and each status older than [`RECHECK_S`] is checked,
     /// one worker each (rule 1536).
+    ///
+    /// Before the saved list is read it waits: an answer about the empty list would save that one over it.
     pub fn page_shown(&mut self) {
+        if !self.loaded {
+            self.page_waits = true;
+            return;
+        }
+        self.page_waits = false;
         self.look_for_defaults();
         let now = (self.clock)();
         // The accounts whose sign-in has not finished are looked at again too (rule 1617): one may have a login by now.
@@ -1609,6 +1619,13 @@ impl AccountsHub {
                     Self::look_never_signed(io, post, ai, id);
                 }
             });
+        }
+    }
+
+    /// The list is here: the look of a page that was opened before it.
+    fn page_look_that_waited(&mut self) {
+        if self.page_waits {
+            self.page_shown();
         }
     }
 
@@ -1682,6 +1699,11 @@ impl AccountsHub {
     }
 
     fn save(&self) {
+        // The list here is not the saved one yet: writing it would drop every account the user added.
+        if !self.loaded {
+            log::warn!("accounts: a change before the list was read is not saved");
+            return;
+        }
         let a = self.store.clone();
         let saves = Arc::clone(&self.saves);
         let n = saves.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
@@ -2440,6 +2462,7 @@ impl AccountsHub {
                 self.limits_loaded();
                 self.publish_active_dirs();
                 self.live_sync();
+                self.page_look_that_waited();
                 Effect::Loaded
             }
             AccountsMsg::Stored(a, gone) => {
@@ -2449,6 +2472,7 @@ impl AccountsHub {
                     self.loaded = true;
                     self.limits_loaded();
                     self.publish_active_dirs();
+                    self.page_look_that_waited();
                 }
                 // A saved tab that names an account not listed any more proves a removal, also one by a Flare that did
                 // not write it down: conversations cross accounts from then on (rule 1602).
@@ -2742,6 +2766,39 @@ mod tests {
         let post: Post = Arc::new(move |m| s.lock().unwrap().push(m));
         let h = AccountsHub::new(io.clone(), post).with_clock(Arc::new(|| 1_000_000));
         (h, io, seen)
+    }
+
+    /// The page opened before the saved list was read: nothing is asked or saved until it is here, or the default list
+    /// goes over the user's accounts. Then the page's look runs.
+    #[test]
+    fn a_page_opened_before_the_list_is_read_never_saves_over_it() {
+        let (mut h, io, seen) = hub();
+        let before = io.load();
+        assert!(before.claude.list.len() > 1, "accounts to lose");
+        h.page_shown();
+        // An answer that comes too early is not saved either.
+        h.on_msg(AccountsMsg::Read {
+            ai: CLAUDE,
+            id: DEFAULT_ID.into(),
+            read: AccountRead {
+                email: flare_settings::accounts::Email::new("name@example.com"),
+                plan: Some("Pro".into()),
+                login: true,
+            },
+        });
+        std::thread::sleep(std::time::Duration::from_millis(100)); // sync-ok: test code only
+        assert_eq!(io.load(), before, "the saved list is as it was");
+        assert!(seen.lock().unwrap().is_empty(), "no worker answered");
+        h.start();
+        settle(&mut h, &seen);
+        let ids =
+            |a: &Accounts| -> Vec<String> { a.claude.list.iter().map(|x| x.id.clone()).collect() };
+        assert_eq!(ids(h.store()), ids(&before));
+        assert_eq!(ids(&io.load()), ids(&before));
+        assert!(
+            io.calls().iter().any(|c| c.starts_with("check claude")),
+            "the page's look ran after it"
+        );
     }
 
     /// Runs the workers' answers through the hub until none come.
