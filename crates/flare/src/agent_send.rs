@@ -124,7 +124,9 @@ mod tests {
         let mut out = Vec::new();
         let mut lines = src.lines().peekable();
         while let Some(l) = lines.next() {
-            let module = |n: &&str| n.starts_with("mod ") && n.ends_with('{');
+            let module = |n: &&str| {
+                (n.starts_with("mod ") || n.starts_with("pub(crate) mod ")) && n.ends_with('{')
+            };
             if l == "#[cfg(test)]" && lines.peek().is_some_and(module) {
                 for t in lines.by_ref() {
                     if t == "}" {

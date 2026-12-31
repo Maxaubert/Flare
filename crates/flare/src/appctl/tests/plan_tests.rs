@@ -243,3 +243,16 @@ fn a_web_page_keeps_its_panel() {
     draw(&f, 1, CHANGE);
     assert!(!open(&f, &tab));
 }
+
+/// A chat has its own card for a plan: the terminal behind it gets no key, and no panel opens for it.
+#[test]
+fn a_tab_that_becomes_a_chat_has_no_plan_panel() {
+    let (f, tab) = asked();
+    f.ctl.borrow_mut().set_chat_tab(&tab, true);
+    assert!(!open(&f, &tab));
+    f.h.comp.invoke_panel_plan_start();
+    came(&f, &tab, PLAN);
+    step(&f);
+    assert!(!open(&f, &tab));
+    assert_eq!(written(&f), "");
+}

@@ -4590,7 +4590,12 @@ Rules 1989 to 2025. Spec: `docs/superpowers/specs`, the design round of 2026-12-
 - Dictate from any app (Windows): Flare notices when Windows does not pass the dictation key on and tries again by
   itself. If it still fails, the key keeps working inside Flare and Settings says so.
 
-- The chat's engine (`crates/flare-chat`, not used by the app yet). See `docs/surfaces/chat.md`.
+- An agent's tab as a chat (only in builds with the feature `chat`; `docs/surfaces/chat.md`,
+  `docs/surfaces/chat-page.md`): messages, steps, permission cards, questions and plans, a model menu with search and
+  the context meter, a permission mode menu and the "/" list.
+- A chat with Claude shows its earlier messages after a restart of Flare, and older ones load on the way up.
+- A chat with Codex: send, stop, steer, permission cards, steps, errors and its own usage limit. No button starts one
+  yet, only the test switch `FLARE_CHAT_TEST=codex`.
 
 - The tooltip of a tab that waits for an answer names the question, for local tabs and for tabs on another machine.
 - End session and Compact session say why they wait or cannot act: text in the box, no prompt box, or a turn that

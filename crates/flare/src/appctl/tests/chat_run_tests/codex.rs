@@ -453,9 +453,9 @@ fn each_agent_is_looked_for_by_its_own_name() {
         find_codex: Arc::new(|_| Some("codex".into())),
         ..Outside::real()
     };
-    for (codex, name) in [(false, "claude"), (true, "codex")] {
-        assert_eq!(out.finds(codex, Path::new("home")), Some(name.into()));
-    }
+    let finds = |codex| out.finds(codex, Path::new("home"));
+    assert_eq!(finds(false), Some("claude".into()));
+    assert_eq!(finds(true), Some("codex".into()));
 }
 
 #[test]

@@ -1164,7 +1164,7 @@ impl Desk {
         let Some(t) = self.talks.get_mut(tab) else {
             return;
         };
-        if !matches!(t.agent, AgentKind::Claude | AgentKind::Codex) {
+        if !(t.codex() || t.agent == AgentKind::Claude) {
             self.fail(tab, NO_CHAT);
             return;
         }

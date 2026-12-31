@@ -102,6 +102,7 @@ impl AppCtl {
         if chat.is_some() {
             self.account_moves.cancel(&[id.to_string()]);
             self.rc_tab_gone(id);
+            self.plan_end(id);
             // A plugin's form answer under way ends at its next step, which logs it (`answer_scope`).
         }
         self.chat_shown(id, chat.is_some());

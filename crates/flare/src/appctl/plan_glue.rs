@@ -22,6 +22,7 @@ use flare_term::handle::{PluginInput, TermHandle};
 use slint::{Model, ModelRc, VecModel};
 
 use super::AppCtl;
+use crate::agent_send::Typed;
 use crate::{AppWindow, PlanRow};
 
 /// The panel's number in `panel.slint`.
@@ -98,8 +99,8 @@ fn same_words(a: &str, b: &str) -> bool {
     bare(a) == bare(b)
 }
 
-fn press(h: &TermHandle, act: &Act) -> bool {
-    h.plugin_input(match act {
+fn key_of(act: &Act) -> Typed<'_> {
+    Typed::Plugin(match act {
         Act::Press(n) => PluginInput::Choose(*n),
         Act::Up => PluginInput::Key(FormKey::Up),
         Act::Words(w) => PluginInput::Type(w),
@@ -127,7 +128,8 @@ impl AppCtl {
     /// when this one cannot be shown: the question that comes is not about the old one.
     pub(crate) fn plan_came(&mut self, tab: &str, plan: Plan) {
         self.plan_end(tab);
-        if plan.steps.is_empty() || !self.is_shell_tab(tab) {
+        // A chat asks about its plan by itself.
+        if plan.steps.is_empty() || !self.is_shell_tab(tab) || self.is_chat(tab) {
             return;
         }
         let kept = vec![true; plan.steps.len()];
@@ -221,7 +223,7 @@ impl AppCtl {
 
     /// The next key of the answer under way.
     fn plan_run(&mut self, tab: &str, h: &TermHandle, ask: &PlanAsk) {
-        let Some(run) = self.plans.get_mut(tab).and_then(|ui| ui.run.as_mut()) else {
+        let Some(run) = self.plans.get(tab).and_then(|ui| ui.run.as_ref()) else {
             return;
         };
         let mine = run
@@ -235,9 +237,11 @@ impl AppCtl {
             self.plan_stop(tab, "");
             return self.focus_terminal();
         } else if let Some(act) = next_act(&run.goal, ask, run.last.as_ref()) {
-            if press(h, &act) {
-                run.last = Some(act);
-                run.typed = Some(Instant::now());
+            if self.send_to_agent(tab, None, key_of(&act)) == Ok(true) {
+                if let Some(run) = self.plans.get_mut(tab).and_then(|ui| ui.run.as_mut()) {
+                    run.last = Some(act);
+                    run.typed = Some(Instant::now());
+                }
                 None
             } else {
                 Some(STUCK)
