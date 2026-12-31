@@ -1,6 +1,6 @@
 // Settings > Accounts (rules 1533 to 1541; approved mockup docs/mockups/2026-12-13-settings-accounts.html, the one
 // table): avatar | Account (the email, and a read-only "In use" tag on the account in use) | AI | Plan | Weekly limit |
-// Status | ⋯. The Weekly limit is docs/mockups/2026-12-29-account-week-left.html, Settings A: a bar, "74% left" and under
+// Status | ⋯. The Weekly limit is docs/mockups/2026-12-29-account-week-left.html, Settings A: a bar, "26% used" and under
 // it "Resets Sat 14:00".
 // The page never picks the account in use (Max, 2026-12-13): only the quick view switches.
 //
@@ -9,7 +9,7 @@
 // words, `sub` "Checked N min ago", `button-title` the status button's words ("Sign in", "Sign in again", ""), `on` in
 // use, `code` the default avatar's letter, `art` the account's own picture (none: the default avatar), `testing` the
 // inline "Remove <email>?" is open, `placeholder` its words and `num-text` its red button's, `sub-tip` the line under the
-// row (rules 1600 and 1606), `off` no account of the AI is left (rule 1601), `week` what is left of its weekly limit.
+// row (rules 1600 and 1606), `off` no account of the AI is left (rule 1601), `week` how much of its weekly limit is used.
 
 import { Theme, Px, Motion, SettingsShape, SettingsInk, AccountInk } from "../theme.slint";
 import { SetRow, SetWeek } from "types.slint";
@@ -93,15 +93,15 @@ export component AccountStatus inherits Rectangle {
     }
 }
 
-// What is left of an account's weekly limit: the bar and "74% left", and under them "Resets Sat 14:00"; an empty bar and
+// How much of an account's weekly limit is used: the bar and "26% used", and under them "Resets Sat 14:00"; an empty bar and
 // a dash until the first answer, in the same places; or only words when there is no number.
 component AccountWeek inherits Rectangle {
     in property <SetWeek> week;
     in property <string> of;
     property <color> ink: root.week.dim ? Theme.dim : root.week.tone == 2 ? Theme.danger : root.week.tone == 1 ? SettingsInk.warn : Theme.text;
     property <color> fill: root.week.dim ? Theme.dim : root.week.tone == 2 ? Theme.danger : root.week.tone == 1 ? SettingsInk.warn : Theme.text-soft;
-    // "100% left" fits; the bars of all rows end at the same place.
-    property <length> words-w: 58px;
+    // "100% used" fits; the bars of all rows end at the same place.
+    property <length> words-w: 64px;
     property <bool> two: root.week.sub != "";
     property <length> line-y: root.two ? Px.snap(root.height / 2 - 17px) : Px.snap((root.height - 18px) / 2);
     accessible-role: text;
@@ -113,10 +113,10 @@ component AccountWeek inherits Rectangle {
         height: 5px;
         border-radius: 2.5px;
         background: Theme.text.with-alpha(0.14);
-        // With none left a stub in the danger ink stays; 1 percent still shows.
-        if root.week.left >= 0: Rectangle {
+        // Nothing used is the empty bar; 1 percent still shows.
+        if root.week.used > 0: Rectangle {
             x: 0px;
-            width: max(parent.height, parent.width * root.week.left / 100);
+            width: max(parent.height, parent.width * root.week.used / 100);
             height: parent.height;
             border-radius: 2.5px;
             background: root.fill;

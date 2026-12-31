@@ -909,7 +909,7 @@ fn week_of(f: &Fx, id: &str) -> (String, String, i32) {
         .find(|r| r.id == format!("account:{id}"))
         .unwrap_or_else(|| panic!("the row of {id}"));
     let w = row.week;
-    (w.text.to_string(), w.sub.to_string(), w.left)
+    (w.text.to_string(), w.sub.to_string(), w.used)
 }
 
 /// How often any account was asked for its usage.
@@ -924,7 +924,7 @@ fn usage_calls(io: &crate::accounts::FakeIo) -> usize {
 /// while the page shows, the one in use by its own source and the others one at a time, and never twice within the pace
 /// they have.
 #[test]
-fn the_accounts_page_shows_what_is_left_and_asks_only_while_it_shows() {
+fn the_accounts_page_shows_what_is_used_and_asks_only_while_it_shows() {
     let f = Fx::new(1.0);
     let (_hub, io) = with_accounts(&f);
     f.page("agents");
@@ -937,13 +937,13 @@ fn the_accounts_page_shows_what_is_left_and_asks_only_while_it_shows() {
         "the source did not run on the other page, so its late answer was dropped"
     );
     wait(&f, "the other account", || {
-        week_of(&f, "claude:3fa9c2d1").2 == 74
+        week_of(&f, "claude:3fa9c2d1").2 == 26
     });
     let (text, sub, _) = week_of(&f, "claude:3fa9c2d1");
-    assert_eq!(text, "74% left");
+    assert_eq!(text, "26% used");
     assert!(sub.starts_with("Resets "), "{sub}");
     claude_told(&f, 78.4);
-    assert_eq!(week_of(&f, "claude:default").0, "22% left");
+    assert_eq!(week_of(&f, "claude:default").0, "78% used");
     // Signed out, as its status says; it has its try too, and then its pace holds it.
     wait(&f, "the sign-in words", || {
         week_of(&f, "claude:5be0a7c4").0 == "Sign in to see it"
@@ -952,7 +952,7 @@ fn the_accounts_page_shows_what_is_left_and_asks_only_while_it_shows() {
     // Left and opened again within the minute: no second call, and the numbers are there at once.
     f.page("agents");
     f.page("accounts");
-    assert_eq!(week_of(&f, "claude:3fa9c2d1").2, 74);
+    assert_eq!(week_of(&f, "claude:3fa9c2d1").2, 26);
     f.ctl.borrow_mut().quick_redraw();
     f.pump();
     assert_eq!(usage_calls(&io), 2);
@@ -960,20 +960,20 @@ fn the_accounts_page_shows_what_is_left_and_asks_only_while_it_shows() {
     f.page("agents");
     claude_told(&f, 10.0);
     f.page("accounts");
-    assert_eq!(week_of(&f, "claude:default").0, "22% left");
+    assert_eq!(week_of(&f, "claude:default").0, "78% used");
 }
 
-/// In the smallest window the columns stay apart: a long email, a long plan and "100% left" are cut or fit before the
+/// In the smallest window the columns stay apart: a long email, a long plan and "100% used" are cut or fit before the
 /// next column.
 #[test]
 fn the_accounts_columns_stay_apart_in_the_smallest_window() {
     for s in [1.0_f32, 1.5, 2.25] {
         let f = Fx::wide(s, 560);
         let (_hub, io) = with_accounts(&f);
-        io.usages.lock().unwrap()[0].1.weekly = Some(0);
+        io.usages.lock().unwrap()[0].1.weekly = Some(100);
         f.page("accounts");
         wait(&f, "the reading", || {
-            week_of(&f, "claude:3fa9c2d1").0 == "100% left"
+            week_of(&f, "claude:3fa9c2d1").0 == "100% used"
         });
         let _ = f.h.render(); // the first frame settles the layout
         let img = f.h.render();
@@ -1008,7 +1008,7 @@ fn the_accounts_page_found_by_search_asks_too() {
     f.pump();
     assert_eq!(f._settings.borrow().current_page(), "accounts");
     wait(&f, "the other account", || {
-        week_of(&f, "claude:3fa9c2d1").2 == 74
+        week_of(&f, "claude:3fa9c2d1").2 == 26
     });
     assert!(usage_calls(&io) > 0);
 }
@@ -1047,17 +1047,17 @@ fn with_the_usage_off_the_accounts_page_asks_nothing_and_says_so() {
         }
         set(false);
         wait(&f, "the other account", || {
-            week_of(&f, "claude:3fa9c2d1").2 == 74
+            week_of(&f, "claude:3fa9c2d1").2 == 26
         });
         set(true);
-        assert_eq!(week_of(&f, "claude:3fa9c2d1").2, 74, "{key}: it is there");
+        assert_eq!(week_of(&f, "claude:3fa9c2d1").2, 26, "{key}: it is there");
     }
 }
 
 /// `FLARE_ACCOUNTS_SHOTS=<folder>` saves the page with every state, dark and light, at 100 and 225 percent, and in the
 /// smallest window.
 #[test]
-fn screenshots_of_what_is_left_on_the_accounts_page() {
+fn screenshots_of_what_is_used_on_the_accounts_page() {
     let Ok(dir) = std::env::var("FLARE_ACCOUNTS_SHOTS") else {
         return;
     };
@@ -1107,7 +1107,9 @@ fn screenshots_of_what_is_left_on_the_accounts_page() {
                 };
                 shot("-waiting");
                 claude_told(&f, 78.0);
-                wait(&f, "the readings", || week_of(&f, "claude:5be0a7c4").2 == 0);
+                wait(&f, "the readings", || {
+                    week_of(&f, "claude:5be0a7c4").2 == 100
+                });
                 wait(&f, "the checks", || {
                     let rows = hub.borrow().info().rows;
                     rows.iter()
