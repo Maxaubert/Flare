@@ -2,6 +2,8 @@
 //! measured screens (the strings of plan step 0's fixture, in a short tab), the rows of the Flare mark's menu (and a
 //! tab's "Manage session" tick) picked through `menu_picked`, and the keys read back from what each fake shell was sent.
 
+use std::sync::atomic::Ordering;
+
 use flare_agent::remote_control::RcState;
 use slint::Model;
 
@@ -912,6 +914,505 @@ fn an_account_move_waits_for_the_tick() {
         written(f, "C:\\a") == "/remote-control\r/exit"
     });
     assert!(!f.ctl.borrow().rc_running(&a));
+}
+
+const IS_ON: &str = "  /remote-control is active · Continue here, on your phone, or at https://claude.ai/code/session_XXXX";
+const ECHO: &str = "❯ /remote-control";
+
+/// Tab `cwd` with Claude at rest under this header; the process poll says that it is Claude.
+fn known_claude(f: &Fx, cwd: &str, header: Option<&str>) -> String {
+    let id = claude(f, cwd, header);
+    super::claude_sessions_tests::poll_says(f, &id, true);
+    id
+}
+
+fn account_in_use(f: &Fx) -> String {
+    let hub = f.ctl.borrow().accounts_hub().expect("the accounts");
+    hub.borrow().store().active_id("claude").to_string()
+}
+
+/// The person picks this account in the quick view, and its login is live.
+fn picks_account(f: &Fx, to: &str) {
+    f.ctl.borrow_mut().quick_account_picked(to);
+    f.pump_until("the switch", |f| account_in_use(f) == to);
+    let hub = f.ctl.borrow().accounts_hub().expect("the accounts");
+    f.pump_until("the readings", |_| !hub.borrow().switch_pending());
+}
+
+const OTHER: &str = "3fa9c2d1";
+const THIRD: &str = "5be0a7c4";
+
+/// The person picks the third account.
+fn picks_third(f: &Fx) {
+    let hub = f.ctl.borrow().accounts_hub().expect("the accounts");
+    hub.borrow_mut().pick_live(THIRD);
+    f.pump_until("the switch", |f| account_in_use(f) == THIRD);
+    f.pump_until("the readings", |_| !hub.borrow().switch_pending());
+}
+
+fn coming_back(f: &Fx) -> Vec<String> {
+    f.ctl.borrow().rc_coming_back()
+}
+
+/// A window with the live switch on and these tabs at the measured size.
+fn with_switch(cwds: &[&str]) -> Fx {
+    let f = fx();
+    f.start_restore_and_wait();
+    super::live_switch_tests::with_accounts_live(&f, false, None);
+    open(&f, cwds);
+    f
+}
+
+/// Rule 2232: after a switch Remote Control comes back where it was on, and nowhere else, with the job of a tick. What
+/// still says on is no proof, and no key goes in before Claude has stopped it.
+#[test]
+fn remote_control_comes_back_after_an_account_switch() {
+    let f = with_switch(&["C:\\a", "C:\\b"]);
+    let a = known_claude(&f, "C:\\a", Some(" · /rc"));
+    known_claude(&f, "C:\\b", Some(""));
+    picks_account(&f, OTHER);
+    assert_eq!(coming_back(&f), std::slice::from_ref(&a));
+    later(&f, 5_000);
+    assert_eq!(written(&f, "C:\\a"), "", "not stopped yet");
+    // Claude's own word that it stopped (from its program, 2.1.358) is no "off" of the person.
+    let stopped = "  Remote Control stopped because Claude Code on the computer running this session is now signed in to a";
+    draw(
+        &f,
+        "C:\\a",
+        Some(""),
+        &["  \u{23bf}  Remote Control disconnected.", stopped],
+        Some(""),
+    );
+    later(&f, 300);
+    later(&f, crate::rc_back::STAND_MS - 1);
+    assert_eq!(written(&f, "C:\\a"), "", "Claude may do it itself");
+    later(&f, 300);
+    assert_eq!(written(&f, "C:\\a"), "/remote-control");
+    draw(
+        &f,
+        "C:\\a",
+        Some(""),
+        &[SLASH_CONNECT],
+        Some("/remote-control"),
+    );
+    later(&f, ENTER_AFTER_MS);
+    assert_eq!(written(&f, "C:\\a"), "/remote-control\r");
+    draw(&f, "C:\\a", Some(" · /rc"), &[], Some(""));
+    later(&f, 300);
+    assert!(!f.ctl.borrow().rc_running(&a) && coming_back(&f).is_empty());
+    later(&f, 60_000);
+    assert_eq!(written(&f, "C:\\a"), "/remote-control\r", "once");
+    assert_eq!(written(&f, "C:\\b"), "", "it was off");
+}
+
+/// Rule 2232: with the header gone, the old result row and the old hook report still say on. The slash row is asked; a
+/// session that is on after all gets no Enter, and the old row under the Enter is not taken for the answer.
+#[test]
+fn old_evidence_of_remote_control_says_nothing_after_a_switch() {
+    for slash in [SLASH_DISCONNECT, SLASH_CONNECT] {
+        let f = with_switch(&["C:\\a"]);
+        let a = known_claude(&f, "C:\\a", None);
+        f.say(
+            "C:\\a",
+            &format!("\x1b]777;flare-agent;state=done;session={SID};rc=1\x07"),
+        );
+        f.pump_until("the report", |f| f.ctl.borrow().hub.rc_hook(&a).is_some());
+        draw(&f, "C:\\a", None, &[ECHO, IS_ON], Some(""));
+        picks_account(&f, OTHER);
+        assert_eq!(coming_back(&f), std::slice::from_ref(&a));
+        later(&f, crate::rc_back::SETTLE_MS - 1_000);
+        assert_eq!(written(&f, "C:\\a"), "");
+        later(&f, 1_000);
+        assert_eq!(written(&f, "C:\\a"), "/remote-control");
+        draw(&f, "C:\\a", None, &[slash], Some("/remote-control"));
+        later(&f, ENTER_AFTER_MS);
+        if slash == SLASH_DISCONNECT {
+            assert_eq!(written(&f, "C:\\a"), "/remote-control\x15", "no Enter");
+            draw(&f, "C:\\a", None, &[ECHO, IS_ON], Some(""));
+            later(&f, 300);
+        } else {
+            assert_eq!(written(&f, "C:\\a"), "/remote-control\r");
+            draw(&f, "C:\\a", None, &[ECHO, IS_ON], Some(""));
+            later(&f, 300);
+            assert!(f.ctl.borrow().rc_running(&a), "the old row");
+            later(&f, crate::remote_control::OLD_ROW_MS);
+        }
+        assert!(!f.ctl.borrow().rc_running(&a) && coming_back(&f).is_empty());
+        open_mark(&f);
+        assert_eq!(row_of(&f, "a").2, 2, "ticked");
+    }
+}
+
+/// Rule 2232: a busy session and a draft are waited for; nothing joins what the person types.
+#[test]
+fn remote_control_waits_for_a_busy_session_and_a_draft() {
+    let f = with_switch(&["C:\\a"]);
+    let a = known_claude(&f, "C:\\a", Some(" · /rc"));
+    f.say("C:\\a", OSC_WORKING);
+    f.pump_until("working", |f| f.ctl.borrow().hub.working(&a));
+    picks_account(&f, OTHER);
+    draw(&f, "C:\\a", Some(""), &[], Some(""));
+    for _ in 0..3 {
+        later(&f, 3_600_000);
+    }
+    assert_eq!(written(&f, "C:\\a"), "");
+    draw(&f, "C:\\a", Some(""), &[], Some("half a thought"));
+    f.say("C:\\a", OSC_DONE);
+    f.pump_until("at rest", |f| !f.ctl.borrow().hub.working(&a));
+    later(&f, 60_000);
+    assert_eq!(written(&f, "C:\\a"), "", "a draft");
+    draw(&f, "C:\\a", Some(""), &[], Some(""));
+    later(&f, 300);
+    assert_eq!(written(&f, "C:\\a"), "/remote-control");
+    // The slash row never shows: the command does not stay in the box.
+    draw(&f, "C:\\a", Some(""), &[], Some("/remote-control"));
+    later(&f, ENTER_AFTER_MS);
+    later(&f, crate::remote_control::ECHO_WAIT_MS);
+    assert_eq!(written(&f, "C:\\a"), "/remote-control\x15");
+}
+
+/// Rule 2232: Claude starts a turn between the command and its Enter. The other tabs do not wait for it, and the tab
+/// itself gets a new try once it rests, with the command out of the box first.
+#[test]
+fn a_try_that_claudes_own_turn_cut_short_is_made_again() {
+    let f = with_switch(&["C:\\a", "C:\\b"]);
+    known_claude(&f, "C:\\a", Some(" · /rc"));
+    known_claude(&f, "C:\\b", Some(" · /rc"));
+    picks_account(&f, OTHER);
+    for cwd in ["C:\\a", "C:\\b"] {
+        draw(&f, cwd, Some(""), &[], Some(""));
+    }
+    later(&f, 300);
+    later(&f, crate::rc_back::STAND_MS);
+    let (first, second) = if written(&f, "C:\\a").is_empty() {
+        ("C:\\b", "C:\\a")
+    } else {
+        ("C:\\a", "C:\\b")
+    };
+    let id = id_of(&f, first);
+    assert_eq!(written(&f, first), "/remote-control");
+    draw(
+        &f,
+        first,
+        Some(""),
+        &[SLASH_CONNECT],
+        Some("/remote-control"),
+    );
+    f.say(first, OSC_WORKING);
+    f.pump_until("working", |f| f.ctl.borrow().hub.working(&id));
+    later(&f, ENTER_AFTER_MS);
+    assert_eq!(written(&f, second), "", "one look later");
+    later(&f, 300);
+    assert_eq!(written(&f, second), "/remote-control");
+    draw(
+        &f,
+        second,
+        Some(""),
+        &[SLASH_CONNECT],
+        Some("/remote-control"),
+    );
+    later(&f, ENTER_AFTER_MS);
+    draw(&f, second, Some(" · /rc"), &[], Some(""));
+    later(&f, 300);
+    for _ in 0..3 {
+        later(&f, 3_600_000);
+    }
+    assert_eq!(
+        written(&f, first),
+        "/remote-control",
+        "no key into its turn"
+    );
+    f.say(first, OSC_DONE);
+    f.pump_until("at rest", |f| !f.ctl.borrow().hub.working(&id));
+    later(&f, 300);
+    assert_eq!(written(&f, first), "/remote-control\x15");
+    draw(&f, first, Some(""), &[], Some(""));
+    later(&f, 300);
+    assert_eq!(coming_back(&f), [id]);
+    for _ in 0..40 {
+        if written(&f, first).ends_with("/remote-control") {
+            break;
+        }
+        later(&f, 300);
+    }
+    assert_eq!(written(&f, first), "/remote-control\x15/remote-control");
+    draw(
+        &f,
+        first,
+        Some(""),
+        &[SLASH_CONNECT],
+        Some("/remote-control"),
+    );
+    later(&f, ENTER_AFTER_MS);
+    assert!(written(&f, first).ends_with("/remote-control\r"));
+}
+
+/// Rule 2232: the person's untick, here or in Claude, and the end of the session win.
+#[test]
+fn the_person_decides_about_remote_control_after_a_switch() {
+    for what in ["untick", "in Claude", "ends"] {
+        let f = with_switch(&["C:\\a"]);
+        let a = known_claude(&f, "C:\\a", Some(" · /rc"));
+        picks_account(&f, OTHER);
+        assert_eq!(coming_back(&f).len(), 1);
+        match what {
+            "untick" => pick(&f, "a"),
+            "in Claude" => draw(
+                &f,
+                "C:\\a",
+                None,
+                &["❯ /remote-control off", "  ⎿  Remote Control disconnected."],
+                Some(""),
+            ),
+            _ => f.agent_exits(&a),
+        }
+        later(&f, 300);
+        assert!(coming_back(&f).is_empty(), "{what}");
+        let typed = written(&f, "C:\\a");
+        assert_eq!(typed.is_empty(), what != "untick");
+        draw(&f, "C:\\a", Some(""), &[], Some(""));
+        for _ in 0..4 {
+            later(&f, 20_000);
+        }
+        assert_eq!(written(&f, "C:\\a"), typed, "{what}");
+    }
+}
+
+/// Rule 2232: "All sessions" that turns the rest off means a tab too whose Remote Control was to come back.
+#[test]
+fn all_sessions_off_means_a_tab_that_waits_too() {
+    let f = with_switch(&["C:\\a", "C:\\b"]);
+    let a = known_claude(&f, "C:\\a", Some(" · /rc"));
+    known_claude(&f, "C:\\b", Some(" · /rc"));
+    picks_account(&f, OTHER);
+    assert_eq!(coming_back(&f).len(), 2);
+    // Claude is at it in a: its row cannot act.
+    draw(&f, "C:\\a", Some(" · /rc reconnecting"), &[], Some(""));
+    pick(&f, RC_ALL);
+    assert_eq!(written(&f, "C:\\b"), "/remote-control", "b goes off");
+    assert!(!coming_back(&f).contains(&a));
+    draw(&f, "C:\\a", Some(""), &[], Some(""));
+    for _ in 0..4 {
+        later(&f, 20_000);
+    }
+    assert_eq!(written(&f, "C:\\a"), "");
+}
+
+/// Rule 2232: a tab under the measured width gets no key and no job; it is given up after a while.
+#[test]
+fn a_narrow_tab_does_not_get_remote_control_back() {
+    let f = with_switch(&["C:\\a"]);
+    let a = known_claude(&f, "C:\\a", Some(" · /rc"));
+    picks_account(&f, OTHER);
+    draw(&f, "C:\\a", Some(""), &[], Some(""));
+    f.ctl.borrow_mut().on_grid_dims(100, 40);
+    f.pump();
+    let cols = |f: &Fx| f.ctl.borrow().rc_facts(&a).cols;
+    f.pump_until("the width", |f| cols(f) == 100);
+    draw(&f, "C:\\a", Some(""), &[], Some(""));
+    for _ in 0..4 {
+        later(&f, 20_000);
+        assert!(!f.ctl.borrow().rc_running(&a));
+    }
+    assert_eq!(coming_back(&f).len(), 1);
+    later(&f, crate::rc_back::GIVE_UP_MS);
+    assert!(coming_back(&f).is_empty());
+    assert_eq!(written(&f, "C:\\a"), "");
+}
+
+/// Rule 2232: another program on this computer signed in to another account. The window hears of it after Claude stopped.
+#[test]
+fn remote_control_comes_back_after_a_switch_made_elsewhere() {
+    let f = fx();
+    f.start_restore_and_wait();
+    let clock = Arc::new(std::sync::atomic::AtomicI64::new(1_000_000));
+    let io = super::live_switch_tests::with_accounts_live(&f, false, Some(Arc::clone(&clock)));
+    open(&f, &["C:\\a"]);
+    let a = known_claude(&f, "C:\\a", Some(" · /rc"));
+    later(&f, 5_000);
+    draw(&f, "C:\\a", Some(""), &[], Some(""));
+    later(&f, 5_000);
+    io.elsewhere.store(true, Ordering::SeqCst);
+    f.pump_until("the news", |f| {
+        clock.fetch_add(20, Ordering::SeqCst);
+        f.ctl.borrow_mut().live_step();
+        coming_back(f) == [a.clone()]
+    });
+    later(&f, crate::rc_back::STAND_MS + 300);
+    assert_eq!(written(&f, "C:\\a"), "/remote-control");
+}
+
+/// Rules 1799, 1862 and 2232: a tab that stopped at the limit with Remote Control on gets both after a switch by hand, one
+/// after the other. The keys of the first are no use of the session, and they do not start the 3 in a row anew.
+#[test]
+fn a_stopped_tab_gets_remote_control_back_and_then_goes_on() {
+    use super::auto_msg_tests::{T0, WORDS, go_to, limited, wall};
+    use super::claude_sessions_tests::poll_says;
+    let f = with_switch(&["C:\\a"]);
+    let at = wall(&f);
+    flare_settings::agent_prefs::set_auto_switch_on(&f.prefs, true);
+    f.pump();
+    let a = known_claude(&f, "C:\\a", Some(" · /rc"));
+    f.ctl.borrow_mut().auto_msg.tally.sent(&a, 0);
+    let mut want = String::new();
+    let mut keys = 0;
+    let mut now = T0;
+    for to in [OTHER, THIRD] {
+        draw(&f, "C:\\a", Some(" · /rc"), &[], Some(""));
+        // The turn that stops: the stop before it is over.
+        f.say("C:\\a", OSC_WORKING);
+        f.pump_until("a turn", |f| f.ctl.borrow().hub.failed_kind(&a).is_none());
+        later(&f, 300);
+        limited(&f, "C:\\a");
+        if to == THIRD {
+            picks_third(&f);
+        } else {
+            picks_account(&f, to);
+        }
+        let toast = f.h.comp.get_account_toast().to_string();
+        assert!(toast.ends_with(" 1 tab goes on by itself."), "{toast}");
+        draw(&f, "C:\\a", Some(""), &[], Some(""));
+        // The line is due, and waits for Remote Control.
+        now += 15;
+        go_to(&f, &at, now);
+        assert!(f.ctl.borrow().claude_run.line_tabs().is_empty());
+        later(&f, 300);
+        poll_says(&f, &a, true);
+        later(&f, crate::rc_back::STAND_MS);
+        want.push_str("/remote-control");
+        let facts = f.ctl.borrow().claude_facts(&a);
+        assert_eq!(written(&f, "C:\\a"), want, "{facts:?}");
+        draw(
+            &f,
+            "C:\\a",
+            Some(""),
+            &[SLASH_CONNECT],
+            Some("/remote-control"),
+        );
+        later(&f, ENTER_AFTER_MS);
+        want.push('\r');
+        assert_eq!(written(&f, "C:\\a"), want);
+        now += 15;
+        go_to(&f, &at, now);
+        assert!(f.ctl.borrow().claude_run.line_tabs().is_empty(), "its job");
+        draw(&f, "C:\\a", Some(" · /rc"), &[], Some(""));
+        later(&f, crate::claude_sessions::QUIET_MS);
+        now += 15;
+        go_to(&f, &at, now);
+        assert_eq!(
+            f.ctl.borrow().claude_run.line_tabs(),
+            std::slice::from_ref(&a)
+        );
+        poll_says(&f, &a, true);
+        want.push_str(WORDS);
+        f.pump_until("the words", |f| written(f, "C:\\a") == want);
+        draw(&f, "C:\\a", Some(" · /rc"), &[], Some(WORDS));
+        later(&f, crate::claude_sessions::ENTER_AFTER_MS);
+        poll_says(&f, &a, true);
+        want.push('\r');
+        f.pump_until("the Enter", |f| written(f, "C:\\a") == want);
+        // The window hears of the 4 keys of this round, and then of no other for a while.
+        keys += 4;
+        f.pump_until("the keys", |f| {
+            f.ctl.borrow_mut().host_wake();
+            f.ctl.borrow().hub.typed_count(&a) == keys
+        });
+        later(&f, crate::claude_sessions::QUIET_MS);
+    }
+    let tip = f.row(0).tip.to_string();
+    assert!(tip.contains("paused after 3 in a row"), "{tip}");
+}
+
+/// Rules 1862 and 2232: the person switches again between the command and its Enter. That Enter is still Flare's own, so
+/// the stopped tab goes on as the toast says.
+#[test]
+fn another_switch_between_the_command_and_its_enter_keeps_the_tabs_wait() {
+    use super::auto_msg_tests::{T0, go_to, limited, wall};
+    let f = with_switch(&["C:\\a"]);
+    let at = wall(&f);
+    flare_settings::agent_prefs::set_auto_switch_on(&f.prefs, true);
+    f.pump();
+    let a = known_claude(&f, "C:\\a", Some(" · /rc"));
+    limited(&f, "C:\\a");
+    picks_account(&f, OTHER);
+    draw(&f, "C:\\a", Some(""), &[], Some(""));
+    later(&f, 300);
+    super::claude_sessions_tests::poll_says(&f, &a, true);
+    later(&f, crate::rc_back::STAND_MS);
+    assert_eq!(written(&f, "C:\\a"), "/remote-control");
+    draw(
+        &f,
+        "C:\\a",
+        Some(""),
+        &[SLASH_CONNECT],
+        Some("/remote-control"),
+    );
+    picks_third(&f);
+    let toast = f.h.comp.get_account_toast().to_string();
+    assert!(toast.ends_with(" 1 tab goes on by itself."), "{toast}");
+    later(&f, ENTER_AFTER_MS);
+    assert_eq!(written(&f, "C:\\a"), "/remote-control\r");
+    draw(&f, "C:\\a", Some(" · /rc"), &[], Some(""));
+    f.pump_until("the keys", |f| {
+        f.ctl.borrow_mut().host_wake();
+        f.ctl.borrow().hub.typed_count(&a) == 2
+    });
+    go_to(&f, &at, T0 + 5);
+    go_to(&f, &at, T0 + 60);
+    assert!(f.ctl.borrow().auto_msg.limits.active(), "it still waits");
+    later(&f, crate::rc_back::LINE_WAIT_MS);
+    super::claude_sessions_tests::poll_says(&f, &a, true);
+    go_to(&f, &at, T0 + 70);
+    assert_eq!(f.ctl.borrow().claude_run.line_tabs(), [a]);
+}
+
+/// Rules 1544 and 2232: a tab that moves the old way, with a new shell, gets Remote Control back in its new Claude. An old
+/// "is active" row that the resume shows again is no reading.
+#[test]
+fn remote_control_comes_back_in_a_tab_that_moved_the_old_way() {
+    let f = fx_with(Opts {
+        shells: Some(vec![resume_pwsh()]),
+        ..Opts::default()
+    });
+    f.start_restore_and_wait();
+    super::claude_sessions_tests::with_accounts(&f);
+    open(&f, &["C:\\a"]);
+    let a = known_claude(&f, "C:\\a", Some(" · /rc"));
+    f.ctl.borrow_mut().quick_account_picked(OTHER);
+    f.pump_until("the exit", |f| written(f, "C:\\a") == "/exit");
+    draw(&f, "C:\\a", Some(" · /rc"), &[], Some("/exit"));
+    later(&f, crate::claude_sessions::ENTER_AFTER_MS);
+    f.pump_until("the Enter", |f| written(f, "C:\\a") == "/exit\r");
+    super::claude_sessions_tests::prompt(&f, "C:\\a");
+    f.pump_until("the new shell", |f| f.made_with("C:\\a").len() == 2);
+    assert_eq!(coming_back(&f), std::slice::from_ref(&a));
+    let new = f.made_with("C:\\a")[1].clone();
+    let screen = [
+        "  118",
+        "  119",
+        "",
+        ECHO,
+        IS_ON,
+        RULE,
+        "\u{276f}\u{a0}",
+        RULE,
+        "  auto mode on",
+    ];
+    new.feed(
+        format!(
+            "\x1b]0;\u{2733} Claude Code\x07\x1b]777;flare-agent;state=done;session={SID}\x07\x1b[?1049h\x1b[2J\x1b[H{}",
+            screen.join("\r\n")
+        )
+        .as_bytes(),
+    );
+    super::claude_sessions_tests::poll_says(&f, &a, true);
+    f.pump_until("the new Claude", |f| {
+        let t = f.ctl.borrow().claude_facts(&a);
+        t.claude && t.look_claude && t.prompt_box.as_deref() == Some("")
+    });
+    later(&f, 300);
+    later(&f, crate::rc_back::SETTLE_MS + 300);
+    f.pump_until("the command", |_| new.written() == b"/remote-control");
 }
 
 /// Rule 1520, drawn: the Flare mark's menu with the Remote Control flyout beside its row, then a tab's "Manage session"

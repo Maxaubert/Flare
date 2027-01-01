@@ -25,6 +25,9 @@ pub const PLUGIN_DIRS_SEP: &str = if cfg!(windows) { ";" } else { ":" };
 /// agy's switch for its OSC 7501 status reports. agy asks the terminal first (`OSC 7501 ; ?`); Flare
 /// sets the switch instead of answering, so every shell gets it `on` unless the user set it already.
 pub const AGY_STATUS_VAR: &str = "AGY_CLI_OSC7501";
+/// Claude Code's switch for its "This session belongs to another account" question (rule 2231): with `1` a session goes
+/// on with the account that is signed in now (its changelog and program, 2.1.358).
+pub const NO_ACCOUNT_DIALOG_VAR: &str = "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG";
 /// Variables that name another session; a shell in a Flare tab never inherits them.
 pub const SESSION_MARKERS: [&str; 13] = [
     "CLAUDECODE",
@@ -74,7 +77,8 @@ pub struct PluginEnv {
     /// use, set over any inherited value whatever its case. Empty for the default accounts: no variable at all.
     pub env: Vec<(String, String)>,
     /// A Claude session's resume lets the account the tab runs under continue a session another account started
-    /// (`--allow-account-switch`, rule 1543): on while this PC has more than one Claude account.
+    /// (`--allow-account-switch`, rule 1543), and a session that stays open asks nothing after a switch
+    /// ([`NO_ACCOUNT_DIALOG_VAR`], rule 2231): on while this PC has more than one Claude account.
     pub account_switch: bool,
 }
 
@@ -98,6 +102,10 @@ pub fn plugin_key(p: Option<&PluginEnv>) -> String {
             let mut k = format!("{}|{}", if p.on { 1 } else { 0 }, p.dir);
             for (name, v) in &p.env {
                 k.push_str(&format!("|{name}={v}"));
+            }
+            // A spare from before the second account lacks the variable of rule 2231.
+            if p.account_switch {
+                k.push_str("|accounts");
             }
             k
         }
@@ -187,6 +195,10 @@ pub fn pty_env(
         for (k, v) in &p.env {
             out.retain(|(o, _)| !o.eq_ignore_ascii_case(k));
             out.push((k.clone(), v.clone()));
+        }
+        // The person's own value stands, whatever it says.
+        if p.account_switch && !env_has(&out, NO_ACCOUNT_DIALOG_VAR) {
+            out.push((NO_ACCOUNT_DIALOG_VAR.to_string(), "1".to_string()));
         }
     }
     if let Some(p) = plugin.filter(|p| !p.dir.is_empty()) {
@@ -694,6 +706,28 @@ mod tests {
             with_plugin_dir(Some("D:\\a;E:\\b"), Some("C:\\F\\claude-plugin"), &never),
             "D:\\a;E:\\b;C:\\F\\claude-plugin"
         );
+    }
+
+    /// Rule 2231: with more than one Claude account a tab's Claude asks nothing after a switch. With one account nothing
+    /// is set, the person's own value stands, and a spare shell from before the second account is not taken.
+    #[test]
+    fn claude_asks_nothing_after_a_switch_only_with_several_accounts() {
+        let several = PluginEnv {
+            account_switch: true,
+            ..off()
+        };
+        let of = |from: &[(&str, &str)], p: &PluginEnv| {
+            let r = pty_env(&e(from), Some("pwsh"), Some(p), None, None, None);
+            assert!(count_upper(&r, NO_ACCOUNT_DIALOG_VAR) <= 1);
+            get(&r, NO_ACCOUNT_DIALOG_VAR).map(str::to_string)
+        };
+        assert_eq!(of(&[], &several).as_deref(), Some("1"));
+        assert_eq!(of(&[], &off()), None);
+        for own in ["0", ""] {
+            let from = [("Claude_Code_Disable_Account_Dialog", own)];
+            assert_eq!(of(&from, &several).as_deref(), Some(own));
+        }
+        assert_ne!(plugin_key(Some(&several)), plugin_key(Some(&off())));
     }
 
     #[test]

@@ -870,6 +870,8 @@ pub struct AppCtl {
     leaving: accounts_glue::Leaving,
     /// The Remote Control rows' ticks and unticks under way (rules 1522 to 1524).
     rc_run: crate::remote_control::RcRunner,
+    /// The sessions whose Remote Control comes back after an account switch (rule 2232).
+    rc_back: rc_glue::Returning,
     /// When the open menu's Remote Control rows were last written, and whether newer terminal output waits for a
     /// write (the rows follow the screens at most every `RC_MENU_MS`).
     rc_menu_at: Option<u64>,
@@ -1552,6 +1554,7 @@ impl AppCtl {
             auto_msg,
             leaving: accounts_glue::Leaving::default(),
             rc_run: crate::remote_control::RcRunner::default(),
+            rc_back: rc_glue::Returning::default(),
             rc_menu_at: None,
             rc_menu_dirty: false,
             claude_ask: None,

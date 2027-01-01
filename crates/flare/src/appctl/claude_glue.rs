@@ -62,7 +62,7 @@ impl AppCtl {
     /// [`AppCtl::claude_facts`] with what only a line of Flare's own needs: the whole screen asks nothing, and no
     /// account move has the tab. Read only for such a line, since it reads the screen again. A session another computer
     /// opened here takes only the line after a usage limit; the keys typed on that computer count as typed here.
-    fn line_facts(&self, id: &str, line: FixedLine) -> TabFacts {
+    pub(super) fn line_facts(&self, id: &str, line: FixedLine) -> TabFacts {
         let mut f = if line == FixedLine::Continue && self.model.is_hidden(id) {
             self.claude_facts_of(id)
         } else {

@@ -90,6 +90,7 @@ pub enum AccountsMsg {
         from: String,
         to: String,
         auto: bool,
+        undo: bool,
         quiet: bool,
         result: Result<Done, Fail>,
     },
@@ -233,11 +234,12 @@ pub enum Effect {
     /// one forgets the numbers read so far (with the default accounts alone, nothing changes).
     Loaded,
     /// A live switch made `to` live (rule 1660; `moved`: the login changed, so the tabs follow on their next call).
-    /// Not `quiet`: the toast says so, with Undo back to `from`.
+    /// Not `quiet`: the toast says so, with Undo back to `from`. `undo`: the person pressed that Undo.
     LiveSwitched {
         from: String,
         to: String,
         auto: bool,
+        undo: bool,
         quiet: bool,
         moved: bool,
     },
@@ -247,6 +249,8 @@ pub enum Effect {
     },
     /// Another account's refreshed login was parked and the live one written back (rule 1665).
     LiveRestored,
+    /// The computer signed in to another account, and not by this Flare (rule 2232).
+    LiveElsewhere,
     /// At the limit and no account has room (rule 1666): said once.
     AllAtLimit,
     /// The use of accounts not in use was read, or could not be: only the quick view is drawn again.
@@ -267,11 +271,14 @@ struct AutoState {
     /// `rate_limit` stop, or the relay's 429 when it runs).
     live_reading: Option<Reading>,
     refused: Option<Refusal>,
+    /// The same call while a tab stands stopped on it, with the automatic switch off too: an account left then has no
+    /// room for a switch by hand ([`AccountsHub::room_in`]).
+    stands: Option<Refusal>,
     /// A refused call of a tab on Fable was dropped for a reading with room, and the tab is still stopped: that reading
     /// can lag, and Fable's limit alone switches nothing, so the next reading that shows it spent brings the call back.
     fable_later: bool,
-    /// The accounts left at their limit: they count as spent until a reading shows room again, so no two accounts are
-    /// switched back and forth.
+    /// The accounts left at their limit, by the automatic switch or by hand: they count as spent until a reading shows
+    /// room again, so no two accounts are switched back and forth.
     left: HashMap<String, LeftSpent>,
     /// The other accounts' readings, when they were last asked for, and whether a read runs.
     readings: HashMap<String, Reading>,
@@ -285,7 +292,7 @@ struct AutoState {
     said: Option<&'static str>,
 }
 
-/// An account that the automatic switch left at its limit.
+/// An account that was left at its limit.
 #[derive(Clone, Copy, Debug)]
 struct LeftSpent {
     at: i64,
@@ -374,6 +381,7 @@ const AUTO_LOOK_S: i64 = 60;
 #[derive(Debug)]
 struct NextLive {
     to: String,
+    undo: bool,
     quiet: bool,
     /// The emails to tell the live login's owner by, taken when it was asked for (a removed account's included); None:
     /// the list as it is when it runs.
@@ -613,6 +621,10 @@ impl AccountsHub {
     /// Makes Claude account `to` live on a worker (rule 1660). False when one runs already, `to` is in use or not
     /// listed.
     pub fn live_switch(&mut self, to: &str, auto: bool) -> bool {
+        self.live_switch_by(to, auto, false)
+    }
+
+    fn live_switch_by(&mut self, to: &str, auto: bool, undo: bool) -> bool {
         if !self.live_mode()
             || !self.loaded
             || self.live_busy
@@ -622,7 +634,7 @@ impl AccountsHub {
             return false;
         }
         let emails = self.claude_emails();
-        self.live_switch_with(to, auto, false, emails);
+        self.live_switch_with(to, auto, undo, false, emails);
         true
     }
 
@@ -638,16 +650,26 @@ impl AccountsHub {
         self.auto.refused.is_some()
     }
 
-    /// A person's pick or Undo (rule 1667): it runs now, or right after the switch under way (never dropped).
+    /// A person's pick (rule 1667): it runs now, or right after the switch under way (never dropped).
     pub fn pick_live(&mut self, to: &str) {
+        self.by_hand(to, false);
+    }
+
+    /// Undo on the toast: back to `to`, as [`AccountsHub::pick_live`]. No stopped tab goes on for it (rule 1862).
+    pub fn undo_live(&mut self, to: &str) {
+        self.by_hand(to, true);
+    }
+
+    fn by_hand(&mut self, to: &str, undo: bool) {
         if self.live_busy {
             self.live_next = Some(NextLive {
                 to: to.to_string(),
+                undo,
                 quiet: false,
                 emails: None,
             });
         } else {
-            self.live_switch(to, false);
+            self.live_switch_by(to, false, undo);
         }
     }
 
@@ -655,6 +677,7 @@ impl AccountsHub {
         &mut self,
         to: &str,
         auto: bool,
+        undo: bool,
         quiet: bool,
         emails: Vec<(String, Option<String>)>,
     ) {
@@ -669,6 +692,7 @@ impl AccountsHub {
                     from,
                     to,
                     auto,
+                    undo,
                     quiet,
                     result,
                 },
@@ -687,7 +711,7 @@ impl AccountsHub {
             return;
         }
         let emails = self.claude_emails();
-        self.live_switch_with(&to, false, true, emails);
+        self.live_switch_with(&to, false, false, true, emails);
     }
 
     /// The window's timer (rules 1665 and 1732): the live login is looked at every [`WATCH_S`], one look at a time; right
@@ -762,6 +786,9 @@ impl AccountsHub {
                 x.judged = true;
             }
         }
+        if (self.auto.stands).is_some_and(|x| room && !r.spent_for(x.fable)) {
+            self.auto.stands = None;
+        }
     }
 
     /// The usage call of the account in use gave no reading: a refused call counts as the limit without one.
@@ -769,6 +796,17 @@ impl AccountsHub {
         if let Some(x) = &mut self.auto.refused {
             x.judged = true;
         }
+    }
+
+    /// The tests' word that account `id` is at its limit until `reset`.
+    #[cfg(test)]
+    pub fn set_spent(&mut self, id: &str, reset: i64) {
+        let left = LeftSpent {
+            at: (self.clock)(),
+            reset: Some(reset),
+            fable: false,
+        };
+        self.auto.left.insert(id.to_string(), left);
     }
 
     /// A call of the account in use was refused for its limit (rules 1666 and 1733: a tab's `rate_limit` stop, or the
@@ -793,25 +831,43 @@ impl AccountsHub {
         x.fable |= fable;
         x.other |= !fable;
         x.judged |= !ask;
+        let x = *x;
+        self.auto.stands = Some(self.auto.stands.map_or(x, |s| Refusal {
+            at: s.at,
+            fable: s.fable || x.fable,
+            other: s.other || x.other,
+            ..x
+        }));
         self.auto.fable_later = false;
         true
     }
 
     /// How many seconds ago the first of the refused calls was seen.
     pub fn refused_ago(&self) -> Option<i64> {
-        let x = self.auto.refused?;
+        let x = self.auto.refused.or(self.auto.stands)?;
         Some((self.clock)() - x.at)
     }
 
     /// No tab is stopped on the refused calls any more (used again, or closed): they switch nothing.
     pub fn limit_gone(&mut self) {
         self.auto.refused = None;
+        self.auto.stands = None;
         self.auto.fable_later = false;
     }
 
     /// Account `id` has room for a tab on Fable, as far as is known.
     pub fn fable_room(&self, id: &str) -> bool {
         !(self.auto.readings.get(id)).is_some_and(Reading::fable_spent)
+    }
+
+    /// Account `id` has room, as far as is known: for a switch by hand, which can go to any account (the automatic one
+    /// picks). `fable`: for a tab on Fable. One that could not be read counts as one with room, as there.
+    pub fn room_in(&self, id: &str, fable: bool) -> bool {
+        let now = (self.clock)();
+        let left = self.auto.left.get(id).is_some_and(|l| {
+            (fable || !l.fable) && now < l.reset.unwrap_or(l.at.min(now) + REFUSED_S)
+        });
+        !left && self.spent_until(id, fable, now).is_none() && (!fable || self.fable_room(id))
     }
 
     /// Why the automatic switch did or did nothing since the last take, for the log.
@@ -853,6 +909,7 @@ impl AccountsHub {
     /// A reading after the reset showed room again: the refused call of before the reset switches nothing any more.
     pub fn limit_over(&mut self) {
         self.auto.refused = None;
+        self.auto.stands = None;
         self.auto.fable_later = false;
         self.auto.live_reading = self.auto.live_reading.filter(|r| !r.spent());
     }
@@ -2257,11 +2314,12 @@ impl AccountsHub {
                     // Never two switches at once: this one runs right after the one under way.
                     self.live_next = Some(NextLive {
                         to,
+                        undo: false,
                         quiet: true,
                         emails: Some(emails),
                     });
                 } else {
-                    self.live_switch_with(&to, false, true, emails);
+                    self.live_switch_with(&to, false, false, true, emails);
                 }
             }
         }
@@ -2401,6 +2459,7 @@ impl AccountsHub {
                 from,
                 to,
                 auto,
+                undo,
                 quiet,
                 result,
             } => {
@@ -2415,16 +2474,20 @@ impl AccountsHub {
                         if changed || moved {
                             self.now_in_use(CLAUDE);
                         }
-                        // Not moved by a switch by itself: another Flare here made that account live first. What was
-                        // read and refused is the old account's then too.
-                        if moved || (auto && changed) {
+                        // Not moved: another Flare here made that account live first. What was read and refused is
+                        // the old account's then too.
+                        if moved || changed {
                             let spent = (self.auto.live_reading.take()).is_some_and(|r| r.spent());
                             let refused = self.auto.refused.take();
+                            let stands = self.auto.stands.take();
                             self.auto.fable_later = false;
-                            if auto {
+                            let refused = if auto { refused } else { stands };
+                            if from != to && (auto || refused.is_some()) {
                                 let fable = !spent && refused.is_some_and(|x| x.only_fable());
-                                let at = (self.clock)();
-                                let reset = self.spent_until(&from, fable, at);
+                                let now = (self.clock)();
+                                let reset = self.spent_until(&from, fable, now);
+                                // By hand it can be long after the call that was refused.
+                                let at = stands.filter(|_| !auto).map_or(now, |x| x.at.min(now));
                                 let left = LeftSpent { at, reset, fable };
                                 self.auto.left.insert(from.clone(), left);
                             }
@@ -2439,6 +2502,7 @@ impl AccountsHub {
                             from,
                             to,
                             auto,
+                            undo,
                             quiet,
                             moved,
                         }
@@ -2476,13 +2540,14 @@ impl AccountsHub {
                 match self.live_next.take() {
                     Some(NextLive {
                         to,
+                        undo,
                         quiet,
                         emails: Some(emails),
                     }) if self.store.claude.find(&to).is_some() => {
-                        self.live_switch_with(&to, false, quiet, emails);
+                        self.live_switch_with(&to, false, undo, quiet, emails);
                     }
                     Some(next) => {
-                        self.live_switch(&next.to, false);
+                        self.live_switch_by(&next.to, false, next.undo);
                     }
                     None => {}
                 }
@@ -2500,6 +2565,7 @@ impl AccountsHub {
                         self.watch_after_switch();
                         Effect::LiveRestored
                     }
+                    Watched::Elsewhere => Effect::LiveElsewhere,
                     _ => Effect::Nothing,
                 }
             }
@@ -3740,6 +3806,7 @@ mod tests {
             from: DEFAULT_ID.into(),
             to: "3fa9c2d1".into(),
             auto: false,
+            undo: false,
             quiet: false,
             moved: true,
         }));
@@ -3877,6 +3944,7 @@ mod tests {
             from: DEFAULT_ID.into(),
             to: "3fa9c2d1".into(),
             auto: false,
+            undo: false,
             quiet: false,
             moved: true,
         }));
@@ -3943,6 +4011,7 @@ mod tests {
             from: DEFAULT_ID.into(),
             to: "3fa9c2d1".into(),
             auto: true,
+            undo: false,
             quiet: false,
             moved: true,
         }));
@@ -4062,6 +4131,7 @@ mod tests {
             from: DEFAULT_ID.into(),
             to: "3fa9c2d1".into(),
             auto: true,
+            undo: false,
             quiet: false,
             moved: true,
         }));
@@ -4151,6 +4221,57 @@ mod tests {
         h.limit_seen(false, true, false);
         steps(&mut h, &seen);
         assert_eq!(h.store().active_id(CLAUDE), WORK, "nowhere to go");
+        crate::accounts::set_active_dir(CLAUDE, None);
+    }
+
+    /// Rule 1862: an account that the person leaves while a tab stands refused there has no room, with the automatic switch
+    /// on and off, and whoever made the login live. A short limit of the server, and a stop that is over, are no refusal.
+    #[test]
+    fn an_account_left_by_hand_at_its_limit_has_no_room() {
+        let half = Reading {
+            five_hour: Some(50),
+            weekly: Some(50),
+            ..Reading::default()
+        };
+        for on in [true, false] {
+            for elsewhere in [true, false] {
+                let (mut h, io, seen, now) = timed_hub(true);
+                fail(&io, DEFAULT_ID, Failure::Network);
+                assert!(h.room_in(DEFAULT_ID, false));
+                h.limit_seen(false, true, true);
+                h.auto_step(on);
+                settle(&mut h, &seen);
+                assert!(h.refused_ago().is_some(), "an older answer is known");
+                now.fetch_add(20, Ordering::SeqCst);
+                if elsewhere {
+                    *io.live.lock().unwrap() = WORK.to_string();
+                }
+                h.pick_live(WORK);
+                settle(&mut h, &seen);
+                assert_eq!(h.store().active_id(CLAUDE), WORK);
+                assert!(!h.room_in(DEFAULT_ID, false), "{on} {elsewhere}");
+                // What the old one was refused says nothing of the next ones.
+                h.pick_live(SIDE);
+                settle(&mut h, &seen);
+                assert!(h.room_in(WORK, false), "{on} {elsewhere}");
+                now.store(T + crate::auto_switch::REFUSED_S, Ordering::SeqCst);
+                assert!(h.room_in(DEFAULT_ID, false), "worth a try");
+            }
+            for short in [true, false] {
+                let (mut h, _io, seen, _) = timed_hub(true);
+                h.limit_seen(false, true, true);
+                h.auto_step(on);
+                settle(&mut h, &seen);
+                if short {
+                    h.usage_seen(half, Some(true));
+                } else {
+                    h.limit_gone();
+                }
+                h.pick_live(WORK);
+                settle(&mut h, &seen);
+                assert!(h.room_in(DEFAULT_ID, false), "{on} {short}");
+            }
+        }
         crate::accounts::set_active_dir(CLAUDE, None);
     }
 

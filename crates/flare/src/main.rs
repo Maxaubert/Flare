@@ -125,6 +125,7 @@ mod pulse_watch;
 mod quick_drag;
 mod quick_items;
 mod quiet_context;
+mod rc_back;
 mod remote_browser;
 mod remote_closes;
 mod remote_control;

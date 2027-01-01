@@ -299,6 +299,8 @@ const LATE_REPORT_MS: u64 = 2_000;
 struct TabCounts {
     /// Every key, paste or line typed in the tab, Flare's own included.
     typed: u64,
+    /// Of `typed`: what gave Remote Control back after an account switch.
+    own: u64,
     /// The prompts the agent's hooks reported (a working signal that names the session).
     prompt_hooks: u64,
     /// The answers of the process poll.
@@ -2027,6 +2029,16 @@ impl AgentHub {
     pub fn typed_ago(&self, tab: &str) -> Option<u64> {
         let at = self.ind.activity.last_input(tab)?;
         Some(self.now().saturating_sub(at))
+    }
+
+    /// Flare typed one key or word in the tab to give Remote Control back (rule 2232): no use of the session.
+    pub fn note_own_key(&mut self, tab: &str) {
+        self.counts.entry(tab.to_string()).or_default().own += 1;
+    }
+
+    /// `typed` (a count of [`AgentHub::typed_count`]) without those keys.
+    pub fn without_own_keys(&self, tab: &str, typed: u64) -> u64 {
+        typed.saturating_sub(self.counts_of(tab).own)
     }
 
     /// How many prompts the tab's agent hooks have reported.
