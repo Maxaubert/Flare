@@ -3839,7 +3839,8 @@ local server on the same port never stands in) and a click opens `ssh -N -o Batc
 `argv_word` host and user, never a shell string), on a worker, waiting at most 30 s (`TUNNEL_WAIT`; 20 s until
 2026-12-25) for the forward to listen; the panel opens at `http://127.0.0.1:<free port><path>` (`tunnel_url`). One
 tunnel per tab and host port, kept while that chip stands and dropped (ssh killed off the UI thread) when the chip goes
-or the tab closes; a failure is one line in the panel. Under `--e2e` a loopback forwarder stands in and ssh never runs.
+or the tab closes; a failure is one line in the panel. On Windows the ssh is in a job that ends with Flare's process (rule
+2223, 2027-01-01). Under `--e2e` a loopback forwarder stands in and ssh never runs.
 (2) A remote tab's folder is kept with its machine id in `flare.recentRemoteRoots`, apart from this machine's list (a
 remote path is never opened here); a tab opened in the host's home records the first folder its shell reports. (Amended
 by rule 1357 on 2026-11-21: the + menu no longer lists them; before, it listed up to 3 after the local ones, each row
@@ -3875,6 +3876,7 @@ folders_fit}`, `remote_files::Uploads::{make_folder, put_in}`, `flare_ctl::remot
 Amended 2026-12-25 (audit 475-110): The tunnel counts as up only when its own ssh (or a process below it) holds the
 local port (`remote_tunnel::forward_ready`, `flare_win::tcp_owner`). Another program that took the port first is never
 shown as the host's page. Held by `another_programs_listener_is_not_the_tunnels_forward`.
+Amended by rule 2221: on Windows a remote tab uses the computer's own browser, so the tunnel of (1) is a Mac's only.
 
 1207. **A PC host runs the serve command through `cmd /c`, Settings > Machines finds a PC's own installs, and a
 renamed copy serves its own profile.** Found 2026-11-13 over real ssh from the Mac to the PC: the PC's sshd
@@ -13238,3 +13240,111 @@ with the note `fullscreenAutoDisabled` in its state no mouse mode is asked for, 
 `flare_agent::claude_screen::keep_fullscreen`, `SessionManager::spec_for`. Held by
 `a_tab_keeps_the_full_screen_the_person_chose`, `only_the_word_fullscreen_counts` and
 `a_tabs_shell_gets_the_word_that_keeps_claudes_full_screen`. Source: the owner, 2026-12-31.
+
+## The web panel of a remote tab is its computer's browser (Windows), 2027-01-01
+
+2221. **One switch, on for Windows, and never on where the browsers do not exist.** `remote_browser::on` says whether
+remote tabs use the browsers of rule 2096. The owner took two known points on 2027-01-01: the door that ssh opens on this
+PC's loopback has no password, so any program here can use it to reach the computer, and what that computer reaches, while one of its own pages is open and
+for 30 s after (`Times::keep`); and passkeys stay on (rule 2105). Where the switch is off (a Mac, and under `--e2e`, which
+never runs ssh: `set_remote_browsers` is not called) a remote tab acts as before: Preview goes through the tunnel of rule
+1213, a page is the person's own browser's, `panels.json` is written as before, and no folder is looked at or deleted.
+Held by `the_switch_is_on_for_windows_and_never_where_there_is_no_such_browser` (on every system) and
+`with_the_switch_off_a_remote_tab_keeps_the_persons_browser`.
+
+2222. **A plain web page of a remote tab is made in its computer's browsers, whoever asked for it, and of a local tab
+never.** The choice is made in one place, `WebCtl::open_tab`, by the tab's `Place`, which the window says before every
+sync; so the Preview chip, a clicked link, the address bar, a new panel, the agent, a page brought back after a restart
+and one whose browser died all take it. Addresses stay as they are (`localhost:5173`), and there is no tunnel for a
+port. Two tabs of one computer share its browsers, two computers do not. When the list of computers is not read yet, the
+page waits; when its computer is not in the list any more, the panel says so. A link that the panel cannot take is a
+line there, not a page in the person's own browser. A public link that Flare keeps out of the panel, such as a sign-in
+(`panel_address`), still goes to the person's own browser. The computer's own sign-in page does not
+(`http://localhost:3000/login`): nobody is signed in to it elsewhere. Such an address that no panel opens, one with a
+login in it, is a line there too. Held by `a_link_to_the_computers_own_sign_in_page_opens_in_the_panel`,
+`a_remote_tabs_link_to_its_own_sign_in_page_is_sent_on`, `a_remote_tabs_page_is_its_computers_and_waits_for_ssh`,
+`with_the_computers_browser_a_preview_chip_opens_its_own_address_and_no_tunnel`,
+`the_agents_navigate_of_a_remote_tab_behind_is_the_computers_too`,
+`a_page_whose_browser_died_comes_back_in_the_same_computers_browser`, `a_page_waits_until_the_computers_are_read`,
+`nothing_of_a_remote_tab_goes_to_the_persons_browser_by_itself` and, in a real browser,
+`a_dev_server_works_at_its_own_address_with_its_redirect_and_its_web_socket`. Not held by a test: all of it together
+with a real ssh to a real computer.
+
+2223. **A page of the computer waits for ssh off the window's thread, and the answer counts only for the page that is
+still wanted.** A worker opens it. The answer names the tab and the wait, so a tab or a panel that closed, another
+address, a Stop or another computer meanwhile opens nothing, and an ssh that came up for no page ends at once. A failed
+start is the panel's line in ssh's own words, and Reload tries again at once: the 5 s without a new try (`Times::rest`)
+are for the connections of a page that is open. A caller on the control channel reads "the page could not be shown" with
+the same words, not that the web view failed. While it waits the panel shows the new address and that it loads, also
+over a page that was there. A public page waits for nothing. On Windows the ssh is in a job that ends with Flare's
+process, so a quit while it still logs in leaves none behind; Preview's tunnel (rule 1213) starts the same way. Held by
+`a_page_that_is_there_shows_that_the_next_one_waits_for_ssh`, `a_quit_while_ssh_logs_in_leaves_no_ssh_behind`,
+`a_tunnels_ssh_runs_until_the_tunnel_is_dropped`,
+`a_failed_start_is_tried_again_at_once_for_a_page_and_not_for_a_connection`,
+`a_remote_tabs_page_is_its_computers_and_waits_for_ssh`, `a_failed_ssh_is_said_in_its_own_words_and_reload_tries_again`,
+`a_tab_or_a_panel_closed_while_ssh_starts_opens_nothing`, `the_page_asked_for_last_is_the_one_that_opens` and
+`flares_end_ends_every_ssh`. Not done: on a Mac a quit while Preview's ssh still logs in can leave that ssh running, as
+before. Not held by a test: an ssh that fails after the page is open; the browser shows its own error page then. A
+plugin's page or an app that was in the panel leaves the screen at once, not when ssh is up: held by
+`an_app_on_a_remote_tab_leaves_the_screen_when_a_page_is_asked_for`.
+
+2224. **A saved panel names its computer.** With the switch on, `panels.json` is version 2: each tab says its computer's
+id, and a web page also the key that `host_tunnels::computer` gives. A tab takes an entry only when the folder and the
+computer both fit, so a local and a remote tab with the same folder text keep their own pages. A page whose computer is
+gone or has another key is opened nowhere. When `machines.json` is broken, blank or not there at the start
+(`sure_machines`), a computer that is not in what was read is not taken as gone: the panel says that the list could not
+be read, and the page stays saved for a start that can read it. The page's kind is `remote-web`, a word that an older
+Flare does not know: it drops that one panel and never opens the page as a local one. A version 1 file still loads; its
+`localhost` page on a remote tab was a tunnel's port on this PC and does not come back. With the switch off such a page
+stays closed. Held by `a_linked_computers_page_keeps_its_computer_and_an_older_flare_drops_it`,
+`a_web_page_whose_computer_does_not_fit_its_kind_is_dropped`, `a_tab_takes_only_an_entry_of_its_own_computer`
+(`store.rs`), `a_local_and_a_remote_tab_with_one_folder_keep_their_own_pages_over_a_restart`,
+`a_saved_page_of_a_computer_that_changed_or_went_is_not_opened`, `a_saved_page_is_kept_when_the_list_cannot_be_read`,
+`an_older_files_tunnel_page_is_not_brought_back_on_a_remote_tab` and
+`with_the_switch_off_a_computers_saved_page_stays_closed`. Not held by a test: an older Flare itself reading the file
+(the test holds that its reader has no such word), and that the window asks `machines_at_start` at its start (the test
+calls it).
+
+2225. **A removed computer leaves no page, no ssh and no sign-in.** Removing it, or the same id with another key, closes its
+pages (closed panels too), ends its ssh and deletes both its browser folders, on a worker. A folder is renamed before it is
+deleted, which Windows refuses while a browser has a file in it open: so nothing of a browser that still runs is deleted.
+It is tried for 90 s, and what is left goes at the next start. The same computer
+added again meanwhile waits for that with a line in the panel, and then has the same proxies as before: the browser that
+Flare kept (rule 1788) knows only their ports. Only a real folder (no link to one) whose name is exactly
+one that `Computer::folder` makes, or that name while it is deleted, goes, and only when the strict read of `machines.json`
+worked and does not have the computer: a file that is broken, blank or not there deletes nothing. Held by
+`a_removed_computer_loses_its_pages_its_ssh_and_its_folders`, `the_same_name_with_another_key_is_another_computer`,
+`a_removed_computer_has_no_ssh_and_finds_its_proxies_when_it_is_added_again`, `a_broken_list_deletes_no_folder`,
+`a_computer_added_again_waits_until_its_old_folders_are_gone`, the tests of
+`remote_browser.rs`, `only_a_computers_own_folder_name_is_read_as_one` and, in a real browser,
+`a_folder_gets_another_name_only_once_its_browser_ended`. Not held by a test: a link to a folder is left alone; and the
+same computer with the same key, removed, then added again after Flare closed before the folders went, keeps its sign-ins.
+
+2226. **What does not work on a linked computer's page is not offered, or is said in one line.** "Open in browser" is not
+there for a page that only the computer has; for a public page it is, and opens the person's own browser by their click. A
+plugin's login fill is refused with a line for the plugin. A download is cancelled and the bar says "Not opened here"
+(rule 2104). Printing works for the person's page on screen, as everywhere. Full screen is off in that browser (rule 2105).
+Held by `nothing_of_a_remote_tab_goes_to_the_persons_browser_by_itself` and the tests of those rules. Not held, and not
+said: a page's own full-screen button does nothing, since the browser tells Flare nothing of it.
+
+## A reset a week ahead does not read as today, 2027-01-01
+
+2220. **A reset time names the day only while that name is clear.** Today it is the time alone, for the next six days the
+day's name and the time, and from seven days ahead the date: "8 Jan 03:25". Codex starts its week at the first use, so an
+unused one resets exactly seven days ahead and read "Fri 03:25" on a Friday, beside Claude accounts that really reset
+that day and showed only a time (issue #559). One function for every AI and every place: `reset_text`
+(`crates/flare/src/quick_items.rs`). Held by `a_reset_a_week_away_never_reads_as_today`. Source: the owner, 2027-01-01.
+
+## A tab opened through a folder link keeps its session, 2027-01-01
+
+2219. **Claude's sessions of a folder are looked for under its real path too.** Claude Code names a project folder after
+the real path, and a tab keeps the path it was opened with. For a tab opened through a junction or a symlink the restore
+found no transcript of the saved session, took it for one nobody had used (rule 1286) and started a new Claude: on
+2026-12-31 the three tabs in linked folders came back fresh and the two in real ones did not (issue #558). The real path
+(`flare_agent::resume::real_folder`) is read by the thread that looks whether the folder is there, inside
+`STAT_DEADLINE`, and never for a folder the restore may not touch: a drive that is away must not hold the other tabs, and
+a network path must not be opened. The lookups themselves still compare text. Native: `resolve_restore_within`
+(`crates/flare-tabs/src/restore.rs`) and `look_at_tab` (`accounts_glue.rs`). Held by
+`a_tab_opened_through_a_folder_link_resumes_its_session`, `a_canonical_path_is_named_as_programs_write_it` and
+`one_folder_that_never_answers_does_not_hold_the_rest_and_keeps_its_tab`. Not held by a test: `look_at_tab`. Source: the
+owner, 2027-01-01.

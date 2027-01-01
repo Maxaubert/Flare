@@ -21,6 +21,7 @@ use flare_render::decor::{Decor, DecorInk};
 use flare_render::hit::{Hit, hit_cell, past_edge_px};
 use flare_render::metrics::CellMetrics;
 use flare_shells::paste::{ClipboardState, path_shell_of};
+use flare_surfaces::hostproxy::Side;
 use flare_surfaces::link_place::panel_address;
 use flare_tabs::tip_place::BoxF;
 use flare_term::alt_click::ALT_CLICK_MS;
@@ -43,6 +44,7 @@ use flare_term::sel_machine::{
     ClickCounter, DRAG_SCROLL_MS, Drag, Press, SelMachine, SelOut, ViewBox,
 };
 use flare_term::web_url::is_web_url;
+use flare_web::remote::side_for;
 use flare_win::clipboard_port::{COPY_MAX, ClipboardPort};
 use flare_win::dblclick::DoubleClick;
 
@@ -1073,14 +1075,16 @@ impl TermUi {
     }
 
     /// A web link opens where the setting says, or in the other place (`other`). An address the panel may not open and
-    /// a sign-in are always the system browser's.
-    fn open_link(&self, tab: &str, url: &str, other: bool) {
+    /// a sign-in are always the system browser's. A remote tab's link to its own computer is the window's to decide
+    /// (`AppCtl::open_web_link`): the system browser would look for it on this one.
+    fn open_link(&self, tab: &TabInfo, url: &str, other: bool) {
         if !is_web_url(url) {
             return;
         }
-        if self.links_in_panel != other && panel_address(url).is_some() {
+        let hosts = || tab.remote && side_for(url) == Side::Host;
+        if self.links_in_panel != other && (panel_address(url).is_some() || hosts()) {
             (self.deps.post)(TermMsg::WebLink {
-                tab: tab.to_string(),
+                tab: tab.id.to_string(),
                 url: url.to_string(),
             });
         } else {
@@ -1397,7 +1401,7 @@ impl TermUi {
             _ => tab.cwd.unwrap_or_default(),
         };
         match click_action(&mark.target, shown.as_deref(), Some(base), 0) {
-            LinkAction::OpenUrl(u) => self.open_link(tab.id, &u, other),
+            LinkAction::OpenUrl(u) => self.open_link(tab, &u, other),
             // A remote tab's file link names a file of the host: never resolved or opened here; the app has the tab's
             // link fetch it (rule 303).
             LinkAction::OpenPath { text, .. } if tab.remote => {
@@ -2006,7 +2010,7 @@ impl TermUi {
                 self.copy_path_async(bases, texts);
             }
             TermMenuAct::Copy(text) => self.copy(text, COPY_MAX),
-            TermMenuAct::OpenLink(u) => self.open_link(t.id, &u, false),
+            TermMenuAct::OpenLink(u) => self.open_link(t, &u, false),
             TermMenuAct::Paste => self.read_clipboard(t.id, PasteMode::Normal),
             // The app acts on these two: the picker is the window's (`AppCtl::attach`), Help its panel.
             TermMenuAct::Attach | TermMenuAct::Help => {}
@@ -3022,6 +3026,37 @@ mod tests {
                 assert_eq!(*r.urls.borrow(), [link]);
                 assert_eq!(r.panel_links(), NO_LINK, "{link}");
             }
+        }
+    }
+
+    /// Rule 2222: whether a remote tab's own sign-in page goes to the panel is the window's word, so it is asked. Any
+    /// other sign-in, and the same address in a tab of this computer, is the system browser's.
+    #[test]
+    fn a_remote_tabs_link_to_its_own_sign_in_page_is_sent_on() {
+        let own = "http://localhost:3000/login";
+        for (remote, link, sent) in [
+            (true, own, true),
+            (true, "https://a.io/login", false),
+            (false, own, false),
+        ] {
+            let mut r = Rig::new(1.0);
+            r.remote = remote;
+            r.ui.set_links_in_panel(true);
+            r.feed(&format!("see {link} ok"));
+            r.frame();
+            r.click(8, 0);
+            let system = r.urls.borrow().clone();
+            if sent {
+                assert_eq!(r.panel_links(), [link]);
+                assert_eq!(system, NO_LINK);
+            } else {
+                assert_eq!(system, [link]);
+                assert_eq!(r.panel_links(), NO_LINK);
+            }
+            // The other place is the system browser still.
+            r.urls.borrow_mut().clear();
+            r.click_with(14, 0, OTHER);
+            assert_eq!(*r.urls.borrow(), [link]);
         }
     }
 

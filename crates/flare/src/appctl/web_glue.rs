@@ -31,7 +31,27 @@ impl AppCtl {
         flare_win::taskbar_flash::is_foreground(hwnd)
     }
 
-    /// How the browser is made (startup; the tests hand a stand-in).
+    /// The linked computers' browsers (startup): how their ssh opens and where their folders are.
+    pub fn set_remote_browsers(
+        &mut self,
+        opener: crate::host_tunnels::DoorOpener,
+        folders: crate::remote_browser::Folders,
+    ) {
+        self.web.set_remote(opener, folders);
+    }
+
+    /// Turns the switch on for a test (`WebCtl::turn_remote_on`).
+    #[cfg(test)]
+    pub(crate) fn turn_remote_browsers_on(
+        &mut self,
+        opener: crate::host_tunnels::DoorOpener,
+        folders: Option<crate::remote_browser::Folders>,
+        times: crate::host_tunnels::Times,
+    ) {
+        self.web.turn_remote_on(opener, folders, times);
+    }
+
+    /// How the browser is made (startup; tests hand a stand-in).
     pub fn set_web_factory(&mut self, f: WebFactory) {
         self.web.set_factory(f);
     }
@@ -381,6 +401,7 @@ impl AppCtl {
     /// follows (the same sync a refresh runs).
     pub(super) fn web_moved(&mut self) {
         let Some(app) = self.app() else { return };
+        self.sync_places();
         let front = self.model.active_shell().map(|t| t.id.clone());
         let ctx = self.key_context();
         self.web.sync(&app, &self.panels, front.as_deref(), ctx);
@@ -452,6 +473,10 @@ impl AppCtl {
                 return;
             }
             self.web.nav(&id, nav);
+            // No browser says so when the page was still waiting for its computer.
+            if self.web.is_remote(&id) {
+                self.refresh();
+            }
         }
     }
 
@@ -807,6 +832,7 @@ impl AppCtl {
         };
         // A tab that is behind has no browser yet; the agent's call makes one, hidden.
         let app = self.panels.app_spec(&tab).cloned();
+        self.sync_places();
         self.web.ensure_hidden(&tab, &url, app);
         match what {
             Ok(op) => {
@@ -887,7 +913,8 @@ impl AppCtl {
     }
 
     /// A web link the person clicked, for the tab's browser panel ("Open web links in"). The system browser gets it in
-    /// an account's sign-in tab, for an address `panel_address` refuses, and when the panel cannot show it.
+    /// an account's sign-in tab, for an address `panel_address` refuses, and when the panel cannot show it; never a page
+    /// that only the tab's linked computer has.
     pub(super) fn open_web_link(&mut self, tab: &str, url: &str) {
         if !flare_term::web_url::is_web_url(url) {
             return;
@@ -896,9 +923,31 @@ impl AppCtl {
             .accounts
             .as_ref()
             .is_some_and(|h| h.borrow().is_sign_in_tab(tab));
-        let address = flare_surfaces::link_place::panel_address(url).filter(|_| !sign_in);
+        // A page that only the tab's computer has is the panel's, a sign-in too: nobody is signed in to it elsewhere.
+        let address = if self.web.only_there(tab, url) {
+            let Ok(address) = flare_surfaces::web::normalize_url(url) else {
+                self.say_in_panel(
+                    tab,
+                    "Flare cannot open this address in the panel. It may hold a login, or be too long.",
+                    "Cannot open that address here",
+                    "Cannot open this address",
+                );
+                return;
+            };
+            Some(address)
+        } else {
+            flare_surfaces::link_place::panel_address(url)
+        }
+        .filter(|_| !sign_in);
+        let for_panel = address.is_some();
         if address.is_some_and(|a| self.link_in_panel(tab, &a)) {
             self.web.link_sent(tab, url);
+        } else if for_panel && self.web.is_remote(tab) {
+            // Never the person's own browser: the panel says why it did not go there, or asks the question that is up.
+            if self.web.popup_open(tab) {
+                self.web.notice(tab, crate::web_ctl::POPUP_FIRST);
+                self.refresh();
+            }
         } else {
             (self.deps.open_url)(url);
         }
@@ -950,6 +999,10 @@ impl AppCtl {
         if had {
             // The tab already had a page: send it to the new address.
             self.web.go_to(tab, url);
+            // No browser says that it loads while the page waits for its computer's ssh.
+            if self.web.is_remote(tab) {
+                self.refresh();
+            }
         }
         // A tab that is behind gets its page made hidden, and the call waits for it to load (rule 1789), as an agent's
         // look there does: answering "not loaded" at once only sent the agent round again.
@@ -964,7 +1017,7 @@ impl AppCtl {
                     crate::web_ctl::RUNTIME_URL
                 )
             } else {
-                format!("the web view could not be made: {why}")
+                format!("{}: {why}", self.web.not_shown(tab))
             };
             return Err(CtlError::new(code::UNAVAILABLE, msg));
         }
