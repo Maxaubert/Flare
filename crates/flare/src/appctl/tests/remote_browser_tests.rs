@@ -841,6 +841,12 @@ fn a_link_to_the_computers_own_sign_in_page_opens_in_the_panel() {
         });
         assert!(urls().is_empty(), "{:?}", urls());
     }
+    // One that the panel refuses is a line, not a page of this computer that gets the login.
+    c.f.ctl
+        .borrow_mut()
+        .open_web_link(&a, "http://me:pw@localhost:3000/");
+    assert!(urls().is_empty(), "{:?}", urls());
+    assert_eq!(c.f.h.comp.get_panel_sub(), "Cannot open that address here");
     // A public site's sign-in is the person's own browser's still, and so is this one with the switch off.
     let public = "https://site.example/login?redirect_uri=http://localhost:3000/";
     c.f.ctl.borrow_mut().open_web_link(&a, public);

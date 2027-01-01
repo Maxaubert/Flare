@@ -925,7 +925,16 @@ impl AppCtl {
             .is_some_and(|h| h.borrow().is_sign_in_tab(tab));
         // A page that only the tab's computer has is the panel's, a sign-in too: nobody is signed in to it elsewhere.
         let address = if self.web.only_there(tab, url) {
-            flare_surfaces::web::normalize_url(url).ok()
+            let Ok(address) = flare_surfaces::web::normalize_url(url) else {
+                self.say_in_panel(
+                    tab,
+                    "Flare cannot open this address in the panel. It may hold a login, or be too long.",
+                    "Cannot open that address here",
+                    "Cannot open this address",
+                );
+                return;
+            };
+            Some(address)
         } else {
             flare_surfaces::link_place::panel_address(url)
         }

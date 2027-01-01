@@ -3839,7 +3839,8 @@ local server on the same port never stands in) and a click opens `ssh -N -o Batc
 `argv_word` host and user, never a shell string), on a worker, waiting at most 30 s (`TUNNEL_WAIT`; 20 s until
 2026-12-25) for the forward to listen; the panel opens at `http://127.0.0.1:<free port><path>` (`tunnel_url`). One
 tunnel per tab and host port, kept while that chip stands and dropped (ssh killed off the UI thread) when the chip goes
-or the tab closes; a failure is one line in the panel. Under `--e2e` a loopback forwarder stands in and ssh never runs.
+or the tab closes; a failure is one line in the panel. On Windows the ssh is in a job that ends with Flare's process (rule
+2223, 2027-01-01). Under `--e2e` a loopback forwarder stands in and ssh never runs.
 (2) A remote tab's folder is kept with its machine id in `flare.recentRemoteRoots`, apart from this machine's list (a
 remote path is never opened here); a tab opened in the host's home records the first folder its shell reports. (Amended
 by rule 1357 on 2026-11-21: the + menu no longer lists them; before, it listed up to 3 after the local ones, each row
@@ -13211,9 +13212,9 @@ port. Two tabs of one computer share its browsers, two computers do not. When th
 page waits; when its computer is not in the list any more, the panel says so. A link that the panel cannot take is a
 line there, not a page in the person's own browser. A public link that Flare keeps out of the panel, such as a sign-in
 (`panel_address`), still goes to the person's own browser. The computer's own sign-in page does not
-(`http://localhost:3000/login`): nobody is signed in to it elsewhere. Held by
-`a_link_to_the_computers_own_sign_in_page_opens_in_the_panel`, `a_remote_tabs_link_to_its_own_sign_in_page_is_sent_on`,
-`a_remote_tabs_page_is_its_computers_and_waits_for_ssh`,
+(`http://localhost:3000/login`): nobody is signed in to it elsewhere. Such an address that no panel opens, one with a
+login in it, is a line there too. Held by `a_link_to_the_computers_own_sign_in_page_opens_in_the_panel`,
+`a_remote_tabs_link_to_its_own_sign_in_page_is_sent_on`, `a_remote_tabs_page_is_its_computers_and_waits_for_ssh`,
 `with_the_computers_browser_a_preview_chip_opens_its_own_address_and_no_tunnel`,
 `the_agents_navigate_of_a_remote_tab_behind_is_the_computers_too`,
 `a_page_whose_browser_died_comes_back_in_the_same_computers_browser`, `a_page_waits_until_the_computers_are_read`,
@@ -13253,7 +13254,8 @@ stays closed. Held by `a_linked_computers_page_keeps_its_computer_and_an_older_f
 `a_saved_page_of_a_computer_that_changed_or_went_is_not_opened`, `a_saved_page_is_kept_when_the_list_cannot_be_read`,
 `an_older_files_tunnel_page_is_not_brought_back_on_a_remote_tab` and
 `with_the_switch_off_a_computers_saved_page_stays_closed`. Not held by a test: an older Flare itself reading the file
-(the test holds that its reader has no such word).
+(the test holds that its reader has no such word), and that the window asks `machines_at_start` at its start (the test
+calls it).
 
 2225. **A removed computer leaves no page, no ssh and no sign-in.** Removing it, or the same id with another key, closes its
 pages (closed panels too), ends its ssh and deletes both its browser folders, on a worker. A folder is renamed before it is
