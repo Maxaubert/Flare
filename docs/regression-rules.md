@@ -3876,7 +3876,7 @@ folders_fit}`, `remote_files::Uploads::{make_folder, put_in}`, `flare_ctl::remot
 Amended 2026-12-25 (audit 475-110): The tunnel counts as up only when its own ssh (or a process below it) holds the
 local port (`remote_tunnel::forward_ready`, `flare_win::tcp_owner`). Another program that took the port first is never
 shown as the host's page. Held by `another_programs_listener_is_not_the_tunnels_forward`.
-Amended by rule 2221: the tunnel of (1) is for as long as remote tabs do not use the computer's own browser.
+Amended by rule 2221: on Windows a remote tab uses the computer's own browser, so the tunnel of (1) is a Mac's only.
 
 1207. **A PC host runs the serve command through `cmd /c`, Settings > Machines finds a PC's own installs, and a
 renamed copy serves its own profile.** Found 2026-11-13 over real ssh from the Mac to the PC: the PC's sshd
@@ -13194,15 +13194,16 @@ with the note `fullscreenAutoDisabled` in its state no mouse mode is asked for, 
 `a_tab_keeps_the_full_screen_the_person_chose`, `only_the_word_fullscreen_counts` and
 `a_tabs_shell_gets_the_word_that_keeps_claudes_full_screen`. Source: the owner, 2026-12-31.
 
-## The web panel of a remote tab is its computer's browser (off for now), 2026-12-31
+## The web panel of a remote tab is its computer's browser (Windows), 2027-01-01
 
-2221. **One switch, off, and never on where the browsers do not exist.** `remote_browser::on` says whether remote tabs use
-the browsers of rule 2096. It is off in every build until the owner decides on two points: the door that ssh opens on this
-PC's loopback answers any program here while a page is open, and passkeys. Whatever is wanted, it is on for Windows only.
-While it is off a remote tab acts as before: Preview goes through the tunnel of rule 1213, a page is the person's own
-browser's, `panels.json` is written as before, and no folder is looked at or deleted. Held by
-`the_switch_is_off_and_never_on_where_there_is_no_such_browser` (on every system) and
-`with_the_switch_off_a_remote_tab_keeps_the_persons_browser`. Turning it on needs that first test changed.
+2221. **One switch, on for Windows, and never on where the browsers do not exist.** `remote_browser::on` says whether
+remote tabs use the browsers of rule 2096. The owner took two known points on 2027-01-01: the door that ssh opens on this
+PC's loopback has no password, so any program here can use it to reach the computer, and what that computer reaches, while one of its own pages is open and
+for 30 s after (`Times::keep`); and passkeys stay on (rule 2105). Where the switch is off (a Mac, and under `--e2e`, which
+never runs ssh: `set_remote_browsers` is not called) a remote tab acts as before: Preview goes through the tunnel of rule
+1213, a page is the person's own browser's, `panels.json` is written as before, and no folder is looked at or deleted.
+Held by `the_switch_is_on_for_windows_and_never_where_there_is_no_such_browser` (on every system) and
+`with_the_switch_off_a_remote_tab_keeps_the_persons_browser`.
 
 2222. **A plain web page of a remote tab is made in its computer's browsers, whoever asked for it, and of a local tab
 never.** The choice is made in one place, `WebCtl::open_tab`, by the tab's `Place`, which the window says before every

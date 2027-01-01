@@ -59,7 +59,7 @@ pub(super) struct Remote {
 impl Default for Remote {
     fn default() -> Self {
         Self {
-            on: crate::remote_browser::on(),
+            on: false,
             // The window hands over the real one: a test never starts ssh.
             tunnels: HostTunnels::new(
                 Arc::new(|m| Err(format!("there is no ssh to {} here", m.name))),
@@ -101,9 +101,10 @@ impl WebCtl {
     /// Startup: how the door to a computer is opened, and where the browsers' folders are. Sweeps what a removed
     /// computer left behind, on a worker.
     pub fn set_remote(&mut self, opener: DoorOpener, folders: Folders) {
-        if !self.remote.on {
+        if !crate::remote_browser::on() {
             return;
         }
+        self.remote.on = true;
         self.remote.tunnels = HostTunnels::new(opener, Times::default());
         self.remote.folders = Some(folders.clone());
         worker("flare-remote-sweep", move || folders.sweep());

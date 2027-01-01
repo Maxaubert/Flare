@@ -4638,18 +4638,18 @@ User doc: `docs/quick-view.md`.
 
 ## The browser for a linked computer on Windows: two browsers and their walls, 2026-12-29
 
-- **Off for now.** A switch in the code decides (see the next section).
+- **Every remote tab on Windows uses them** (see the next section).
 - **Two browsers for each linked computer:** one for that computer's own pages and one for public sites. A public site
   cannot reach the computer by itself, only by your click (rules 2096 to 2100).
 - **Its pages can do less than your own:** no downloads, no saved passwords, no windows over others, no devices, no
   sound while hidden and no copy by a script (rules 2104 to 2109). Ctrl+C works.
 - **Known gap:** after a click, a page of the linked computer can still replace what is on the clipboard here.
 
-## Remote tabs in the browser of their own computer: built, switched off, 2026-12-31
+## Remote tabs in the browser of their own computer, 2027-01-01
 
-- **Off for now,** in every build. Until two points are decided, a remote tab works as before: Preview goes through a
-  tunnel, and pages open in your own browser panel (rule 2221). A Mac has no such browser yet and stays that way.
-- **Once it is on,** every web page in a remote tab opens in the browser of that computer: Preview, a link that goes to
+- **On for Windows.** On a Mac a remote tab works as before: Preview goes through a tunnel, and pages open in your own
+  browser panel (rule 2221).
+- **Every web page in a remote tab opens in the browser of that computer:** Preview, a link that goes to
   the panel (also one to that computer's own sign-in page), the address bar and a page that comes back after a
   restart. `localhost` there is that computer, at its real address, also for a redirect and a live reload (rules 2222
   and 2223).
@@ -4660,5 +4660,8 @@ User doc: `docs/quick-view.md`.
   come back (rule 2224). If the list of computers cannot be read, the page is kept for later.
 - **Removing a computer** in Settings > Machines closes its pages and deletes its sign-ins, within about a minute and a
   half or at the next start (rule 2225).
+- **Passkeys are allowed there,** with Windows Hello on this PC. Windows' own passkey window was not tried.
+- **Known limit:** while a page of the linked computer itself is open, and for 30 seconds after, other programs on this
+  PC can reach that computer, and what it can reach, through the same connection. It listens on this PC only, never on the network.
 - **Not there:** downloads, full screen, a plugin's login fill and "Open in browser" for a page that only the computer has
   (rule 2226).

@@ -11,17 +11,17 @@ use flare_web::remote::{Computer, waste};
 use crate::host_tunnels::computer;
 use crate::machines::{Machine, list_lock, sure_machines};
 
-/// Remote tabs use the linked computer's browser. Off until the owner decides on two points: the door that ssh opens on
-/// this PC's loopback answers any program here while a page is open, and passkeys.
-const WANTED: bool = false;
+/// Remote tabs use the linked computer's browser. The owner knows two points and took both (2027-01-01): the door that
+/// ssh opens on this PC's loopback answers any program here while a page is open, and passkeys stay on.
+const WANTED: bool = true;
 
 /// Only Windows has these browsers: a Mac keeps the Preview through a tunnel, whatever is wanted.
 fn usable(wanted: bool, windows: bool) -> bool {
     wanted && windows
 }
 
-/// The switch. While it is off every remote tab acts as before: Preview goes through a tunnel, and a page is the
-/// person's own browser's.
+/// The switch. Where it is off (a Mac, and under `--e2e`, which never runs ssh) a remote tab's Preview goes through a
+/// tunnel, and a page is the person's own browser's.
 pub fn on() -> bool {
     usable(WANTED, cfg!(windows))
 }
@@ -159,8 +159,8 @@ mod tests {
     use crate::machines::machines_json;
 
     #[test]
-    fn the_switch_is_off_and_never_on_where_there_is_no_such_browser() {
-        assert!(!on(), "two points wait for the owner");
+    fn the_switch_is_on_for_windows_and_never_where_there_is_no_such_browser() {
+        assert_eq!(on(), cfg!(windows));
         assert!(!usable(true, false), "a Mac keeps the tunnel");
         assert!(!usable(false, true));
         assert!(usable(true, true));
