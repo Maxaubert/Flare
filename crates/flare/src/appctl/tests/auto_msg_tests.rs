@@ -381,25 +381,102 @@ fn a_switch_that_another_flare_made_first_continues_the_tabs_here() {
     assert_eq!(lines(&f), [a]);
 }
 
-/// A switch by hand, and an Undo of the one by itself, continue no tab.
-#[test]
-fn a_switch_by_hand_or_an_undo_continues_nothing() {
-    let (f, _, at, _) = stopped_with_accounts(false);
+const BY_HAND: &str = "Switched to work@company.com. Tabs follow on their next message.";
+
+/// The person picks another account.
+fn picked(f: &Fx) {
     f.ctl.borrow_mut().quick_account_picked("3fa9c2d1");
     f.pump_until("the switch", |f| active(f) == "3fa9c2d1");
-    read_out(&f);
-    assert!(!toast(&f).contains("by itself"), "{}", toast(&f));
-    go_to(&f, &at, T0 + 600);
-    assert!(!waits(&f) && lines(&f).is_empty());
+    read_out(f);
+}
 
+/// Rule 1862 as the owner changed it on 2027-01-01: after a switch by hand the tab that stopped at the limit goes on as
+/// after the automatic one, with either setting on. The toast says so.
+#[test]
+fn a_switch_by_hand_continues_the_stopped_tab_once() {
+    for auto in [true, false] {
+        let (f, a, at, _) = stopped_with_accounts(!auto);
+        set_auto_switch_on(&f.prefs, auto);
+        f.pump();
+        picked(&f);
+        assert_eq!(toast(&f), format!("{BY_HAND} 1 tab goes on by itself."));
+        go_to(&f, &at, T0 + AFTER_SWITCH_S - 1);
+        assert!(lines(&f).is_empty(), "Undo still shows");
+        go_to(&f, &at, T0 + AFTER_SWITCH_S);
+        assert_eq!(lines(&f), std::slice::from_ref(&a));
+        poll_says(&f, &a, true);
+        f.pump_until("the words", |f| written(f, "C:\\a") == WORDS);
+        boxed(&f, "C:\\a", WORDS);
+        later(&f, ENTER_AFTER_MS);
+        poll_says(&f, &a, true);
+        f.pump_until("the Enter", |f| written(f, "C:\\a") == format!("{WORDS}\r"));
+        boxed(&f, "C:\\a", "");
+        go_to(&f, &at, T0 + 900);
+        assert_eq!(written(&f, "C:\\a"), format!("{WORDS}\r"), "once");
+    }
+}
+
+/// Rule 1862: a finished Claude, one that asks, and one that stopped with both settings off get nothing after a switch
+/// by hand.
+#[test]
+fn a_switch_by_hand_continues_only_what_stopped_at_the_limit() {
+    for what in ["finished", "asks", "off"] {
+        let f = fx();
+        f.start_restore_and_wait();
+        let at = wall(&f);
+        with_accounts_live(&f, false, Some(Arc::new(AtomicI64::new(1_000_000))));
+        set_auto_switch_on(&f.prefs, what != "off");
+        switch(&f, what != "off");
+        f.open_tabs(&["C:\\a"]);
+        let a = idle_claude(&f, "C:\\a");
+        poll_says(&f, &a, true);
+        match what {
+            "finished" => rests(&f, "C:\\a"),
+            "asks" => {
+                f.say("C:\\a", OSC_QUESTION);
+                f.pump_until("the question", |f| f.ctl.borrow().hub.question_up(&a));
+            }
+            _ => limited(&f, "C:\\a"),
+        }
+        picked(&f);
+        assert_eq!(toast(&f), BY_HAND, "{what}");
+        go_to(&f, &at, T0 + 600);
+        assert!(!waits(&f) && lines(&f).is_empty(), "{what}");
+        assert_eq!(written(&f, "C:\\a"), "", "{what}");
+    }
+}
+
+/// The person can pick an account that is at its limit: the tab does not go on there, and the toast does not say so.
+#[test]
+fn a_switch_by_hand_to_an_account_at_its_limit_continues_nothing() {
     let (f, _, at, _) = stopped_with_accounts(false);
-    switches(&f);
-    f.ctl.borrow_mut().account_toast_clicked();
-    f.pump_until("back", |f| active(f) == crate::accounts::DEFAULT_ID);
-    read_out(&f);
-    go_to(&f, &at, T0 + 600);
-    assert!(!waits(&f) && lines(&f).is_empty());
+    let hub = f.ctl.borrow().accounts_hub().expect("the accounts");
+    hub.borrow_mut().set_spent("3fa9c2d1", 1_003_600);
+    picked(&f);
+    assert_eq!(toast(&f), BY_HAND);
+    go_to(&f, &at, T0 + 60);
+    assert!(lines(&f).is_empty());
     assert_eq!(written(&f, "C:\\a"), "");
+}
+
+/// An Undo continues no tab: not one of the automatic switch, and not one of a switch by hand.
+#[test]
+fn an_undo_continues_nothing() {
+    for by_hand in [false, true] {
+        let (f, _, at, _) = stopped_with_accounts(false);
+        if by_hand {
+            picked(&f);
+        } else {
+            switches(&f);
+        }
+        f.ctl.borrow_mut().account_toast_clicked();
+        f.pump_until("back", |f| active(f) == crate::accounts::DEFAULT_ID);
+        read_out(&f);
+        assert!(!toast(&f).contains("by itself"), "{}", toast(&f));
+        go_to(&f, &at, T0 + 600);
+        assert!(!waits(&f) && lines(&f).is_empty());
+        assert_eq!(written(&f, "C:\\a"), "");
+    }
 }
 
 /// The person's own words and a question on the screen stay as they are after the switch.

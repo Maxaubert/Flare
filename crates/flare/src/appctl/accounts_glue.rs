@@ -20,6 +20,17 @@ use crate::{AppWindow, QuickAccount};
 /// A tab and the number of prompts its hooks have reported: one turn of it.
 pub(super) type Turn = (String, u64);
 
+/// Who made a live switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SwitchedBy {
+    /// Flare itself, at the limit.
+    Flare,
+    /// The person picked the account, or added it.
+    Person,
+    /// An Undo, a removal or the start: no stopped tab goes on for it.
+    Back,
+}
+
 /// How long the account toast shows (rule 1667).
 pub(super) const ACCOUNT_TOAST_MS: u64 = 8_000;
 /// What a Claude tab that does not read the live login counts as being on, with the live switch on (rules 1662 and
@@ -177,9 +188,17 @@ impl AppCtl {
                 from,
                 to,
                 auto,
+                undo,
                 quiet,
                 moved,
-            } => self.live_switched(&from, &to, auto, quiet, moved),
+            } => {
+                let by = match (auto, undo || quiet) {
+                    (true, _) => SwitchedBy::Flare,
+                    (false, false) => SwitchedBy::Person,
+                    (false, true) => SwitchedBy::Back,
+                };
+                self.live_switched(&from, &to, by, quiet, moved);
+            }
             Effect::LiveFailed { still_on } => {
                 let name = self
                     .accounts
@@ -217,15 +236,16 @@ impl AppCtl {
     /// A live switch made `to` live (rules 1660, 1666 and 1730): the tabs follow on their next message (with the relay
     /// fallback, after its settle time), new tabs and the usage follow, tabs that do not read the live login move the
     /// old way, and the toast says so.
-    fn live_switched(&mut self, from: &str, to: &str, auto: bool, quiet: bool, moved: bool) {
+    fn live_switched(&mut self, from: &str, to: &str, by: SwitchedBy, quiet: bool, moved: bool) {
         if moved && let Some(r) = crate::claude_relay::running() {
             r.switched();
         }
         let relay = (self.accounts.as_ref()).is_some_and(|h| h.borrow().relay_on());
-        // Not moved by a switch by itself: another Flare on this computer made `to` live first.
-        let by_itself = auto && from != to;
-        // The tabs that stopped at the limit go on only after a switch by itself.
-        let go = if by_itself {
+        let auto = by == SwitchedBy::Flare;
+        // `from != to` and not moved: another Flare on this computer made `to` live first.
+        let changed = from != to;
+        // The tabs that stopped at the limit go on after a switch by itself and after one by hand (rule 1862).
+        let go = if changed && by != SwitchedBy::Back {
             // With the relay a tab takes the new login only after its settle time.
             let after = if relay {
                 crate::accounts_page::READINGS_WAIT_S
@@ -233,15 +253,16 @@ impl AppCtl {
                 crate::auto_msg::AFTER_SWITCH_S
             };
             let stopped = self.limit_tabs.len();
-            let go = self.limit_tabs_go_on(to, after);
-            auto_switch_crumb("switched", &[("tabs", go), ("stopped", stopped)]);
+            let go = self.limit_tabs_go_on(to, after, !auto);
+            let word = if auto { "switched" } else { "by-hand" };
+            auto_switch_crumb(word, &[("tabs", go), ("stopped", stopped)]);
             self.account_follows("claude");
             go
         } else {
             self.account_switched("claude");
             0
         };
-        if moved || by_itself {
+        if moved || changed {
             self.limit_refused.clear();
             self.limit_turns = (self.session_ids())
                 .map(|id| (id.to_string(), self.hub.prompt_hooks(id)))
@@ -258,18 +279,18 @@ impl AppCtl {
             let h = hub.borrow();
             (h.claude_name(from), h.claude_name(to))
         };
+        let tail = match go {
+            0 => String::new(),
+            1 => " 1 tab goes on by itself.".to_string(),
+            n => format!(" {n} tabs go on by themselves."),
+        };
         let text = if auto {
-            let tail = match go {
-                0 => String::new(),
-                1 => " 1 tab goes on by itself.".to_string(),
-                n => format!(" {n} tabs go on by themselves."),
-            };
             format!("Limit reached on {was}. Switched to {now}.{tail}")
         } else if relay {
             let secs = crate::claude_relay::SETTLE.as_secs();
-            format!("Switched to {now}. Tabs follow in {secs} s.")
+            format!("Switched to {now}. Tabs follow in {secs} s.{tail}")
         } else {
-            format!("Switched to {now}. Tabs follow on their next message.")
+            format!("Switched to {now}. Tabs follow on their next message.{tail}")
         };
         self.account_toast(&text, Some(from.to_string()));
     }
@@ -305,7 +326,7 @@ impl AppCtl {
             return;
         };
         if let Some(hub) = self.accounts.clone() {
-            hub.borrow_mut().pick_live(&back);
+            hub.borrow_mut().undo_live(&back);
         }
     }
 
@@ -494,7 +515,8 @@ impl AppCtl {
     /// card has no age to say (the popover's list of accounts has an older one, dim). A pick in the quick view also
     /// moves the open Claude tabs (rule 1544, `quick_account_picked`).
     ///
-    /// No tab that stopped at the old account's limit goes on after it: only a switch by itself does that.
+    /// No tab that stopped at the old account's limit goes on after it: a live switch does that (`live_switched`), not
+    /// its Undo, a removal or the old move.
     pub(super) fn account_switched(&mut self, ai: &str) {
         if AgentKind::parse(ai) == Some(AgentKind::Claude) {
             self.auto_msg.limits.cancel_all("account");

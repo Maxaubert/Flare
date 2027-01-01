@@ -144,19 +144,28 @@ impl AppCtl {
         }
     }
 
-    /// Flare switched the account at the limit by itself, and the new login is in place: the tabs that stopped on the old
-    /// account's limit go on, `after` seconds from now. The answer: how many.
-    pub(super) fn limit_tabs_go_on(&mut self, to: &str, after: i64) -> usize {
+    /// The account was switched at the limit by Flare itself, or by the person (`by_hand`), and the new login is in place:
+    /// the tabs that stopped on the old account's limit go on, `after` seconds from now. The answer: how many.
+    pub(super) fn limit_tabs_go_on(&mut self, to: &str, after: i64, by_hand: bool) -> usize {
         let now = self.auto_msg.now();
-        let fable = self
-            .accounts
-            .as_ref()
-            .is_none_or(|h| h.borrow().fable_room(to));
+        let (room, fable) = self.accounts.as_ref().map_or((true, true), |h| {
+            let h = h.borrow();
+            if by_hand {
+                (h.room_in(to, false), h.room_in(to, true))
+            } else {
+                (true, h.fable_room(to))
+            }
+        });
         // As the tabs are now: one that the person used since the last look does not go on, and is not counted.
         let stops = self.limit_stops();
         let on = self.auto_modes();
         self.auto_msg.limits.step(on, &stops, now);
-        self.auto_msg.limits.account_switched(now, after, fable)
+        let limits = &mut self.auto_msg.limits;
+        if by_hand {
+            limits.switched_by_hand(now, after, room, fable)
+        } else {
+            limits.account_switched(now, after, fable)
+        }
     }
 
     /// The line a chat just took, as the runner tells of one that a terminal got; None for a terminal.
