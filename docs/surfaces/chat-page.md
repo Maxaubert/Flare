@@ -4,7 +4,7 @@ The chat of an agent's tab is one page in the web engine. Flare holds every chat
 things. This file is the contract. Change it first, then both sides. The engine behind it: [chat.md](chat.md).
 
 **Build switch.** All chat code of the app is behind `cfg(any(test, feature = "chat"))`. The release build leaves it
-out. A build with it also needs the setting "Chat" to be on.
+out. What a new tab opens in is the setting "New tabs open in".
 
 ## Rules
 

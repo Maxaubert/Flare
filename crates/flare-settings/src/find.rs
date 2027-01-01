@@ -288,8 +288,8 @@ mod tests {
             n,
             76 + usize::from(crate::page::agents::device_section_drawn())
                 + usize::from(cfg!(windows))
-                // The two Chat rows are there only in a build with the chat.
-                + 2 * usize::from(crate::chat_prefs::rows_drawn())
+                // "New tabs open in" is there only in a build with the chat.
+                + usize::from(crate::chat_prefs::rows_drawn())
         );
         assert!(
             settings_index(&IndexEnv {

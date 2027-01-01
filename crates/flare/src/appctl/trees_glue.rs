@@ -25,7 +25,7 @@ use super::git_glue::add_tip_line;
 use super::{AppCtl, UiMsg};
 use crate::git_marks::BRANCH_MAX;
 use crate::git_watch::Runner;
-use crate::menus_ui::{MenuRowData, NEW_WORKTREE, worktree_rows};
+use crate::menus_ui::{MenuRowData, NEW_WORKTREE, OpenAs, worktree_rows};
 use crate::tabs_ui::RowData;
 use crate::trees::{
     Checked, Facts, Refusal, TreeRecord, Walk, age_words, branch_clash, clash_words,
@@ -543,7 +543,8 @@ impl AppCtl {
         }
     }
 
-    /// Git is done with a new worktree. A made one always gets its tab, an ordinary new one in that folder.
+    /// Git is done with a new worktree. A made one always gets its tab, an ordinary new one in that folder: a chat when
+    /// new tabs open so.
     fn worktree_made(&mut self, seq: u64, made: Result<std::path::PathBuf, String>) {
         let shown = self.trees.shown;
         match made {
@@ -555,7 +556,7 @@ impl AppCtl {
                     self.push_wtree();
                 }
                 self.clear_tip();
-                self.open_folder(&path.to_string_lossy());
+                self.open_place(&path.to_string_lossy(), OpenAs::Set);
                 if !self.asking() {
                     self.focus_terminal();
                 }

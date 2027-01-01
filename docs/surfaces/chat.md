@@ -190,11 +190,29 @@ file is Claude's: nothing writes to it. [convo.md](convo.md) has more about its 
 `Desk` holds every chat of the window: its `Chat`, its process, its sessions and its draft. It knows no window. It says what
 is to be done (`Act`), and `chat_glue.rs` does that. Everything from a thread or the page comes as a `ChatMsg`.
 
-**What is a chat.** `flare open --claude` with the setting "New agent tabs open in: Chat" (and "Chat" on). With Remote Control it
-stays a terminal. With the same setting the New tab button and Ctrl+T open a chat too (owner, 2026-12-29). A folder of the arrow
-menu opens in a terminal all the same, so there is always a way to a plain one. On a Mac a new tab stays a terminal: the
-window there cannot show a chat yet. The tab has its shell all the same,
-hidden behind the page, and nothing that is typed or sent goes there.
+**What is a chat.** One setting says it for new tabs: "New tabs open in" (Settings > Agents), Terminal or Chat
+(owner, 2027-01-01). There is no second switch. The values of the two rows of before are both still read
+(`chat_prefs::new_tab_opens_in`).
+
+| How a tab opens | In chat mode |
+|---|---|
+| New tab button, Ctrl+T, the start screen, "New tab" of the empty space's menu | chat |
+| A folder of the arrow menu, "New tab here" in the folder window or in a tab's menu | chat |
+| A folder dropped on the window, a new worktree | chat |
+| `flare open --claude` | chat, but a terminal with Remote Control |
+| A folder from Explorer or the command line | terminal |
+| A saved or closed tab that comes back | what it was |
+| A past session (folder window, session search) | terminal: its mode is not known, see "The mode" below |
+| Anything on a linked computer | terminal |
+
+The code for the person's ways is `AppCtl::open_place`. `open_folder` is for everything else and always makes a terminal.
+
+**A right click** on a folder of this computer, in the arrow menu or in the folder window (a folder of the list, or "New tab
+here"), gives "Open in Chat" and "Open in Terminal" in both modes (`appctl/open_in_glue.rs`). It changes no setting. Where
+no chat can be shown (`AppCtl::chats_here`) there is no such menu. On a Mac all stays a terminal and the setting is not
+drawn: the window there cannot show a chat yet.
+
+The tab has its shell all the same, hidden behind the page, and nothing that is typed or sent goes there.
 
 **A chat with Codex** goes the same way, with these differences:
 
@@ -206,7 +224,7 @@ hidden behind the page, and nothing that is typed or sent goes there.
   "Continue after a usage limit" leaves it alone.
 - "Compact" is refused: Codex has no "/compact".
 
-A chat that is open when the person turns "Chat" off stays one until Flare starts again.
+A chat that is open stays one when the setting goes back to Terminal, also after a new start of Flare.
 
 **A start** comes with the first message only: Off, Shell (the tab's shell gives the variables, 20 s at most), Look (is
 Claude there, is the folder there, is it trusted), Folder (the question), Start, On, End, and Off again at `Gone`.
@@ -291,8 +309,8 @@ nothing in it came live too. A quiet end or a crash of the agent reads nothing: 
 the next part.
 
 **By hand, with no real agent:** make an empty folder with a `claude.cmd` in it: `@node <repo>\tools\chat-page\agent.mjs %*`. In a
-shell, put that folder first in `PATH`, set `FLARE_CHAT_TEST=1` and start a build with the feature, with its own profile. With
-"Chat" on in the settings, each new tab is a chat then. The messages `run`, `which`, `plan`, `long`, `limit`, `used`, `account` and `die` each do what
+shell, put that folder first in `PATH`, set `FLARE_CHAT_TEST=1` and start a build with the feature, with its own profile.
+Each tab that you open yourself is a chat then, whatever the setting says. The messages `run`, `which`, `plan`, `long`, `limit`, `used`, `account` and `die` each do what
 their name says. `mode` says which model and mode the stand-in was given. It refuses "Auto". With `CLAUDE_CONFIG_DIR` set to a folder for the trial it
 writes a session file there, so a new start of Flare shows the chat again.
 

@@ -1,17 +1,8 @@
-//! Whether this Flare has the chat of an agent's tab at all (docs/surfaces/chat-page.md): the build switch, then the
-//! setting. A build without it never reads the setting.
+//! Whether this Flare has the chat of an agent's tab at all (docs/surfaces/chat-page.md): the build switch alone. What a
+//! new tab opens in is a setting (`flare_settings::chat_prefs`), and a tab that is a chat stays one whatever that says.
 
-use flare_settings::kv::PrefStore;
-
-/// Whether a tab may be a chat now. False: every tab is a terminal, also one saved as a chat.
-pub fn chat_usable(prefs: &PrefStore) -> bool {
-    #[cfg(any(test, feature = "chat"))]
-    {
-        flare_settings::chat_prefs::chat_on(prefs)
-    }
-    #[cfg(not(any(test, feature = "chat")))]
-    {
-        let _ = prefs;
-        false
-    }
+/// Whether a tab may be a chat. False: every tab is a terminal, also one saved as a chat. A Mac's window cannot show a
+/// chat yet; the tests run everywhere.
+pub const fn chat_usable() -> bool {
+    cfg!(any(test, all(feature = "chat", not(target_os = "macos"))))
 }

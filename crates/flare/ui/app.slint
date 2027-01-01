@@ -1219,6 +1219,7 @@ export component AppWindow inherits Window {
     // ---- start screen ----
     in property <[Place]> places;
     in property <string> version-text;
+    in property <string> start-new-name: "New terminal";
     // ---- popups ----
     in property <bool> menu-open;
     // The sidebar's menus: lines between groups only.
@@ -1233,6 +1234,11 @@ export component AppWindow inherits Window {
     // A dropdown that opens downward first (the web bar's More menu, rule 1389; ContextMenu.below). The sidebar's New
     // tab arrow lights only for its own dropdown, which opens upward.
     in property <bool> menu-below;
+    // The small menu of a folder ("Open in Chat", "Open in Terminal"), over the folder menu or the folder window.
+    in property <bool> open-in-open;
+    in property <[MenuRow]> open-in-rows;
+    in property <length> open-in-x;
+    in property <length> open-in-y;
     // The update's button, its window and the toast after an update (issue #502). UpdateCtl pushes all of it.
     in property <bool> update-chip-shown;
     in property <string> update-chip-label;
@@ -1492,6 +1498,8 @@ export component AppWindow inherits Window {
     public function focus-find() { find.focus-input(); }
     public function focus-sidebar-find() { sb.focus-find(); }
     public function menu-shown() { menu.shown(); }
+    public function menu-focus() { menu.focus-me(); }
+    public function open-in-shown() { open-in.shown(); }
 
     // ---- the grid pointer area, the find bar and the badge (Milestone 5) ----
     in property <MouseCursor> grid-cursor: MouseCursor.text;
@@ -1538,6 +1546,11 @@ export component AppWindow inherits Window {
     out property <length> menu-fly-w: menu.fly-w;
     out property <length> menu-fly-h: menu.fly-h;
     out property <int> menu-kb: menu.kb;
+    // The small menu of a folder, for the tests.
+    out property <length> open-in-panel-x: open-in.panel-x;
+    out property <length> open-in-panel-y: open-in.panel-y;
+    out property <length> open-in-panel-w: open-in.panel-w;
+    out property <length> open-in-panel-h: open-in.panel-h;
     // A Settings row's action menu's panel (rule 1281), for the tests.
     out property <length> row-menu-panel-x: row-menu.panel-x;
     out property <length> row-menu-panel-y: row-menu.panel-y;
@@ -1689,6 +1702,10 @@ export component AppWindow inherits Window {
     callback menu-trailing(int);
     callback menu-dismissed();
     callback menu-outside-right(length, length);
+    callback menu-row-right(int, length, length);
+    callback open-in-picked(int);
+    callback open-in-dismissed();
+    callback open-in-outside-right(length, length);
     callback dialog-cancel();
     callback dialog-confirm();
     // The dialog's third button (the busy Claude sessions question's Wait, rule 1382).
@@ -1706,6 +1723,7 @@ export component AppWindow inherits Window {
     callback rfolder-letter(string);
     callback rfolder-retry-sessions();
     callback rfolder-open-here();
+    callback rfolder-folder-menu(int, length, length);
     callback rfolder-cancel();
     callback rfolder-retry();
     callback ssearch-edited(string);
@@ -2512,6 +2530,7 @@ export component AppWindow inherits Window {
                         aside: root.front-kind == 1;
                         places: root.places;
                         version-text: root.version-text;
+                        new-name: root.start-new-name;
                         new-key: root.new-key;
                         settings-key: root.settings-key;
                         new-terminal => { root.start-new(); }
@@ -2888,6 +2907,7 @@ export component AppWindow inherits Window {
             trailing(i) => { root.menu-trailing(i); }
             dismissed => { root.menu-dismissed(); }
             outside-right(x, y) => { root.menu-outside-right(x, y); }
+            row-right(i, x, y) => { root.menu-row-right(i, x, y); }
         }
         // A Settings row's action menu (Settings > Machines' ⋯ menu, rule 1281): the shared menu, dropped from the
         // row's button, its right edge on the button's and opening downward first.
@@ -3155,9 +3175,25 @@ export component AppWindow inherits Window {
             letter(t) => { root.rfolder-letter(t); }
             retry-sessions => { root.rfolder-retry-sessions(); }
             open-here => { root.rfolder-open-here(); }
+            folder-menu(i, x, y) => { root.rfolder-folder-menu(i, x, y); }
             cancel => { root.rfolder-cancel(); }
             retry => { root.rfolder-retry(); }
             tip(a, b, c, d, e, tk) => { root.tip-request(a, b, c, d, e, tk); }
+        }
+        // The small menu of a folder. It stands over the folder menu and over the folder window, which stay as they are.
+        open-in := ContextMenu {
+            x: 0px;
+            y: 0px;
+            width: root.width;
+            height: root.height;
+            open: root.open-in-open;
+            calm: true;
+            rows: root.open-in-rows;
+            at-x: root.open-in-x;
+            at-y: root.open-in-y;
+            picked(i) => { root.open-in-picked(i); }
+            dismissed => { root.open-in-dismissed(); }
+            outside-right(x, y) => { root.open-in-outside-right(x, y); }
         }
         // The history search: a modal like the hotkeys sheet, over any tab and the Settings overlays, under a plugin's question
         // and the close question.

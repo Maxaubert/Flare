@@ -1,9 +1,11 @@
-//! The chat of an agent's tab (docs/surfaces/chat-page.md): whether this Flare offers it, and what a new agent tab opens
-//! in. Only a build with the `chat` feature shows the rows, and only its code reads the values.
+//! The chat of an agent's tab (docs/surfaces/chat-page.md): what a new tab opens in, and what is kept for the chats. Only
+//! a build with the `chat` feature shows the row, and only its code reads the values.
 
 use crate::kv::{PrefStore, bool_pref_get, bool_pref_set};
 use crate::recent_roots::{read_list, write_list};
 
+/// Until 2027-01-01 a switch of its own ("Chat"), and [`NEW_TABS`] counted only while it was on. Both are still read, so
+/// nobody's choice of before changes, and picking Chat stores both.
 const CHAT_ON: &str = "flare.chat.on";
 const NEW_TABS: &str = "flare.chat.newTabs";
 const FOLDERS: &str = "flare.chat.folders";
@@ -15,62 +17,48 @@ const MODES_MAX: usize = 500;
 /// The mode that asks nothing is not among them: it is on again only when the person's own settings or a click say so.
 const KEPT_MODES: [&str; 5] = ["default", "acceptEdits", "plan", "auto", "dontAsk"];
 
-/// Whether the Chat rows are drawn: a build with the chat in it.
+/// Whether the row "New tabs open in" is drawn: a build with the chat in it, where a window can show one (not on a Mac
+/// yet).
 pub const fn rows_drawn() -> bool {
-    cfg!(feature = "chat")
+    cfg!(all(feature = "chat", not(target_os = "macos")))
 }
 
-/// "Chat": off unless stored on.
-pub fn chat_on(s: &PrefStore) -> bool {
-    bool_pref_get(s, CHAT_ON, false)
-}
-
-pub fn set_chat_on(s: &PrefStore, on: bool) {
-    bool_pref_set(s, CHAT_ON, on);
-}
-
-/// What a new agent tab opens in.
+/// What a new tab opens in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum NewAgentTab {
+pub enum NewTabIn {
     #[default]
     Terminal,
     Chat,
 }
 
-impl NewAgentTab {
+impl NewTabIn {
     pub const fn word(self) -> &'static str {
         match self {
-            NewAgentTab::Terminal => "terminal",
-            NewAgentTab::Chat => "chat",
+            NewTabIn::Terminal => "terminal",
+            NewTabIn::Chat => "chat",
         }
     }
 }
 
-/// The stored choice, for its row. Anything but "chat" is Terminal.
-pub fn new_agent_tab_choice(s: &PrefStore) -> NewAgentTab {
-    match s.get(NEW_TABS).as_deref() {
-        Some("chat") => NewAgentTab::Chat,
-        _ => NewAgentTab::Terminal,
-    }
-}
-
-/// What a new agent tab opens in now: the choice counts only while Chat is on.
-pub fn new_agent_tab(s: &PrefStore) -> NewAgentTab {
-    if chat_on(s) {
-        new_agent_tab_choice(s)
+/// What a new tab opens in: a chat only when both stored values say so.
+pub fn new_tab_opens_in(s: &PrefStore) -> NewTabIn {
+    let chat = s.get(NEW_TABS).as_deref() == Some(NewTabIn::Chat.word());
+    if chat && bool_pref_get(s, CHAT_ON, false) {
+        NewTabIn::Chat
     } else {
-        NewAgentTab::Terminal
+        NewTabIn::Terminal
     }
 }
 
 /// Stores the row's word; another word is not stored.
-pub fn set_new_agent_tab_word(s: &PrefStore, word: &str) {
-    if [NewAgentTab::Terminal, NewAgentTab::Chat]
-        .iter()
-        .any(|v| v.word() == word)
-    {
-        s.set(NEW_TABS, word);
+pub fn set_new_tab_word(s: &PrefStore, word: &str) {
+    if word == NewTabIn::Chat.word() {
+        // The word last: whoever hears of it reads both.
+        bool_pref_set(s, CHAT_ON, true);
+    } else if word != NewTabIn::Terminal.word() {
+        return;
     }
+    s.set(NEW_TABS, word);
 }
 
 /// One folder, however it is written: the slashes one way, none at the end, and on Windows no difference between big and
@@ -188,18 +176,38 @@ mod tests {
     }
 
     #[test]
-    fn the_chat_is_off_and_new_tabs_are_terminals_until_chosen() {
+    fn new_tabs_are_terminals_until_chat_is_picked_and_one_pick_is_enough() {
         let s = PrefStore::memory();
-        assert!(!chat_on(&s));
-        assert_eq!(new_agent_tab(&s), NewAgentTab::Terminal);
-        set_new_agent_tab_word(&s, "chat");
-        assert_eq!(new_agent_tab_choice(&s), NewAgentTab::Chat);
-        assert_eq!(new_agent_tab(&s), NewAgentTab::Terminal, "Chat is off");
-        set_chat_on(&s, true);
-        assert_eq!(new_agent_tab(&s), NewAgentTab::Chat);
-        set_new_agent_tab_word(&s, "junk");
-        assert_eq!(new_agent_tab(&s), NewAgentTab::Chat, "junk is not stored");
+        assert_eq!(new_tab_opens_in(&s), NewTabIn::Terminal);
+        set_new_tab_word(&s, "chat");
+        assert_eq!(new_tab_opens_in(&s), NewTabIn::Chat, "no second switch");
+        set_new_tab_word(&s, "junk");
+        assert_eq!(new_tab_opens_in(&s), NewTabIn::Chat, "junk is not stored");
+        set_new_tab_word(&s, "terminal");
+        assert_eq!(new_tab_opens_in(&s), NewTabIn::Terminal);
+        set_new_tab_word(&s, "chat");
         s.set(NEW_TABS, "later");
-        assert_eq!(new_agent_tab(&s), NewAgentTab::Terminal);
+        assert_eq!(new_tab_opens_in(&s), NewTabIn::Terminal);
+    }
+
+    /// What a Flare with the two rows stored: a chat only for who had "Chat" on and had picked Chat.
+    #[test]
+    fn the_values_of_the_two_old_rows_keep_what_they_did() {
+        for on in [None, Some("0"), Some("1")] {
+            for word in [None, Some("terminal"), Some("chat")] {
+                let s = PrefStore::memory();
+                for (key, v) in [(CHAT_ON, on), (NEW_TABS, word)] {
+                    if let Some(v) = v {
+                        s.set(key, v);
+                    }
+                }
+                let chat = on == Some("1") && word == Some("chat");
+                let is = new_tab_opens_in(&s) == NewTabIn::Chat;
+                assert_eq!(is, chat, "{on:?} {word:?}");
+                // The next pick counts, whatever was there.
+                set_new_tab_word(&s, "chat");
+                assert_eq!(new_tab_opens_in(&s), NewTabIn::Chat, "{on:?} {word:?}");
+            }
+        }
     }
 }

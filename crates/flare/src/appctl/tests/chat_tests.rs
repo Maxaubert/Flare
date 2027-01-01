@@ -7,8 +7,8 @@ use crate::claude_sessions::Pick;
 use flare_tabs::restore::ChatTab;
 use flare_term::handle::FixedLine;
 
-/// One saved Claude chat in `C:\c`, with the "Chat" setting on or off, restored.
-fn chat_fx(on: bool) -> Fx {
+/// One saved Claude chat in `C:\c`, with new tabs in chats or in terminals, restored.
+fn chat_fx(new_tabs: &str) -> Fx {
     let lookup = FixedSessions::new(&[SESSION_A]);
     let f = fx_with_prefs(
         Opts {
@@ -20,7 +20,7 @@ fn chat_fx(on: bool) -> Fx {
             plugin_dir: Some("C:\\plugin".into()),
             ..Opts::default()
         },
-        |p| flare_settings::chat_prefs::set_chat_on(p, on),
+        |p| flare_settings::chat_prefs::set_new_tab_word(p, new_tabs),
     );
     f.start_restore_and_wait();
     f.wait_made("C:\\c");
@@ -29,7 +29,7 @@ fn chat_fx(on: bool) -> Fx {
 
 #[test]
 fn a_saved_chat_comes_back_over_a_plain_shell_and_stays_a_chat() {
-    let f = chat_fx(true);
+    let f = chat_fx("chat");
     let id = f.ids()[0].clone();
     let shell = &f.made_with("C:\\c")[0];
     assert!(
@@ -50,13 +50,17 @@ fn a_saved_chat_comes_back_over_a_plain_shell_and_stays_a_chat() {
 }
 
 #[test]
-fn with_the_setting_off_a_saved_chat_is_a_terminal_that_resumes() {
-    let f = chat_fx(false);
+fn a_saved_chat_stays_one_after_a_restart_while_new_tabs_are_terminals() {
+    let f = chat_fx("terminal");
     let id = f.ids()[0].clone();
-    assert!(f.ctl.borrow().model().chat_of(&id).is_none());
+    let chat = f.ctl.borrow().model().chat_of(&id).cloned();
+    assert_eq!(chat.expect("a chat").session.as_deref(), Some(SESSION_A));
     let shell = &f.made_with("C:\\c")[0];
-    assert_eq!(env_of(shell, "FLARE_RESUME_ID").as_deref(), Some(SESSION_A));
-    assert!(!f.ctl.borrow().model().saved().tabs[0].chat);
+    assert!(
+        env_of(shell, "FLARE_RESUME_ID").is_none(),
+        "a second writer"
+    );
+    assert!(f.ctl.borrow().model().saved().tabs[0].chat);
 }
 
 /// A chat that keeps what it is handed, or refuses it.
@@ -316,7 +320,7 @@ fn the_window_s_own_keys_do_not_reach_the_shell_behind_a_chat() {
 
 #[test]
 fn the_shell_behind_a_restored_chat_takes_no_typing() {
-    let f = chat_fx(true);
+    let f = chat_fx("chat");
     let id = f.ids()[0].clone();
     assert!(f.ctl.borrow().handle_of(&id).unwrap().typing_held());
     assert!(f.agent_here(&id), "the chat's agent is on the tab");
@@ -341,13 +345,11 @@ fn a_look_under_the_shell_and_a_question_hook_leave_a_chat_alone() {
 }
 
 /// Ctrl+Shift+T: a closed chat is a chat again with its own session, over a plain shell. One whose session another tab
-/// has since starts with nothing, and with Chat off it is a terminal that resumes.
+/// has since starts with nothing. What new tabs open in says nothing about it.
 #[test]
 fn a_closed_chat_comes_back_as_a_chat_with_one_writer() {
-    use flare_settings::chat_prefs::set_chat_on;
     const THREAD: &str = "1f8fad5b-d9cb-469f-a165-70867728950e";
     let f = fx();
-    set_chat_on(&f.prefs, true);
     f.open_tabs(&["C:\\a", "C:\\b"]);
     let id = f.ids()[0].clone();
     f.wait_made("C:\\a");
@@ -375,10 +377,8 @@ fn a_closed_chat_comes_back_as_a_chat_with_one_writer() {
     let back = again(&f, 3);
     let blank = f.ctl.borrow().model().chat_of(&back).cloned().unwrap();
     assert_eq!(blank.session, None);
-    // Chat is off: a terminal.
-    f.ctl.borrow_mut().close_now(&back);
-    set_chat_on(&f.prefs, false);
-    f.ctl.borrow_mut().reopen_closed_tab();
-    let back = f.ids()[0].clone();
-    assert!(f.ctl.borrow().model().chat_of(&back).is_none());
+    // One open beside the setting that was picked last.
+    flare_settings::chat_prefs::set_new_tab_word(&f.prefs, "terminal");
+    f.ctl.borrow_mut().on_msg(UiMsg::PrefsChanged);
+    assert!(f.ctl.borrow().model().chat_of(&back).is_some());
 }

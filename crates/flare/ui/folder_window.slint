@@ -126,6 +126,8 @@ component FolderRow inherits Rectangle {
     in property <bool> live;
     in property <bool> key-mark;
     callback clicked();
+    // A right click: the point, in window coordinates.
+    callback right(length, length);
     height: 40px;
     border-radius: 8px;
     border-width: root.key-mark ? 1.5px : 0px;
@@ -158,6 +160,11 @@ component FolderRow inherits Rectangle {
         width: parent.width;
         height: parent.height;
         clicked => { root.clicked(); }
+        pointer-event(e) => {
+            if e.button == PointerEventButton.right && e.kind == PointerEventKind.up {
+                root.right(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
     }
 }
 
@@ -300,6 +307,8 @@ export component FolderWindow inherits Rectangle {
     callback enter(int);
     callback session(int);
     callback open-here();
+    // A right click on a folder of the list (its index), or on "New tab here" (-1), and the point in window coordinates.
+    callback folder-menu(int, length, length);
     // 0 up, 1 down, 2 into, 3 out, 4 Enter, 5 Tab, 6 Shift+Tab.
     callback key(int);
     callback letter(string);
@@ -679,6 +688,11 @@ export component FolderWindow inherits Rectangle {
                         open-ta := TouchArea {
                             enabled: root.open && root.can-open;
                             clicked => { root.open-here(); }
+                            pointer-event(e) => {
+                                if e.button == PointerEventButton.right && e.kind == PointerEventKind.up {
+                                    root.folder-menu(-1, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                                }
+                            }
                         }
                     }
                 }
@@ -718,6 +732,7 @@ export component FolderWindow inherits Rectangle {
                         live: root.open;
                         key-mark: root.part == 1 && root.at == i;
                         clicked => { root.enter(i); }
+                        right(x, y) => { root.folder-menu(i, x, y); }
                     }
                     if root.truncated && !root.loading: HorizontalLayout {
                         height: 32px;

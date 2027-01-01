@@ -12,7 +12,7 @@ use crate::agent_prefs::{
     device_shutdown_on_quit, keep_awake_on, limit_continue_on, notify_ask_on, notify_done_on,
     notify_failed_on, notify_limit_on, pr_tell_on,
 };
-use crate::chat_prefs::{self, NewAgentTab};
+use crate::chat_prefs::{self, NewTabIn};
 use crate::quick_view::{AIS, found_ais, hidden_ais, quickview_on, shown_ais};
 use crate::rows::{RowDef, row};
 
@@ -149,30 +149,16 @@ fn quickview_row(prefs: &crate::kv::PrefStore) -> RowModel {
     }
 }
 
-/// The Chat section: the switch, then what a new agent tab opens in, greyed while the switch is off. Only in a build with
+/// The Chat section: what a new tab opens in (owner, 2027-01-01: one row, and no switch before it). Only in a build with
 /// the chat in it.
 fn chat_section(env: &PageEnv<'_>) -> SectionModel {
-    let on = chat_prefs::chat_on(env.prefs);
-    let mut new_tabs = plain_row(
-        def("chat-new-tabs"),
-        Control::Select {
-            value: chat_prefs::new_agent_tab_choice(env.prefs)
-                .word()
-                .to_string(),
-            options: opts(&[
-                (NewAgentTab::Terminal.word(), "Terminal"),
-                (NewAgentTab::Chat.word(), "Chat"),
-            ]),
-        },
-    );
-    new_tabs.off = !on;
-    section(
-        "chat",
-        vec![
-            BlockModel::Row(switch_row(def("chat-on"), on)),
-            BlockModel::Row(new_tabs),
-        ],
-    )
+    let value = chat_prefs::new_tab_opens_in(env.prefs).word().to_string();
+    let options = opts(&[
+        (NewTabIn::Terminal.word(), "Terminal"),
+        (NewTabIn::Chat.word(), "Chat"),
+    ]);
+    let row = plain_row(def("chat-new-tabs"), Control::Select { value, options });
+    section("chat", vec![BlockModel::Row(row)])
 }
 
 /// The Notifications section: the switch for the notification of a question (Surfaces stage 7), then one for each way an
@@ -229,7 +215,7 @@ pub fn row_drawn_on_this_os(id: &str) -> bool {
     match id {
         "device-shutdown" => device_section_drawn(),
         "explorer-verb" => cfg!(windows),
-        "chat-on" | "chat-new-tabs" => chat_prefs::rows_drawn(),
+        "chat-new-tabs" => chat_prefs::rows_drawn(),
         _ => true,
     }
 }
@@ -351,39 +337,40 @@ pub(super) mod tests {
                 rows.push("device-shutdown");
             }
             if chat_prefs::rows_drawn() {
-                rows.splice(4..4, ["chat-on", "chat-new-tabs"]);
+                rows.insert(4, "chat-new-tabs");
             }
             assert_eq!(all_row_ids(&page), rows);
         });
     }
 
-    /// The Chat rows are on the page and found only in a build with the `chat` feature; there, the second one waits for
-    /// the first.
+    /// "New tabs open in" is on the page and found only in a build with the `chat` feature, and not on a Mac, whose window
+    /// shows no chat. It is the only row of the chat, and a pick in it is enough.
     #[test]
-    fn the_chat_rows_follow_the_build_switch() {
+    fn the_chat_row_follows_the_build_switch_and_one_pick_is_enough() {
         let prefs = PrefStore::memory();
         let look = LookStore::new(PrefStore::memory());
         with_env(&prefs, &look, ["", "", ""], |env| {
-            let there = cfg!(feature = "chat");
-            for id in ["chat-on", "chat-new-tabs"] {
-                assert_eq!(row_of(&build(env), id).is_some(), there, "{id}");
-                assert_eq!(row_drawn_on_this_os(id), there, "{id}");
-            }
-            let rows = |env: &PageEnv<'_>| {
+            let there = cfg!(all(feature = "chat", not(target_os = "macos")));
+            let id = "chat-new-tabs";
+            assert_eq!(row_of(&build(env), id).is_some(), there);
+            assert_eq!(row_drawn_on_this_os(id), there);
+            let value = |env: &PageEnv<'_>| {
                 let mut page = build(env);
                 page.sections = vec![chat_section(env)];
-                (the_row(&page, "chat-on"), the_row(&page, "chat-new-tabs"))
+                assert_eq!(all_row_ids(&page), [id]);
+                let row = the_row(&page, id);
+                assert!(!row.off, "nothing greys it");
+                match row.control {
+                    Control::Select { value, .. } => value,
+                    c => panic!("{c:?}"),
+                }
             };
-            let (on, new) = rows(env);
-            assert_eq!(on.control, Control::Switch { on: false });
-            assert!(new.off);
-            assert!(matches!(&new.control, Control::Select { value, .. } if value == "terminal"));
-            chat_prefs::set_chat_on(&prefs, true);
-            chat_prefs::set_new_agent_tab_word(&prefs, "chat");
-            let (on, new) = rows(env);
-            assert_eq!(on.control, Control::Switch { on: true });
-            assert!(!new.off);
-            assert!(matches!(&new.control, Control::Select { value, .. } if value == "chat"));
+            assert_eq!(value(env), "terminal");
+            chat_prefs::set_new_tab_word(&prefs, "chat");
+            assert_eq!(value(env), "chat");
+            // Stored by a Flare that still had the switch, which was off: the row says what happens.
+            prefs.set("flare.chat.on", "0");
+            assert_eq!(value(env), "terminal");
         });
     }
 

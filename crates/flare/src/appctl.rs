@@ -90,7 +90,7 @@ use crate::font_ctl::FontCtl;
 use crate::help_ctl::{HelpCtl, next_open_seq};
 use crate::mark_colours::{UiMarks, current_palette, indicator_of, picks_from, ui_marks};
 use crate::menus_ui::{
-    MenuKind, MenuRowData, ROW_CHOOSE, ROW_FIND_SESSION, ROW_LINE, ROW_NEW_TAB, ROW_REOPEN,
+    MenuKind, MenuRowData, OpenAs, ROW_CHOOSE, ROW_FIND_SESSION, ROW_LINE, ROW_NEW_TAB, ROW_REOPEN,
     ROW_SETTINGS, ROW_SIDEBAR, TAB_BRANCH, TAB_CLOSE, TAB_NEW, TAB_PATH, TAB_PIN, TAB_PR,
     TAB_RENAME, TAB_SESSION, TAB_SHOW, TAB_WORKTREE, TabOwn, TipHost, close_tab_row, glyph_path,
     plus_menu_rows, tab_own_rows, toggle_pin_in_menu,
@@ -280,6 +280,7 @@ mod launcher_glue;
 mod left_glue;
 mod mods_glue;
 mod notice_glue;
+mod open_in_glue;
 mod past_glue;
 mod plan_glue;
 mod plugins_glue;
@@ -656,6 +657,8 @@ pub struct AppCtl {
     remote_home: std::collections::HashSet<String>,
     /// The folder window while it is open (rule 1282), and what reads this computer's folders for it.
     rfolder: Option<folder_window_glue::FolderUi>,
+    /// The small menu of a folder, over the folder menu or the folder window.
+    open_in: Option<open_in_glue::OpenIn>,
     here_ports: crate::folder_here::HerePorts,
     /// What makes the links of the windows that show a linked computer's sessions and folders.
     far_links: Option<Arc<dyn crate::remote_link::Connector>>,
@@ -1284,7 +1287,7 @@ impl AppCtl {
         let prefs = deps.prefs.clone();
         let now = (deps.clock)();
         let mut boot_saved = deps.tabs_store.load(); // sync-ok: startup read of tabs.json
-        if !crate::chat_gate::chat_usable(&prefs) {
+        if !crate::chat_gate::chat_usable() {
             boot_saved.all_terminal();
         }
         let mut model = TabModel::boot(&boot_saved, now);
@@ -1449,6 +1452,7 @@ impl AppCtl {
             machines_read: None,
             remote_home: std::collections::HashSet::new(),
             rfolder: None,
+            open_in: None,
             here_ports: crate::folder_here::HerePorts::none(),
             far_links: None,
             remote_closes: None,
@@ -1912,7 +1916,7 @@ impl AppCtl {
         bind!(app, rc, on_grip_released, |c, w: f32| c
             .grip_released(f64::from(w)));
         bind!(app, rc, on_place_picked, |c, p: SharedString| c
-            .open_recent(&p));
+            .open_recent(&p, OpenAs::Set));
         bind!(app, rc, on_start_new, |c| c.new_tab());
         bind!(app, rc, on_start_settings, |c| c.toggle_settings());
         bind!(app, rc, on_start_github, |c| c.open_github());
@@ -1934,6 +1938,12 @@ impl AppCtl {
         bind!(app, rc, on_menu_dismissed, |c| c.close_menu());
         bind!(app, rc, on_menu_outside_right, |c, x: f32, y: f32| c
             .outside_right_click(x, y));
+        bind!(app, rc, on_menu_row_right, |c, i: i32, x: f32, y: f32| c
+            .menu_row_right(i, x, y));
+        bind!(app, rc, on_open_in_picked, |c, i: i32| c.open_in_picked(i));
+        bind!(app, rc, on_open_in_dismissed, |c| c.close_open_in());
+        bind!(app, rc, on_open_in_outside_right, |c, x: f32, y: f32| c
+            .open_in_outside_right(x, y));
         bind!(app, rc, on_dialog_cancel, |c| c.dialog_cancel());
         bind!(app, rc, on_dialog_confirm, |c| c.dialog_confirm());
         bind!(app, rc, on_dialog_alt, |c| c.dialog_alt());
@@ -1958,6 +1968,12 @@ impl AppCtl {
         bind!(app, rc, on_rfolder_retry_sessions, |c| c
             .rfolder_retry_sessions());
         bind!(app, rc, on_rfolder_open_here, |c| c.rfolder_open_here());
+        bind!(
+            app,
+            rc,
+            on_rfolder_folder_menu,
+            |c, i: i32, x: f32, y: f32| c.rfolder_folder_menu(i, x, y)
+        );
         bind!(app, rc, on_rfolder_cancel, |c| c.rfolder_cancel());
         bind!(app, rc, on_rfolder_retry, |c| c.rfolder_retry());
         bind!(app, rc, on_ssearch_edited, |c, t: SharedString| c
@@ -2567,6 +2583,12 @@ impl AppCtl {
         app.global::<crate::StartWord>()
             .set_icon(flare_settings::app_icon::app_icon(&self.prefs).id.into());
         if view.front_kind == 2 {
+            let new = if self.new_tabs_are_chats() {
+                "New chat"
+            } else {
+                "New terminal"
+            };
+            app.set_start_new_name(new.into());
             // The Recent folders shown setting counts here too (rule 1470).
             let shown = flare_settings::new_tab::recent_shown(&self.prefs) as usize;
             let places: Vec<Place> = place_rows(
@@ -3847,12 +3869,13 @@ impl AppCtl {
         }
     }
 
-    fn open_recent(&mut self, path: &str) {
+    /// A folder that the person picked: on the start screen, in the folder menu, or a tab's own with "New tab here".
+    fn open_recent(&mut self, path: &str, how: OpenAs) {
         if path.is_empty() {
             return;
         }
         self.close_menu_quietly();
-        self.open_folder(path);
+        self.open_place(path, how);
         self.deps.host.prewarm(path);
         self.focus_terminal();
     }
@@ -3875,8 +3898,7 @@ impl AppCtl {
     pub fn new_tab(&mut self) {
         self.close_menu_quietly();
         let dir = self.new_tab_dir();
-        let id = self.open_folder(&dir);
-        self.chat_new_tab(&id);
+        self.open_place(&dir, OpenAs::Set);
         self.deps.host.prewarm(&dir);
         self.focus_terminal();
     }
@@ -4159,7 +4181,7 @@ impl AppCtl {
                 } else if let Some(word) = path.strip_prefix(ROW_LINE) {
                     flare_settings::tab_line::set_tab_line_word(&self.prefs, word);
                 } else {
-                    self.open_recent(path);
+                    self.open_recent(path, OpenAs::Set);
                 }
             }
         }
@@ -4245,6 +4267,7 @@ impl AppCtl {
         drop: Option<f32>,
         below: bool,
     ) {
+        self.close_open_in();
         self.clear_tip();
         self.term.hide_thumb();
         self.rename_done();
@@ -4292,6 +4315,8 @@ impl AppCtl {
     }
 
     fn close_menu_quietly(&mut self) {
+        // The small menu over it, or over the folder window, goes too.
+        self.close_open_in();
         if self.menu.take().is_some() {
             self.push_menu();
         }
@@ -4356,7 +4381,7 @@ impl AppCtl {
             MenuKind::Files { tab, rel, root } => self.files_menu_picked(tab, rel, root, path),
             MenuKind::Tab { id, own } => match path.as_str() {
                 TAB_SHOW => self.open_folder_of(own.cwd.clone()),
-                TAB_NEW => self.open_recent(&own.cwd),
+                TAB_NEW => self.open_recent(&own.cwd, OpenAs::Set),
                 TAB_WORKTREE => self.open_new_worktree(&own.cwd),
                 TAB_RENAME => self.begin_rename(id),
                 TAB_PATH => (self.deps.clipboard)(&own.cwd),
@@ -6438,6 +6463,20 @@ impl AppCtl {
                 self.remote_convo_take_over();
             }
         }
+        let walks = matches!(
+            ev.key.as_str(),
+            "ArrowDown" | "ArrowUp" | "ArrowLeft" | "ArrowRight" | "Enter" | " "
+        );
+        // The small menu of a folder first: Escape closes it alone.
+        if ev.pressed && self.open_in.is_some() {
+            if ev.key == "Escape" {
+                self.close_open_in();
+                return KeyOutcome::Consumed;
+            }
+            if walks && !ev.ctrl && !ev.meta && !ev.alt {
+                return KeyOutcome::Slint;
+            }
+        }
         // An open menu: Escape closes it, and the keys that walk it (rule 1724) are the menu's. None of them reaches
         // the shell under it. Every other key goes where it would without the menu.
         if ev.pressed && self.menu.is_some() {
@@ -6445,10 +6484,6 @@ impl AppCtl {
                 self.close_menu();
                 return KeyOutcome::Consumed;
             }
-            let walks = matches!(
-                ev.key.as_str(),
-                "ArrowDown" | "ArrowUp" | "ArrowLeft" | "ArrowRight" | "Enter" | " "
-            );
             if walks && !ev.ctrl && !ev.meta && !ev.alt {
                 return KeyOutcome::Slint;
             }
@@ -7257,7 +7292,7 @@ impl AppCtl {
             UiMsg::MachineUnsaved { id, line } => self.machine_unsaved(&id, &line),
             UiMsg::HostConvo(read) => self.on_host_convo(read),
             UiMsg::FolderResolved(dir) => {
-                self.open_folder(&dir);
+                self.open_place(&dir, OpenAs::Set);
                 self.focus_terminal();
             }
             UiMsg::Folders(folders) => {

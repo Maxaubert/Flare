@@ -2,6 +2,7 @@
 //! The agent is a stand-in too: this test program, started again as [`stand_in`]. No real one ever runs.
 
 mod codex;
+mod open_in;
 
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
@@ -10,9 +11,7 @@ use flare_chat::chat::{Item, Part, State};
 use flare_chat::page::Offers;
 use flare_chat::run::Offered;
 use flare_chat::{Chat, Command, End, Mode, ModelOffer};
-use flare_settings::chat_prefs::{
-    chat_mode, folder_trusted, keep_chat_mode, set_chat_on, set_new_agent_tab_word,
-};
+use flare_settings::chat_prefs::{chat_mode, folder_trusted, keep_chat_mode, set_new_tab_word};
 use flare_shells::first::FirstStart;
 use flare_tabs::restore::ChatTab;
 use serde_json::{Value, json};
@@ -317,10 +316,14 @@ fn a_test_that_ends_leaves_no_agent_behind() {
 }
 
 pub(super) fn window_with_chats() -> Room {
+    window_with_chats_in(Opts::default())
+}
+
+fn window_with_chats_in(opts: Opts) -> Room {
     #[cfg(target_os = "macos")]
     flare_proc::guard::use_test_entry("appctl::tests::mods_tests::plugin_install::guard_entry")
         .expect("a guard");
-    let (f, h, _shell) = live(Opts::default());
+    let (f, h, _shell) = live(opts);
     let made = with_fake(&f, |_| {});
     let trusts = Arc::new(AtomicBool::new(true));
     let there = Arc::new(AtomicBool::new(true));
@@ -1231,14 +1234,15 @@ fn a_new_claude_is_a_chat_only_when_the_setting_says_so() {
         (id, chat)
     };
     assert!(!open(false).1);
-    set_new_agent_tab_word(&f.prefs, "chat");
-    assert!(!open(false).1, "Chat is off");
-    set_chat_on(&f.prefs, true);
+    set_new_tab_word(&f.prefs, "chat");
     assert!(!open(true).1, "Remote Control is the terminal's");
     // Its first message waits for the folder question as any other.
     r.trusts.store(false, Ordering::SeqCst);
     let (id, chat) = open(false);
-    assert!(chat);
+    assert_eq!(chat, !cfg!(target_os = "macos"), "a Mac shows no chat yet");
+    if !chat {
+        return;
+    }
     let q = r.asked(&id);
     assert!(r.starts().is_empty());
     r.later(600);
@@ -1253,42 +1257,27 @@ fn a_new_claude_is_a_chat_only_when_the_setting_says_so() {
     }
 }
 
-/// The owner's choice of 2026-12-29. Before it a new tab was a terminal whatever the setting said.
+/// The chats are on in a Mac's window too, and the setting may say chat from before it was hidden there.
 #[test]
-fn a_new_tab_is_a_chat_when_agent_tabs_open_in_chat_and_a_folder_of_the_arrow_menu_a_terminal() {
-    let r = window_with_chats();
+fn a_new_claude_is_a_terminal_where_no_chat_can_be_drawn() {
+    // A shell that can start Claude with a message.
+    let r = window_with_chats_in(Opts {
+        shells: Some(vec![resume_pwsh()]),
+        ..Opts::default()
+    });
     let f = &r.w.f;
-    let is_chat = |id: &str| f.ctl.borrow().model().chat_of(id).is_some();
-    let new = || {
-        f.ctl.borrow_mut().new_tab();
-        r.w.turn();
-        f.ctl.borrow().front_id().unwrap()
-    };
-    let by_key = || {
-        r.w.press(KeyEvent::new("t", "KeyT").ctrl());
-        f.ctl.borrow().front_id().unwrap()
-    };
-    set_new_agent_tab_word(&f.prefs, "chat");
-    assert!(!is_chat(&new()), "Chat is off");
-    set_chat_on(&f.prefs, true);
-    // A Mac's window cannot show a chat yet.
-    let chats = !cfg!(target_os = "macos");
-    let id = new();
-    assert_eq!(is_chat(&id), chats);
-    if chats {
-        r.w.page_ready();
-        assert!(r.w.has_keys(), "what is typed goes to the chat");
-    }
-    assert_eq!(is_chat(&by_key()), chats);
-    assert!(r.starts().is_empty(), "no agent runs before a message");
-    // The arrow menu's folders.
-    let folder = r.dir.path().to_str().unwrap();
-    f.ctl.borrow_mut().open_recent(folder);
+    f.ctl.borrow_mut().chats.as_mut().unwrap().draw_none();
+    set_new_tab_word(&f.prefs, "chat");
+    let dir = r.dir.path().to_str().unwrap();
+    let first = FirstStart::new(dir, false, Some("hello to you")).unwrap();
+    let id = f.ctl.borrow_mut().open_claude(dir, first, "pwsh", true);
     r.w.turn();
-    let id = f.ctl.borrow().front_id().unwrap();
-    assert!(!is_chat(&id));
-    set_new_agent_tab_word(&f.prefs, "terminal");
-    assert!(!is_chat(&new()) && !is_chat(&by_key()));
+    assert!(f.ctl.borrow().model().chat_of(&id).is_none());
+    r.until("its shell, which starts Claude with the message", |r| {
+        let shell = r.w.f.shell_of_tab(&id);
+        shell.is_some_and(|s| env_of(&s, "FLARE_FIRST_MESSAGE").is_some())
+    });
+    assert!(r.starts().is_empty());
 }
 
 // ---- the model and the mode -----------------------------------------------------------------------------------------

@@ -19,6 +19,7 @@ use super::session_rows::{row_of, show_now};
 use super::{AppCtl, UiMsg};
 use crate::folder_here::{self, HereMsg, HerePorts};
 use crate::folder_window::{Area, At, End, FolderWindow, Side};
+use crate::menus_ui::OpenAs;
 use crate::past_far::{FarAnswer, FarAsk, FarDesk, FarMsg};
 use crate::past_sessions::{Found, Looking, PastSession, Want, Why};
 use crate::places::PlaceKind;
@@ -601,11 +602,30 @@ impl AppCtl {
                 self.open_remote(machine, &target, None, true);
             }
             None => {
-                self.open_folder(&target);
+                self.open_place(&target, OpenAs::Set);
                 self.deps.host.prewarm(&target);
             }
         }
         self.focus_terminal();
+    }
+
+    /// A right click on folder `i` of the list, or on "New tab here" (-1: the folder shown). A linked computer has no
+    /// menu here: its tabs are terminals.
+    pub(super) fn rfolder_folder_menu(&mut self, i: i32, x: f32, y: f32) {
+        let Some(ui) = &self.rfolder else { return };
+        if ui.win.machine.is_some() {
+            return;
+        }
+        let folder = match usize::try_from(i) {
+            Ok(i) => match ui.win.enter(i) {
+                Some(At::Folder(p)) => Some(p),
+                _ => None,
+            },
+            Err(_) => ui.win.target(),
+        };
+        if let Some(folder) = folder {
+            self.open_in_menu(folder, x, y);
+        }
     }
 
     /// A click on a card, or Enter on it: to the session's tab, else it opens. One of this computer is looked at by a
@@ -680,8 +700,10 @@ impl AppCtl {
     }
 
     /// The window goes: its looks and its link end, and nothing that was said stays on it.
-    fn drop_rfolder(&mut self) -> Option<FolderUi> {
+    pub(super) fn drop_rfolder(&mut self) -> Option<FolderUi> {
         let mut ui = self.rfolder.take()?;
+        // The small menu stood over it.
+        self.take_open_in();
         ui.looking = None;
         ui.desk = None;
         self.clear_tip();

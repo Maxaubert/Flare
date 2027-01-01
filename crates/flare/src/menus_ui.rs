@@ -49,6 +49,7 @@ pub const GLYPH_COMPACT: &str = "menu-compact";
 pub const GLYPH_FORK: &str = "menu-fork";
 pub const GLYPH_END: &str = "menu-end";
 pub const GLYPH_START: &str = "menu-start";
+pub const GLYPH_TERMINAL: &str = "menu-terminal";
 pub const GLYPH_WORKTREE: &str = "menu-worktree";
 pub const GLYPH_COG: &str = "menu-cog";
 /// The Surfaces rows: a side pane and a diff page.
@@ -131,6 +132,7 @@ pub fn glyph_path(name: &str) -> &'static str {
         GLYPH_COMPACT => "M4.5 4.5l5.5 5.5M10 5.5V10H5.5M19.5 19.5L14 14M14 18.5V14h4.5",
         GLYPH_FORK => "M7 4v16M7 13.5c6.5 0 10-1.5 10-8M13.5 8.5L17 5l3.5 3.5",
         GLYPH_END => "M7 7h10v10H7z",
+        GLYPH_TERMINAL => "M5 7l5 5-5 5M12 17h7",
         GLYPH_START => "M8 5.5l10.5 6.5L8 18.5z",
         GLYPH_WORKTREE => {
             "M7 7.5v9M17 9.5c0 4.5-10 2-10 7M9 5.5a2 2 0 1 1-4 0a2 2 0 1 1 4 0zM9 18.5a2 2 0 1 1-4 0a2 2 0 1 1 4 0zM19 7.5a2 2 0 1 1-4 0a2 2 0 1 1 4 0z"
@@ -503,6 +505,36 @@ pub fn machine_of_row(path: &str) -> Option<&str> {
     path.strip_prefix(MACHINE_ROW)
 }
 
+/// Whether a row of the folder menu stands for a folder of this computer: a NUL starts every path that is none.
+pub fn is_folder_row(path: &str) -> bool {
+    !path.is_empty() && !path.starts_with('\u{0}')
+}
+
+/// What a tab that the person opens is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenAs {
+    /// As "New tabs open in" says.
+    Set,
+    Chat,
+    Terminal,
+}
+
+pub const OPEN_IN_CHAT: &str = "Open in Chat";
+pub const OPEN_IN_TERMINAL: &str = "Open in Terminal";
+
+/// The small menu of a folder: always both, in this order, whatever the setting says.
+pub fn open_in_rows() -> Vec<(MenuRowData, OpenAs)> {
+    let row = |label: &str, icon: &'static str, how: OpenAs| {
+        let mut row = MenuRowData::plain(label);
+        row.icon = icon;
+        (row, how)
+    };
+    vec![
+        row(OPEN_IN_CHAT, GLYPH_SESSION, OpenAs::Chat),
+        row(OPEN_IN_TERMINAL, GLYPH_TERMINAL, OpenAs::Terminal),
+    ]
+}
+
 /// Puts a computer's icon on its row: a logo filled, a device in lines.
 fn wear_computer(row: &mut MenuRowData, icon: ComputerIcon) {
     row.icon_cmd = glyph_path(icon.glyph()).to_string();
@@ -873,8 +905,7 @@ pub fn toggle_pin_in_menu(
     let Some((_, path)) = rows.get(index) else {
         return;
     };
-    // A NUL starts every path that is no folder.
-    if path.is_empty() || path.starts_with('\u{0}') {
+    if !is_folder_row(path) {
         return;
     }
     toggle_pin(prefs, &path.clone());
@@ -2180,6 +2211,7 @@ mod tests {
             GLYPH_FORK,
             GLYPH_END,
             GLYPH_START,
+            GLYPH_TERMINAL,
             GLYPH_WORKTREE,
             GLYPH_COG,
         ] {
