@@ -4638,9 +4638,26 @@ User doc: `docs/quick-view.md`.
 
 ## The browser for a linked computer on Windows: two browsers and their walls, 2026-12-29
 
-- **Off for now.** No remote tab uses it yet. It is the second part of the browser panel in remote tabs.
+- **Off for now.** A switch in the code decides (see the next section).
 - **Two browsers for each linked computer:** one for that computer's own pages and one for public sites. A public site
   cannot reach the computer by itself, only by your click (rules 2096 to 2100).
 - **Its pages can do less than your own:** no downloads, no saved passwords, no windows over others, no devices, no
   sound while hidden and no copy by a script (rules 2104 to 2109). Ctrl+C works.
 - **Known gap:** after a click, a page of the linked computer can still replace what is on the clipboard here.
+
+## Remote tabs in the browser of their own computer: built, switched off, 2026-12-31
+
+- **Off for now,** in every build. Until two points are decided, a remote tab works as before: Preview goes through a
+  tunnel, and pages open in your own browser panel (rule 2221). A Mac has no such browser yet and stays that way.
+- **Once it is on,** every web page in a remote tab opens in the browser of that computer: Preview, a link that goes to
+  the panel, the address bar and a page that comes back after a restart. `localhost` there is that computer, at its real
+  address, also for a redirect and a live reload (rules 2222 and 2223).
+- **You start signed out there.** What you sign in to stays, apart from your own sign-ins. All tabs of one computer share
+  it, and two computers do not.
+- **When the connection fails,** the panel says why. Reload tries again.
+- **A page remembers its computer** over a restart. If that computer was removed or is another one now, the page does not
+  come back (rule 2224).
+- **Removing a computer** in Settings > Machines closes its pages and deletes its sign-ins, within about a minute and a
+  half or at the next start (rule 2225).
+- **Not there:** downloads, full screen, a plugin's login fill and "Open in browser" for a page that only the computer has
+  (rule 2226).

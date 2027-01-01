@@ -3875,6 +3875,7 @@ folders_fit}`, `remote_files::Uploads::{make_folder, put_in}`, `flare_ctl::remot
 Amended 2026-12-25 (audit 475-110): The tunnel counts as up only when its own ssh (or a process below it) holds the
 local port (`remote_tunnel::forward_ready`, `flare_win::tcp_owner`). Another program that took the port first is never
 shown as the host's page. Held by `another_programs_listener_is_not_the_tunnels_forward`.
+Amended by rule 2221: the tunnel of (1) is for as long as remote tabs do not use the computer's own browser.
 
 1207. **A PC host runs the serve command through `cmd /c`, Settings > Machines finds a PC's own installs, and a
 renamed copy serves its own profile.** Found 2026-11-13 over real ssh from the Mac to the PC: the PC's sshd
@@ -13191,3 +13192,71 @@ with the note `fullscreenAutoDisabled` in its state no mouse mode is asked for, 
 `flare_agent::claude_screen::keep_fullscreen`, `SessionManager::spec_for`. Held by
 `a_tab_keeps_the_full_screen_the_person_chose`, `only_the_word_fullscreen_counts` and
 `a_tabs_shell_gets_the_word_that_keeps_claudes_full_screen`. Source: the owner, 2026-12-31.
+
+## The web panel of a remote tab is its computer's browser (off for now), 2026-12-31
+
+2221. **One switch, off, and never on where the browsers do not exist.** `remote_browser::on` says whether remote tabs use
+the browsers of rule 2096. It is off in every build until the owner decides on two points: the door that ssh opens on this
+PC's loopback answers any program here while a page is open, and passkeys. Whatever is wanted, it is on for Windows only.
+While it is off a remote tab acts as before: Preview goes through the tunnel of rule 1213, a page is the person's own
+browser's, `panels.json` is written as before, and no folder is looked at or deleted. Held by
+`the_switch_is_off_and_never_on_where_there_is_no_such_browser` (on every system) and
+`with_the_switch_off_a_remote_tab_keeps_the_persons_browser`. Turning it on needs that first test changed.
+
+2222. **A plain web page of a remote tab is made in its computer's browsers, whoever asked for it, and of a local tab
+never.** The choice is made in one place, `WebCtl::open_tab`, by the tab's `Place`, which the window says before every
+sync; so the Preview chip, a clicked link, the address bar, a new panel, the agent, a page brought back after a restart
+and one whose browser died all take it. Addresses stay as they are (`localhost:5173`), and there is no tunnel for a port.
+Two tabs of one computer share its browsers, two computers do not. When the list of computers is not read yet, the page
+waits; when its computer is not in the list any more, the panel says so. A link that the panel cannot take is a line there,
+not a page in the person's own browser. A link that Flare keeps out of the panel, such as a sign-in (`panel_address`),
+still goes to the person's own browser. Held by `a_remote_tabs_page_is_its_computers_and_waits_for_ssh`,
+`with_the_computers_browser_a_preview_chip_opens_its_own_address_and_no_tunnel`,
+`the_agents_navigate_of_a_remote_tab_behind_is_the_computers_too`,
+`a_page_whose_browser_died_comes_back_in_the_same_computers_browser`, `a_page_waits_until_the_computers_are_read`,
+`nothing_of_a_remote_tab_goes_to_the_persons_browser_by_itself` and, in a real browser,
+`a_dev_server_works_at_its_own_address_with_its_redirect_and_its_web_socket`. Not held by a test: all of it together with
+a real ssh to a real computer.
+
+2223. **A page of the computer waits for ssh off the window's thread, and the answer counts only for the page that is still
+wanted.** A worker opens it. The answer names the tab and the wait, so a tab or a panel that closed, another address, a
+Stop or another computer meanwhile opens nothing, and an ssh that came up for no page ends at once. A failed start is the
+panel's line in ssh's own words, and Reload tries again. A public page waits for nothing. Held by
+`a_remote_tabs_page_is_its_computers_and_waits_for_ssh`, `a_failed_ssh_is_said_in_its_own_words_and_reload_tries_again`,
+`a_tab_or_a_panel_closed_while_ssh_starts_opens_nothing`, `the_page_asked_for_last_is_the_one_that_opens` and
+`flares_end_ends_every_ssh`. Not held by a test: an ssh that fails after the page is open; the browser shows its own error
+page then.
+
+2224. **A saved panel names its computer.** With the switch on, `panels.json` is version 2: each tab says its computer's id,
+and a web page also the key that `host_tunnels::computer` gives. A tab takes an entry only when the folder and the computer
+both fit, so a local and a remote tab with the same folder text keep their own pages. A page whose computer is gone or has
+another key is opened nowhere. The page's kind is `remote-web`, a word that an older Flare does not know: it drops that one
+panel and never opens the page as a local one. A version 1 file still loads; its `localhost` page on a remote tab was a
+tunnel's port on this PC and does not come back. With the switch off such a page stays closed. Held by
+`a_linked_computers_page_keeps_its_computer_and_an_older_flare_drops_it`,
+`a_web_page_whose_computer_does_not_fit_its_kind_is_dropped`, `a_tab_takes_only_an_entry_of_its_own_computer` (`store.rs`),
+`a_local_and_a_remote_tab_with_one_folder_keep_their_own_pages_over_a_restart`,
+`a_saved_page_of_a_computer_that_changed_or_went_is_not_opened`,
+`an_older_files_tunnel_page_is_not_brought_back_on_a_remote_tab` and
+`with_the_switch_off_a_computers_saved_page_stays_closed`. Not held by a test: an older Flare itself reading the file (the
+test holds that its reader has no such word).
+
+2225. **A removed computer leaves no page, no ssh and no sign-in.** Removing it, or the same id with another key, closes its
+pages (closed panels too), ends its ssh and deletes both its browser folders, on a worker. A folder is renamed before it is
+deleted, which Windows refuses while a browser has a file in it open: so nothing of a browser that still runs is deleted.
+It is tried for 90 s, and what is left goes at the next start. The same computer
+added again meanwhile waits for that with a line in the panel. Only a real folder (no link to one) whose name is exactly
+one that `Computer::folder` makes, or that name while it is deleted, goes, and only when the strict read of `machines.json`
+worked and does not have the computer: a file that is broken or not there deletes nothing. Held by
+`a_removed_computer_loses_its_pages_its_ssh_and_its_folders`, `the_same_name_with_another_key_is_another_computer`,
+`a_broken_list_deletes_no_folder`, `a_computer_added_again_waits_until_its_old_folders_are_gone`, the tests of
+`remote_browser.rs`, `only_a_computers_own_folder_name_is_read_as_one` and, in a real browser,
+`a_folder_gets_another_name_only_once_its_browser_ended`. Not held by a test: a link to a folder is left alone; and the
+same computer with the same key, removed, then added again after Flare closed before the folders went, keeps its sign-ins.
+
+2226. **What does not work on a linked computer's page is not offered, or is said in one line.** "Open in browser" is not
+there for a page that only the computer has; for a public page it is, and opens the person's own browser by their click. A
+plugin's login fill is refused with a line for the plugin. A download is cancelled and the bar says "Not opened here"
+(rule 2104). Printing works for the person's page on screen, as everywhere. Full screen is off in that browser (rule 2105).
+Held by `nothing_of_a_remote_tab_goes_to_the_persons_browser_by_itself` and the tests of those rules. Not held, and not
+said: a page's own full-screen button does nothing, since the browser tells Flare nothing of it.
