@@ -393,7 +393,7 @@ pub const DIAGNOSTICS_OPTIONS: [RowDef; 3] = [
 ];
 
 /// This app's own rows, in draw order (section by section, as the pages draw them).
-pub const APP_OPTIONS: [RowDef; 57] = [
+pub const APP_OPTIONS: [RowDef; 56] = [
     RowDef {
         id: "tab-switch",
         label: "Tab switch order",
@@ -968,27 +968,14 @@ pub const APP_OPTIONS: [RowDef; 57] = [
     },
     // The chat of an agent's tab (docs/surfaces/chat-page.md): drawn and found only in a build that has it.
     RowDef {
-        id: "chat-on",
-        label: "Chat",
-        sub: "Agent tabs can show a chat instead.",
-        section: "chat",
-        page: "agents",
-        icon: "ask",
-        keywords: "chat messages conversation bubble terminal view claude codex",
-        keys: &["flare.chat.on"],
-        kind: RowKind::Switch,
-        source: Source::App,
-        only_nvidia: false,
-    },
-    RowDef {
         id: "chat-new-tabs",
-        label: "New agent tabs open in",
-        sub: "With Chat new tabs open there too.",
+        label: "New tabs open in",
+        sub: "Right click a folder for the other one.",
         section: "chat",
         page: "agents",
         icon: "newtab",
-        keywords: "chat terminal default new tab agent claude codex start view",
-        keys: &["flare.chat.newTabs"],
+        keywords: "chat terminal mode default new tab folder messages conversation bubble agent claude codex start view",
+        keys: &["flare.chat.newTabs", "flare.chat.on"],
         kind: RowKind::Choice,
         source: Source::App,
         only_nvidia: false,
@@ -1183,7 +1170,7 @@ pub const APP_OPTIONS: [RowDef; 57] = [
 ];
 
 /// The row ids in draw order (Appendix C, the `#` column), with Flare's own rows where their pages draw them.
-pub const ROW_ORDER: [&str; 81] = [
+pub const ROW_ORDER: [&str; 80] = [
     "tab-switch",
     "window-edges",
     "app-icon",
@@ -1236,7 +1223,6 @@ pub const ROW_ORDER: [&str; 81] = [
     "quickview-ai-claude",
     "quickview-ai-codex",
     "quickview-ai-agy",
-    "chat-on",
     "chat-new-tabs",
     "notify-ask",
     "notify-done",
@@ -1322,14 +1308,14 @@ mod tests {
     #[test]
     fn the_tables_name_the_46_rows_in_row_order() {
         let ids: Vec<&str> = table_order().iter().map(|r| r.id).collect();
-        assert_eq!(ids.len(), 81);
+        assert_eq!(ids.len(), 80);
         let mut sorted_tables = ids.clone();
         sorted_tables.sort_unstable();
         let mut sorted_order: Vec<&str> = ROW_ORDER.to_vec();
         sorted_order.sort_unstable();
         assert_eq!(sorted_tables, sorted_order);
         let distinct: BTreeSet<&str> = ROW_ORDER.iter().copied().collect();
-        assert_eq!(distinct.len(), 81);
+        assert_eq!(distinct.len(), 80);
         let drawn: Vec<&str> = all_rows().map(|r| r.id).collect();
         assert_eq!(drawn, ROW_ORDER.to_vec());
     }
@@ -1491,8 +1477,7 @@ mod tests {
                 "quickview-ai-claude=flare.quickview.hidden_ais",
                 "quickview-ai-codex=flare.quickview.hidden_ais",
                 "quickview-ai-agy=flare.quickview.hidden_ais",
-                "chat-on=flare.chat.on",
-                "chat-new-tabs=flare.chat.newTabs",
+                "chat-new-tabs=flare.chat.newTabs+flare.chat.on",
                 "notify-ask=flare.window.notifyAsk",
                 "notify-done=flare.window.notifyDone",
                 "notify-failed=flare.window.notifyFailed",
@@ -1508,7 +1493,7 @@ mod tests {
                 "app-version=",
             ]
         );
-        assert_eq!(app.len(), 57);
+        assert_eq!(app.len(), 56);
     }
 
     /// Rule 1731: the relay fallback is a hidden pref, never a Settings row.

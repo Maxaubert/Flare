@@ -26,6 +26,12 @@ mod off {
         ) -> Option<String> {
             None
         }
+        pub(in crate::appctl) fn chats_here(&self) -> bool {
+            false
+        }
+        pub(in crate::appctl) fn new_tabs_are_chats(&self) -> bool {
+            false
+        }
         pub(in crate::appctl) fn chat_look(&mut self) {}
         pub(in crate::appctl) fn chat_limits(&mut self) {}
         pub(in crate::appctl) fn chat_accounts_switch(&mut self) {}
@@ -49,7 +55,7 @@ mod on {
     use flare_chat::Mode;
     use flare_chat::page::{Req, Theme, document, parse};
     use flare_settings::chat_prefs::{
-        NewAgentTab, chat_mode, folder_trusted, keep_chat_mode, new_agent_tab, trust_folder,
+        NewTabIn, chat_mode, folder_trusted, keep_chat_mode, new_tab_opens_in, trust_folder,
     };
     use flare_shells::first::FirstStart;
     use flare_tabs::restore::ChatTab;
@@ -169,7 +175,7 @@ mod on {
 
         // ---- a new one ----------------------------------------------------------------------------------------------
 
-        /// A new Claude as a chat, when new agent tabs open so. None: it is to be a terminal. One that is steered from
+        /// A new Claude as a chat, when new tabs open so. None: it is to be a terminal. One that is steered from
         /// elsewhere is always that: no chat can do it.
         pub(in crate::appctl) fn open_claude_chat(
             &mut self,
@@ -178,7 +184,7 @@ mod on {
             front: bool,
         ) -> Option<String> {
             let desk = self.desk()?;
-            if new_agent_tab(&self.prefs) != NewAgentTab::Chat || first.remote_control() {
+            if new_tab_opens_in(&self.prefs) != NewTabIn::Chat || first.remote_control() {
                 return None;
             }
             let before = self.model.state.active_id.clone();
@@ -704,12 +710,14 @@ mod on {
             }
         }
 
+        /// This window can show a chat. The page of one has no place in a Mac's window yet.
+        pub(in crate::appctl) fn chats_here(&self) -> bool {
+            !cfg!(target_os = "macos") && self.chats.is_some()
+        }
+
         /// New tabs of this window are chats: the person chose it, and this computer can show one.
         pub(in crate::appctl) fn new_tabs_are_chats(&self) -> bool {
-            // The page of a chat has no place in a Mac's window yet.
-            !cfg!(target_os = "macos")
-                && self.chats.is_some()
-                && new_agent_tab(&self.prefs) == NewAgentTab::Chat
+            self.chats_here() && new_tab_opens_in(&self.prefs) == NewTabIn::Chat
         }
 
         /// The page wants the chat of `tab`: all of it, with its draft.

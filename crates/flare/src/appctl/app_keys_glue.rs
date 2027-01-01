@@ -149,7 +149,7 @@ impl AppCtl {
         // the tab looks for one no open tab holds instead.
         let held = self.held_sessions();
         if let Some(chat) = t.chat.clone()
-            && crate::chat_gate::chat_usable(&self.prefs)
+            && crate::chat_gate::chat_usable()
         {
             let id = self.open_resuming(&t.cwd, None, t.at, None);
             let session = chat.session.filter(|s| !held.contains(s));

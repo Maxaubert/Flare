@@ -216,8 +216,8 @@ fn the_index_has_31_rows_on_this_pc() {
     let device = usize::from(flare_settings::page::agents::device_section_drawn());
     // The Explorer menu row is drawn on Windows only.
     let explorer = usize::from(cfg!(windows));
-    // The two rows of the chat are drawn only in a build that has it.
-    let chat = 2 * usize::from(flare_settings::chat_prefs::rows_drawn());
+    // "New tabs open in" is drawn only in a build that has the chat.
+    let chat = usize::from(flare_settings::chat_prefs::rows_drawn());
     assert_eq!(
         n,
         73 + device + explorer + chat,

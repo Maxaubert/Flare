@@ -1277,7 +1277,7 @@ impl AppCtl {
         let prefs = deps.prefs.clone();
         let now = (deps.clock)();
         let mut boot_saved = deps.tabs_store.load(); // sync-ok: startup read of tabs.json
-        if !crate::chat_gate::chat_usable(&prefs) {
+        if !crate::chat_gate::chat_usable() {
             boot_saved.all_terminal();
         }
         let mut model = TabModel::boot(&boot_saved, now);

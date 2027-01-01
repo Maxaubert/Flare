@@ -11,7 +11,7 @@ use flare_chat::page::Offers;
 use flare_chat::run::Offered;
 use flare_chat::{Chat, Command, End, Mode, ModelOffer};
 use flare_settings::chat_prefs::{
-    chat_mode, folder_trusted, keep_chat_mode, set_chat_on, set_new_agent_tab_word,
+    chat_mode, folder_trusted, keep_chat_mode, set_new_tab_word,
 };
 use flare_shells::first::FirstStart;
 use flare_tabs::restore::ChatTab;
@@ -1231,9 +1231,7 @@ fn a_new_claude_is_a_chat_only_when_the_setting_says_so() {
         (id, chat)
     };
     assert!(!open(false).1);
-    set_new_agent_tab_word(&f.prefs, "chat");
-    assert!(!open(false).1, "Chat is off");
-    set_chat_on(&f.prefs, true);
+    set_new_tab_word(&f.prefs, "chat");
     assert!(!open(true).1, "Remote Control is the terminal's");
     // Its first message waits for the folder question as any other.
     r.trusts.store(false, Ordering::SeqCst);
@@ -1268,9 +1266,7 @@ fn a_new_tab_is_a_chat_when_agent_tabs_open_in_chat_and_a_folder_of_the_arrow_me
         r.w.press(KeyEvent::new("t", "KeyT").ctrl());
         f.ctl.borrow().front_id().unwrap()
     };
-    set_new_agent_tab_word(&f.prefs, "chat");
-    assert!(!is_chat(&new()), "Chat is off");
-    set_chat_on(&f.prefs, true);
+    set_new_tab_word(&f.prefs, "chat");
     // A Mac's window cannot show a chat yet.
     let chats = !cfg!(target_os = "macos");
     let id = new();
@@ -1287,7 +1283,7 @@ fn a_new_tab_is_a_chat_when_agent_tabs_open_in_chat_and_a_folder_of_the_arrow_me
     r.w.turn();
     let id = f.ctl.borrow().front_id().unwrap();
     assert!(!is_chat(&id));
-    set_new_agent_tab_word(&f.prefs, "terminal");
+    set_new_tab_word(&f.prefs, "terminal");
     assert!(!is_chat(&new()) && !is_chat(&by_key()));
 }
 
