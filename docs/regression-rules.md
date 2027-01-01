@@ -8971,8 +8971,8 @@ whoever asked, so the account is tried last; the popover keeps the older reading
 `a_use_reads_as_the_automatic_switch_reads_it`, `the_debug_of_a_use_or_a_failure_holds_no_token` (`account_limits.rs`)
 and `a_failed_try_takes_an_old_reading_from_the_automatic_switch` (`accounts_page.rs`).
 Amended 2026-12-25 (rule 1862): The account switch goes before an automatic message. Nothing is typed while a live
-switch runs or waits, or while the other accounts are being read (`switch_pending`), and a change of the Claude account
-by hand ends every wait. After a switch by itself the stopped tabs go on (rule 1862). Once a reading after the reset
+switch runs or waits, or while the other accounts are being read (`switch_pending`). A change of the Claude account by
+hand ended every wait until 2027-01-01 (rule 1862, as amended). After a switch by itself the stopped tabs go on (rule 1862). Once a reading after the reset
 shows room, the refused call from before it is forgotten (`limit_over`), so it never switches the account later. Held by
 `the_account_switch_goes_first_and_cancels_the_wait` and `a_continued_stop_never_switches_the_account_later`.
 Amended 2026-12-30: An account that the automatic switch left at its limit counts as spent until a reading shows room,
@@ -8985,8 +8985,8 @@ what the old account was refused is forgotten. Held by `an_account_left_at_its_l
 
 1667. **The switch toast and the credit.** After a pick: "Switched to <account>. Tabs follow on their next message."
 (rule 1730; "Tabs follow in 35 s." with the relay fallback) with Undo (back to the account before); after a switch by
-itself: "Limit reached on <account>. Switched to <account2>." with Undo, and when stopped tabs go on it ends with "1 tab
-goes on by itself." or "2 tabs go on by themselves."; the StagedToast look and spot (mockup B1,
+itself: "Limit reached on <account>. Switched to <account2>." with Undo, and when stopped tabs go on (after a pick too,
+since 2027-01-01) it ends with "1 tab goes on by itself." or "2 tabs go on by themselves."; the StagedToast look and spot (mockup B1,
 `docs/mockups/2026-12-16-live-switch/index.html`), gone after 8 s. Settings > About says "Live account switching is
 based on Hats by Filip Sushko (github.com/zyuzka/hats), MIT licence."; `NOTICE` holds the licence. Held by
 `after_the_account_switch_the_stopped_tab_goes_on_once`,
@@ -11249,13 +11249,24 @@ be read holds no line back. Source: owner, 2026-12-25.
 Amended 2026-12-30: After Flare itself switched the account at the limit, each tab that stopped before the switch and
 was not used since gets the line 10 s after it (45 s with the relay fallback), with no reset and without this setting.
 So does a turn that began before the switch and stops within 45 s after it. One stop still gets one line, whichever of
-the two comes first, and the 3 in a row hold. A switch by hand or an Undo continues nothing. A tab on Fable does not go
+the two comes first, and the 3 in a row hold. An Undo continues nothing. A tab on Fable does not go
 on when the new account has no Fable left. A session that another computer opened here goes on after a switch only,
 never for a reset. Held by `after_the_account_switch_the_stopped_tab_goes_on_once`,
-`a_switch_by_hand_or_an_undo_continues_nothing`, `after_the_account_switch_a_draft_or_a_question_gets_nothing`,
+`an_undo_continues_nothing`, `after_the_account_switch_a_draft_or_a_question_gets_nothing`,
 `a_tab_that_shows_another_computers_session_is_left_alone`,
 `a_fable_tab_stays_stopped_when_the_new_account_has_no_fable_left` and
 `a_switch_that_another_flare_made_first_continues_the_tabs_here`.
+Amended 2027-01-01: A switch by hand continues the same tabs as the automatic one: those that stopped at the limit before
+it, with the same line, wait and conditions (until then it continued nothing). It needs one of the two settings on,
+"Continue after a usage limit" or "Switch account at the limit" (rule 1861); with both off no stop is noted. The person
+can pick an account that is at its limit too: when that is known, no line goes in, and the tab waits for that account's
+reset (the first setting) or for the next switch (the second). Finished sessions and ones that ask get nothing. An Undo, a
+removed account and the old move (rule 1544) still continue nothing. Held by
+`a_switch_by_hand_continues_the_stopped_tab_once`, `a_switch_by_hand_continues_only_what_stopped_at_the_limit`,
+`a_switch_by_hand_to_an_account_at_its_limit_continues_nothing`, `an_undo_continues_nothing`,
+`a_switch_by_hand_continues_the_stopped_tab_with_either_setting` and
+`a_switch_by_hand_to_a_spent_account_gets_no_line`. Not held by a test: a real switch with a real Claude. Source: the
+owner, 2027-01-01 (issue #560).
 1863. **"Tell the agent about its pull request" types one fixed line into the one idle Claude on the branch, once for
 each event.** The news comes from the GitHub call of rule 1532 and from what `pr_news::Ledger` has not told: failed
 checks (not a draft's) and a merge conflict once per head commit, and a review or comment newer than the last one told.
@@ -13191,3 +13202,51 @@ with the note `fullscreenAutoDisabled` in its state no mouse mode is asked for, 
 `flare_agent::claude_screen::keep_fullscreen`, `SessionManager::spec_for`. Held by
 `a_tab_keeps_the_full_screen_the_person_chose`, `only_the_word_fullscreen_counts` and
 `a_tabs_shell_gets_the_word_that_keeps_claudes_full_screen`. Source: the owner, 2026-12-31.
+
+## An account switch leaves nothing to do by hand, 2027-01-01
+
+2231. **With more than one Claude account a tab's Claude asks nothing about its chat after a switch.** Claude Code asks
+"This session belongs to another account" before the next message of an open session once the login changed.
+`CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1` turns that off (its changelog and program, 2.1.358). A tab's shell gets it on the
+condition of rule 1543's `--allow-account-switch` (`PluginEnv::account_switch`); with one account nothing changes, and a
+value of the person's own stands, whatever it says. A spare shell from before the second account is not taken for a new
+tab (`plugin_key`). A tab opened while there was one account keeps its shell's variables: its Claude still asks once after
+a switch, until the tab is opened again or Flare restarts, and rule 1623 still reads that dialog. Native: `pty_env`
+(`flare-shells` `env.rs`). Held by `claude_asks_nothing_after_a_switch_only_with_several_accounts` (`env.rs`) and
+`a_moved_tab_gets_a_new_shell_under_the_new_account_and_keeps_its_place` (`tab_host.rs`). Not held by a test: a real
+switch with a real Claude. Source: the owner, 2027-01-01 (issue #560).
+
+2232. **Remote Control comes back after an account switch, where it was on and nowhere else.** Claude stops it within
+seconds when the computer signs in to another claude.ai account. So when the live login changes (a pick, the automatic
+switch, Undo, a removal, or another program on the computer), the local Claude sessions of this window that read on right
+before are noted, and each gets the job of a tick (rule 1522) once Claude has stopped it. There is no setting: it restores
+what the person had turned on.
+What read on before says nothing any more: the last hook report, the last result row and Flare's own result are left out
+of the reading (`RcRunner::account_switched`), and so is a hook that says on in the first 20 s. Off is proved by the live
+header, or by a newer hook; it must stand for 3 s, since Claude may turn it on again itself. With the header gone and
+nothing newer, the slash row is asked 20 s after the switch: `/remote-control` is typed, and where its row reads
+"Disconnect Remote Control" there is no Enter and the command is cleared (rule 1812), so nothing here turns it off. A
+header that still says on gets no key.
+It types only where a line of Flare's own may (rule 1860: idle, an empty box, no question, no key for 10 s), one tab after
+the other, once each. A busy session waits until it rests; one at rest is given up after 10 minutes, with a word in the
+log only. The command never stays behind in the box. Claude's first question about Remote Control is left for the person,
+and the other tabs are then not made to ask it. A click on the tab's Remote Control row, `/remote-control off` in Claude,
+another session and the end of the session win; another switch starts the wait again. A tab that moves the old way (rule
+1544, on a Mac too where it applies) gets it in its new Claude.
+With a tab that stopped at the limit, Remote Control goes first and the line of rule 1862 waits for it, 45 s at most. Its
+keys are no use of the session (`without_own_keys`): they end no wait and do not start the 3 in a row anew.
+A switch that this Flare did not make is seen by the live login's watch (rule 1665), which still touches nothing then
+(`Watched::Elsewhere`); what went off in the minute before counts as on. Its own timer, `rc.back`, looks every 2 s while
+a tab waits, never the 50 ms timer (rule 153). Native: `rc_back.rs`, `remote_control.rs`, `rc_glue.rs`. Held by the
+tests of `rc_back.rs` (`it_is_turned_on_once_off_has_stood_for_a_moment`,
+`with_nothing_to_read_the_slash_row_is_asked_after_a_while`, `a_session_at_work_waits_and_one_at_rest_is_given_up`,
+`the_person_and_the_end_of_the_session_win`, `another_switch_starts_the_wait_again`,
+`one_tab_after_the_other_and_a_first_question_ends_it`, `a_moving_tab_waits_for_its_new_claude`,
+`what_went_off_lately_was_on_before_the_switch`), `remote_control_comes_back_after_an_account_switch`,
+`old_evidence_of_remote_control_says_nothing_after_a_switch`, `remote_control_waits_for_a_busy_session_and_a_draft`,
+`the_person_decides_about_remote_control_after_a_switch`, `remote_control_comes_back_after_a_switch_made_elsewhere`,
+`a_stopped_tab_gets_remote_control_back_and_then_goes_on`,
+`remote_control_comes_back_in_a_tab_that_moved_the_old_way` (`remote_control_tests.rs`) and
+`a_switch_made_elsewhere_is_said_once` (`live_switch_tests.rs`). Not held by a test: a real switch with a real Claude,
+what its header says then (one that says "/rc failed" gets no key), and whether the new account asks its first question.
+Source: the owner, 2027-01-01 (issue #560).

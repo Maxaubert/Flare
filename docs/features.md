@@ -4080,8 +4080,15 @@ drop the relay"): tabs follow the live file alone, so Remote Control works; rese
   call again). With the relay fallback, also the relay's headers.
 - **Stopped tabs go on (2026-12-30).** After such a switch each tab that stopped at the limit goes on by itself: Flare
   types "Continue where you left off." there after 10 seconds, also in the sessions that another computer opened here.
-  Never over a draft, a question or a menu, and not after a switch by hand. The toast says how many tabs go on. A short
-  limit of the server switches nothing when the usage shows room.
+  Never over a draft, a question or a menu. The toast says how many tabs go on. A short limit of the server switches
+  nothing when the usage shows room. Since 2027-01-01 the same happens after a switch by hand, with this setting or
+  "Continue after a usage limit" on, but not on an account that is at its limit too, and never after an Undo.
+- **No question about the chat (2027-01-01, rule 2231).** With more than one Claude account in Flare, Claude no longer
+  asks what to do with the open chat after a switch. A tab that was open before the second account was added still asks,
+  until it is opened again. Your own `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG` stands.
+- **Remote Control comes back (2027-01-01, rule 2232).** Claude turns it off when the account changes. Flare turns it on
+  again in the sessions that had it on, as a tick in the menu does: a busy session when it rests, never over a draft or a
+  question. It also does so when another program on the computer switched. A tab under 140 columns gets no key.
 - **Credit.** `NOTICE`, the README's Credits and a line on Settings > About.
 
 ## Game mode: a plugin's top-bar tint, labelled top-bar buttons and limits on the tabs' programs, 2026-12-16
@@ -4383,7 +4390,7 @@ only, and not in WSL or remote tabs.
 - **Continue after a usage limit.** When Claude stops in a tab on a usage limit, Flare waits for the reset, checks that
   there is room again, and types "Continue where you left off." into that same session. The tab's tooltip says when.
   "Cancel continue" in the tab's Manage session menu, a new prompt or typing in the tab stops it. A tab on another
-  account is left alone.
+  account is left alone. When you switch the account meanwhile, it goes on there after 10 seconds.
 - **Tell the agent about its pull request.** When the pull request of a tab's branch gets failed checks, a merge
   conflict, or a new review or comment from the owner, a member or a collaborator, Flare types one fixed sentence with
   the pull request's number into the idle Claude in that tab, for example "Pull request 12: checks failed. Please look
