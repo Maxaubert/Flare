@@ -644,6 +644,8 @@ pub struct AppCtl {
     /// The machines a remote tab can run on (remote sessions PR 7), as last read or saved: the + menu's rows and the
     /// tabs' logos. Empty until a worker has read them.
     machines: Vec<crate::machines::Machine>,
+    /// The list was read: until then a remote tab's computer is not known to be gone.
+    machines_read: bool,
     /// Remote tabs opened in the host's home folder whose real folder has not joined the recent folders yet: the first
     /// folder the host's shell reports does (rule 1213).
     remote_home: std::collections::HashSet<String>,
@@ -1439,6 +1441,7 @@ impl AppCtl {
             restore_started: false,
             starters: Vec::new(),
             machines: Vec::new(),
+            machines_read: false,
             remote_home: std::collections::HashSet::new(),
             rfolder: None,
             here_ports: crate::folder_here::HerePorts::none(),
@@ -2654,8 +2657,7 @@ impl AppCtl {
             self.last_saved = Some(s);
         }
         if !frozen && self.model.restore_done() {
-            let tabs = self.shell_tabs();
-            self.panels.persist(&tabs);
+            self.persist_panels();
         }
 
         self.push_term();
@@ -4930,7 +4932,14 @@ impl AppCtl {
     /// The restore made the tabs: each takes the panel its folder and place name.
     fn restore_panels(&mut self) {
         let tabs = self.shell_tabs();
+        self.panels.set_homes(self.panel_homes());
         self.panels.restore(&tabs);
+    }
+
+    fn persist_panels(&mut self) {
+        let tabs = self.shell_tabs();
+        self.panels.set_homes(self.panel_homes());
+        self.panels.persist(&tabs);
     }
 
     /// The front tab's markdown page could not be shown (its browser failed: no WebView2 runtime, a renderer that
@@ -4950,6 +4959,7 @@ impl AppCtl {
     /// The window shows the front tab's panel; the keys go back to the terminal when the panel that
     /// had them goes away.
     fn sync_panels(&mut self, app: &AppWindow) {
+        self.sync_places();
         let front = self.model.active_shell().map(|t| t.id.clone());
         // Another tab came to the front (a chord) while the splitter was held: that tab's slot may be on show, so
         // `panel-shown` never dropped, but the drag was for the old one. Let go before its panel is pushed.
@@ -7015,8 +7025,7 @@ impl AppCtl {
             self.note_saved_agents();
         }
         if self.model.restore_done() {
-            let tabs = self.shell_tabs();
-            self.panels.persist(&tabs);
+            self.persist_panels();
         }
         self.panels.flush();
         self.prefs.flush();
@@ -7230,6 +7239,7 @@ impl AppCtl {
             UiMsg::StarterFolders(list) => self.starters = list,
             UiMsg::Machines(list) => {
                 self.groups.unsaved.clear();
+                self.machines_read = true;
                 self.set_machines(list);
             }
             UiMsg::MachineUnsaved { id, line } => self.machine_unsaved(&id, &line),
@@ -7790,6 +7800,7 @@ mod tests {
     mod folder_window_tests;
     mod open_claude_tests;
     mod past_tests;
+    mod remote_browser_tests;
     mod remote_control_tests;
     mod review_tests;
     mod session_list_tests;

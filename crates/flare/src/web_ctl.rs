@@ -80,12 +80,15 @@ pub mod chat;
 pub use arrows::PointReq;
 pub mod dialogs;
 pub use dialogs::PageDialog;
+pub mod remote;
+pub use remote::Place;
 
 /// Where a person gets the WebView2 Runtime when it is missing (Microsoft's evergreen bootstrapper page).
 pub const RUNTIME_URL: &str = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
 
 /// The timer that ends a capture the page never answers (`timer_registry` name).
 const CAPTURE_TIMER: &str = "web.capture";
+const NO_WEB_VIEW: &str = "this build has no web view";
 /// The timer that gives a page its new width when a splitter drag pauses (`timer_registry` name).
 pub(crate) const DRAG_TIMER: &str = "web.drag-settle";
 /// How long the slot's width holds still before the page takes it: the text panel's settle (`WRAP_SETTLE_MS`).
@@ -147,6 +150,12 @@ pub enum WebMsg {
     AgentTick,
     /// A splitter drag paused: the page takes the slot's width.
     DragSettled,
+    /// The ssh that a linked computer's page waited for is up, or why not (`web_ctl::remote`).
+    DoorOpen {
+        tab: String,
+        token: u64,
+        result: Result<(), String>,
+    },
     /// The web lines' gate has held copies whose window has passed.
     DiagTick,
     /// Escape reached the page while the person draws an arrow: the draw mode ends.
@@ -186,6 +195,7 @@ impl std::fmt::Debug for WebMsgBox {
             WebMsg::UserInput => f.write_str("WebMsg::UserInput"),
             WebMsg::AgentTick => f.write_str("WebMsg::AgentTick"),
             WebMsg::DragSettled => f.write_str("WebMsg::DragSettled"),
+            WebMsg::DoorOpen { .. } => f.write_str("WebMsg::DoorOpen"),
             WebMsg::DiagTick => f.write_str("WebMsg::DiagTick"),
             WebMsg::DrawCancel => f.write_str("WebMsg::DrawCancel"),
             #[cfg(any(test, feature = "chat"))]
@@ -680,6 +690,8 @@ struct TabWeb {
     /// The size and the colours the page was last laid out with, and the window's scale then.
     look: PageLook,
     look_scale: f32,
+    /// The page is a linked computer's (None: the person's own browser's, or Flare's own page).
+    remote: Option<remote::RemotePage>,
     /// What the browser was last told of them. The default is never sent to a new page: it asks for nothing.
     asked: PageAsk,
 }
@@ -851,6 +863,8 @@ pub struct WebCtl {
     /// When each tab's page was last opened again by itself after its browser died (the agent's clock), kept apart
     /// from the tab's state, which the reopening replaces (rule 1786).
     reopens: HashMap<String, Vec<u64>>,
+    /// The linked computers, for the pages of remote tabs.
+    remote: remote::Remote,
     /// The chat's page in the place of the main grid.
     #[cfg(any(test, feature = "chat"))]
     chat: chat::ChatView,
@@ -1233,6 +1247,7 @@ impl WebCtl {
             end_engine: end_engine_timed,
             arrows: arrows::Arrows::default(),
             reopens: HashMap::new(),
+            remote: remote::Remote::default(),
             #[cfg(any(test, feature = "chat"))]
             chat: chat::ChatView::default(),
         }
@@ -1417,6 +1432,7 @@ impl WebCtl {
                     .send(Err(CtlError::new(code::UNAVAILABLE, "Flare is closing")));
             }
         }
+        self.remote.tunnels.clear();
         self.keys.job_active.set(false);
         self.keys.agent_keys.set(false);
         self.cursor.hide();
@@ -1598,11 +1614,16 @@ impl WebCtl {
             self.drop_still(app);
             self.shown_tab = want_tab.map(str::to_string);
         }
-        // A page that failed has its window off the screen: the note is what shows.
+        // A page that failed has its window off the screen: the note is what shows. A linked computer's page that waits
+        // for its ssh has none yet.
+        let none = |w: &TabWeb| {
+            w.failed.is_some()
+                || w.remote
+                    .as_ref()
+                    .is_some_and(remote::RemotePage::has_no_view)
+        };
         let want = match &self.shown_tab {
-            Some(t) if !self.tabs.get(t).is_some_and(|w| w.failed.is_some()) => {
-                web_show(true, shown, overlay)
-            }
+            Some(t) if !self.tabs.get(t).is_some_and(none) => web_show(true, shown, overlay),
             _ => WebShow::Hidden,
         };
         // Rule 1816: a window nobody can see rests its page. A page under a menu is hidden already and keeps its still.
@@ -1628,7 +1649,8 @@ impl WebCtl {
             if !at.is_empty() && self.bounds.as_ref() != Some(&(tab.clone(), at)) {
                 self.bounds = Some((tab.clone(), at));
                 let parked = self.tabs.get(&tab).is_some_and(|t| t.parked);
-                if let Some(b) = self.backend() {
+                // No browser is made for it: a linked computer's page that waits has none.
+                if let Some(b) = self.backend.as_mut() {
                     if !parked {
                         b.set_bounds(&tab, at);
                     } else if sized {
@@ -1917,6 +1939,12 @@ impl WebCtl {
             t.look_scale = look_scale;
             t.asked = ask;
         }
+        if app.is_none()
+            && let Some(place) = self.place_of(tab)
+        {
+            self.open_linked(tab, url, place);
+            return;
+        }
         // A page opened in a turn is dark until the agent acts on it (its own open pulses the glow, `agent_pulse`).
         match self.backend() {
             Some(b) => {
@@ -1930,7 +1958,7 @@ impl WebCtl {
             }
             None => {
                 if let Some(t) = self.tabs.get_mut(tab) {
-                    t.failed = Some(("this build has no web view".to_string(), false));
+                    t.failed = Some((NO_WEB_VIEW.to_string(), false));
                 }
             }
         }
@@ -2561,6 +2589,9 @@ impl WebCtl {
             t.url = url.to_string();
             t.going = Some(url.to_string());
         }
+        if self.go_linked(tab, url) {
+            return;
+        }
         if self.tabs.contains_key(tab)
             && let Some(b) = self.backend()
         {
@@ -2587,7 +2618,7 @@ impl WebCtl {
 
     /// A step through the page's history, a reload or a stop. Never while a pop-up is open over it (rule 251).
     pub fn nav(&mut self, tab: &str, nav: Nav) {
-        if self.popup_open(tab) {
+        if self.popup_open(tab) || self.step_linked(tab, nav) {
             return;
         }
         if let Some(b) = self.backend.as_mut() {
@@ -2711,9 +2742,9 @@ impl WebCtl {
     }
 
     /// The page of `tab` was sent to a link the person clicked (`url` as the link gave it). Kept only while the browser
-    /// is still starting, which can fail after this.
+    /// is still starting, which can fail after this. Never for a remote tab: its failure is a line in the panel.
     pub fn link_sent(&mut self, tab: &str, url: &str) {
-        if let Some(t) = self.tabs.get_mut(tab).filter(|t| !t.ready) {
+        if let Some(t) = (self.tabs.get_mut(tab)).filter(|t| !t.ready && t.remote.is_none()) {
             t.link = Some(url.to_string());
         }
     }
@@ -3687,6 +3718,7 @@ impl WebCtl {
                 }
                 vec![]
             }
+            WebMsg::DoorOpen { tab, token, result } => self.on_door(tab, token, result),
             WebMsg::DiagTick => {
                 self.web_diag.tick(epoch_ms());
                 self.arm_diag_timer();

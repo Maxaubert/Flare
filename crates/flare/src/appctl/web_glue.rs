@@ -31,7 +31,27 @@ impl AppCtl {
         flare_win::taskbar_flash::is_foreground(hwnd)
     }
 
-    /// How the browser is made (startup; the tests hand a stand-in).
+    /// The linked computers' browsers (startup): how their ssh opens and where their folders are.
+    pub fn set_remote_browsers(
+        &mut self,
+        opener: crate::host_tunnels::DoorOpener,
+        folders: crate::remote_browser::Folders,
+    ) {
+        self.web.set_remote(opener, folders);
+    }
+
+    /// Turns the switch on for a test (`WebCtl::turn_remote_on`).
+    #[cfg(test)]
+    pub(crate) fn turn_remote_browsers_on(
+        &mut self,
+        opener: crate::host_tunnels::DoorOpener,
+        folders: Option<crate::remote_browser::Folders>,
+        times: crate::host_tunnels::Times,
+    ) {
+        self.web.turn_remote_on(opener, folders, times);
+    }
+
+    /// How the browser is made (startup; tests hand a stand-in).
     pub fn set_web_factory(&mut self, f: WebFactory) {
         self.web.set_factory(f);
     }
@@ -381,6 +401,7 @@ impl AppCtl {
     /// follows (the same sync a refresh runs).
     pub(super) fn web_moved(&mut self) {
         let Some(app) = self.app() else { return };
+        self.sync_places();
         let front = self.model.active_shell().map(|t| t.id.clone());
         let ctx = self.key_context();
         self.web.sync(&app, &self.panels, front.as_deref(), ctx);
@@ -452,6 +473,10 @@ impl AppCtl {
                 return;
             }
             self.web.nav(&id, nav);
+            // No browser says so when the page was still waiting for its computer.
+            if self.web.is_remote(&id) {
+                self.refresh();
+            }
         }
     }
 
@@ -807,6 +832,7 @@ impl AppCtl {
         };
         // A tab that is behind has no browser yet; the agent's call makes one, hidden.
         let app = self.panels.app_spec(&tab).cloned();
+        self.sync_places();
         self.web.ensure_hidden(&tab, &url, app);
         match what {
             Ok(op) => {
@@ -897,8 +923,15 @@ impl AppCtl {
             .as_ref()
             .is_some_and(|h| h.borrow().is_sign_in_tab(tab));
         let address = flare_surfaces::link_place::panel_address(url).filter(|_| !sign_in);
+        let for_panel = address.is_some();
         if address.is_some_and(|a| self.link_in_panel(tab, &a)) {
             self.web.link_sent(tab, url);
+        } else if for_panel && self.web.is_remote(tab) {
+            // Never the person's own browser: the panel says why it did not go there, or asks the question that is up.
+            if self.web.popup_open(tab) {
+                self.web.notice(tab, crate::web_ctl::POPUP_FIRST);
+                self.refresh();
+            }
         } else {
             (self.deps.open_url)(url);
         }

@@ -1734,6 +1734,17 @@ fn run_window_with(
                 old_web_dir.clone(),
                 Some(plugin_limits),
             ));
+        // A linked computer's browsers, while remote tabs use them (`remote_browser::on`). Never a real ssh under --e2e.
+        if !args.e2e {
+            let web = flare_surfaces::web::webview_folder(&inst.profile.dir);
+            rc.borrow_mut().set_remote_browsers(
+                Arc::new(|m| crate::remote_tunnel::open_door(m, crate::remote_tunnel::TUNNEL_WAIT)),
+                crate::remote_browser::Folders {
+                    web: std::iter::once(web).chain(old_web_dir.clone()).collect(),
+                    machines: crate::machines::machines_file(&inst.profile.dir),
+                },
+            );
+        }
         // The device panel's real sources: the simulator (PR 4b, macOS on Apple silicon) and the Android emulator
         // (Android plan PR A4), found on a worker.
         #[cfg(any(target_os = "macos", windows))]

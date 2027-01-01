@@ -12,6 +12,7 @@
 //!
 //! Nothing here ends a session that a viewer only stopped following (rule 280).
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use flare_ctl::{CtlError, code};
@@ -695,9 +696,63 @@ impl AppCtl {
     /// Remote sessions PR 7: the machines as `machines.json` holds them now (read at start, or saved by Settings >
     /// Machines). The + menu lists them, and every remote tab takes its machine's name and system (its logo).
     pub(crate) fn set_machines(&mut self, list: Vec<crate::machines::Machine>) {
-        self.machines = list;
+        let before = std::mem::replace(&mut self.machines, list);
         self.tag_remote_tabs();
         self.refresh();
+        if self.web.remote_on() {
+            use crate::host_tunnels::computer;
+            let now: Vec<_> = self.machines.iter().map(computer).collect();
+            let mut gone: Vec<_> = before.iter().map(computer).collect();
+            gone.retain(|c| !now.contains(c));
+            self.web.computers_gone(gone);
+        }
+    }
+
+    /// Whose browser each remote tab's page is, told to the panels and the web panel; before anything that can open a
+    /// page. A page (its panel open or closed) whose computer is not in the list any more, or is another one now, is
+    /// closed for good: it is opened nowhere else.
+    pub(super) fn sync_places(&mut self) {
+        if !self.web.remote_on() {
+            return;
+        }
+        use crate::host_tunnels::computer;
+        use crate::web_ctl::Place;
+        let mut places = HashMap::new();
+        for (tab, _) in self.shell_tabs() {
+            let Some(tag) = self.model.remote_of(&tab) else {
+                continue;
+            };
+            let machine = self.machines.iter().find(|m| m.id == tag.id);
+            let place = match machine {
+                _ if !self.machines_read => Place::Unread,
+                Some(m) => Place::Linked(m.clone()),
+                None => Place::Gone(tag.name.clone()),
+            };
+            if self.machines_read && self.panels.holds_page(&tab) {
+                match (self.panels.page_home(&tab), machine.map(computer)) {
+                    (Some(was), now) if now.as_ref() != Some(was) => {
+                        self.panels.forget(&tab);
+                        self.panel_changed(&tab);
+                    }
+                    (None, Some(now)) => self.panels.set_page_home(&tab, now),
+                    _ => {}
+                }
+            }
+            places.insert(tab, place);
+        }
+        self.web.set_places(places);
+    }
+
+    /// The linked computer of each remote tab, for the panels' file; None while the switch is off.
+    pub(super) fn panel_homes(&self) -> Option<HashMap<String, String>> {
+        self.web.remote_on().then(|| {
+            (self.shell_tabs().into_iter())
+                .filter_map(|(tab, _)| {
+                    let id = self.model.remote_of(&tab)?.id.clone();
+                    Some((tab, id))
+                })
+                .collect()
+        })
     }
 
     /// The machines this window knows (the tests).

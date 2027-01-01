@@ -17,10 +17,10 @@ use crate::web_ctl::{WebMsg, WebMsgBox};
 const PAGE: &str = "https://flare-test.local/index.html";
 const TWO: &str = "https://flare-test.local/two.html";
 
-type Slot = Rc<RefCell<Option<FakeWeb>>>;
+pub(super) type Slot = Rc<RefCell<Option<FakeWeb>>>;
 
 /// Hands the controller a fake browser; the slot holds it once the first web panel makes it.
-fn with_fake(f: &Fx) -> Slot {
+pub(super) fn with_fake(f: &Fx) -> Slot {
     let slot: Slot = Rc::default();
     let keep = slot.clone();
     f.ctl.borrow_mut().set_web_factory(Box::new(move |sink| {
@@ -31,12 +31,16 @@ fn with_fake(f: &Fx) -> Slot {
     slot
 }
 
-fn fake(slot: &Slot) -> FakeWeb {
+pub(super) fn fake(slot: &Slot) -> FakeWeb {
     slot.borrow().clone().expect("the browser was made")
 }
 
 /// Sends a channel op; the answer comes later through the returned receiver when the call waits.
-fn ask(f: &Fx, op: CtlOp, wait: Duration) -> Receiver<Result<Value, flare_ctl::CtlError>> {
+pub(super) fn ask(
+    f: &Fx,
+    op: CtlOp,
+    wait: Duration,
+) -> Receiver<Result<Value, flare_ctl::CtlError>> {
     let (tx, rx) = std::sync::mpsc::channel();
     f.ctl
         .borrow_mut()
@@ -50,7 +54,7 @@ fn ask(f: &Fx, op: CtlOp, wait: Duration) -> Receiver<Result<Value, flare_ctl::C
     rx
 }
 
-fn open_op(tab: &str, url: &str) -> CtlOp {
+pub(super) fn open_op(tab: &str, url: &str) -> CtlOp {
     CtlOp::BrowserOpen {
         agent: true,
         tab: tab.into(),
@@ -59,7 +63,7 @@ fn open_op(tab: &str, url: &str) -> CtlOp {
 }
 
 /// The browser starts a navigation and finishes it (the number is the browser's own, one up each time).
-fn finish(fake: &FakeWeb, tab: &str, url: &str, ok: bool) {
+pub(super) fn finish(fake: &FakeWeb, tab: &str, url: &str, ok: bool) {
     thread_local! {
         static NAV: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     }

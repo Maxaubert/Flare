@@ -4,13 +4,10 @@
 //!
 //! The proxies start with the computer's first page and keep their ports while Flare runs. The ssh is `ssh -D`
 //! (`remote_tunnel::open_door`), one for every port of that computer: one tunnel for each port would start a login for
-//! each port that a page tries. It opens with the first connection that needs it, or with [`HostPage::open`], where a
+//! each port that a page tries. It opens with the first connection that needs it, or with [`HostPage::opener`], where a
 //! failure is said in ssh's words; it is opened again when it ended on its own, and closed [`Times::keep`] after the
 //! computer's last page closed. After a failed start the same words are the answer for [`Times::rest`], with no new
 //! try. Everyone who asks while it starts waits for that one start, on a thread of their own, never the window's.
-
-// Built and tested before the browser that will use it (docs: the remote browser plan, step 1).
-#![cfg_attr(not(test), allow(dead_code))]
 
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
@@ -115,6 +112,16 @@ impl HostTunnels {
         }
         Ok(HostPage { host })
     }
+
+    /// The computer `key` ([`computer`]) was removed: its ssh ends when its last page closes, now when none is open.
+    pub fn forget(&mut self, key: &(String, String)) {
+        self.hosts.remove(key);
+    }
+
+    /// Flare closes.
+    pub fn clear(&mut self) {
+        self.hosts.clear();
+    }
 }
 
 /// A page of one computer: while it lives, the computer's ssh may be up.
@@ -131,9 +138,11 @@ impl HostPage {
         }
     }
 
-    /// BLOCKING (an ssh login): opens the ssh when it is not up. A worker's call.
-    pub fn open(&self) -> Result<(), String> {
-        self.host.door().map(drop)
+    /// What opens the ssh when it is not up. BLOCKING (an ssh login): a worker's call. It counts as no page: once the
+    /// page is closed it starts nothing.
+    pub fn opener(&self) -> impl FnOnce() -> Result<(), String> + Send + 'static {
+        let host = Arc::clone(&self.host);
+        move || host.door().map(drop)
     }
 }
 
@@ -281,6 +290,12 @@ mod tests {
     use std::io::{Read, Write};
     use std::net::{Ipv4Addr, TcpListener, TcpStream};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    impl HostPage {
+        fn open(&self) -> Result<(), String> {
+            self.opener()()
+        }
+    }
 
     fn studio() -> Machine {
         Machine {

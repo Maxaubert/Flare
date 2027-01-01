@@ -96,7 +96,6 @@ pub fn tunnel_argv(ssh: &str, m: &Machine, local_port: u16, host_port: u16) -> O
 
 /// Pure: ssh's argv for a SOCKS door to the machine (`host_tunnels`): the tunnel's own words with `-D` for `-L`, so ssh
 /// answers on this machine's loopback only and connects from the host to whatever it is asked for.
-#[cfg_attr(not(test), allow(dead_code))] // its user is `host_tunnels`, which nothing in the app uses yet
 pub fn door_argv(ssh: &str, m: &Machine, local_port: u16) -> Option<Vec<String>> {
     forward_argv(ssh, m, local_port, "-D", format!("127.0.0.1:{local_port}"))
 }
@@ -192,7 +191,6 @@ pub fn open_ssh(ask: &TunnelAsk, wait: Duration) -> Result<Tunnel, String> {
 }
 
 /// BLOCKING, as [`open_ssh`]: ssh as a SOCKS door to `machine` ([`door_argv`]). A worker's call.
-#[allow(dead_code)] // as `door_argv`; no test may run a real ssh
 pub fn open_door(machine: &Machine, wait: Duration) -> Result<Tunnel, String> {
     crate::remote_link::keep_key_private(machine);
     start_ssh(&machine.name, wait, |ssh, local| {

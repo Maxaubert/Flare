@@ -179,6 +179,12 @@ impl AppCtl {
                 "no web page is open in this tab",
             ));
         };
+        if self.web.is_remote(tab) {
+            return Err(CtlError::new(
+                code::FORBIDDEN,
+                "Flare fills no login into a page of a linked computer; type it there",
+            ));
+        }
         if self.web.has_tab(tab) {
             let now = self.web.snapshot(tab).url;
             if !now.is_empty() {
