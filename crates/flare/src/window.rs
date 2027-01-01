@@ -1734,6 +1734,17 @@ fn run_window_with(
                 old_web_dir.clone(),
                 Some(plugin_limits),
             ));
+        // A linked computer's browsers, while remote tabs use them (`remote_browser::on`). Never a real ssh under --e2e.
+        if !args.e2e {
+            let web = flare_surfaces::web::webview_folder(&inst.profile.dir);
+            rc.borrow_mut().set_remote_browsers(
+                Arc::new(|m| crate::remote_tunnel::open_door(m, crate::remote_tunnel::TUNNEL_WAIT)),
+                crate::remote_browser::Folders {
+                    web: std::iter::once(web).chain(old_web_dir.clone()).collect(),
+                    machines: crate::machines::machines_file(&inst.profile.dir),
+                },
+            );
+        }
         // The device panel's real sources: the simulator (PR 4b, macOS on Apple silicon) and the Android emulator
         // (Android plan PR A4), found on a worker.
         #[cfg(any(target_os = "macos", windows))]
@@ -1875,9 +1886,10 @@ fn run_window_with(
             );
             // The + menu and the remote tabs' logos need the machines from the start: read once on a worker.
             let p = Arc::clone(&post);
+            let list = crate::machines::machines_file(&inst.profile.dir);
             let started = std::thread::Builder::new()
                 .name("flare-machines-start".into())
-                .spawn(move || p(crate::appctl::UiMsg::Machines(machines_io.list())));
+                .spawn(move || p(crate::appctl::machines_at_start(&list)));
             if let Err(e) = started {
                 log::warn!("could not read the machines: {e}");
             }
@@ -3866,6 +3878,7 @@ mod tests {
         let file = dir.path().join("panels.json");
         let panels = Arc::new(flare_surfaces::store::PanelStore::new(&file, long));
         panels.save(&[flare_surfaces::store::SavedTabPanel {
+            home: Default::default(),
             cwd: "C:/a".into(),
             panel: flare_surfaces::state::TabPanel::new(
                 flare_surfaces::PanelKind::Text,

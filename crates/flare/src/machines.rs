@@ -374,6 +374,17 @@ pub fn load_machines(path: &Path) -> Result<Vec<Machine>, String> {
     load_list(path, parse_machines_strict)
 }
 
+/// BLOCKING, a worker's call: the computers that `machines.json` surely lists, for what may be deleted or closed because a
+/// computer is not in it. Or why nobody knows: Flare never saves a blank file, so one that is blank, not there, broken or
+/// has an entry Flare cannot use is no list ([`load_machines`] takes the first two as an empty one).
+pub fn sure_machines(path: &Path) -> Result<Vec<Machine>, String> {
+    let raw = std::fs::read_to_string(path).map_err(|e| e.to_string())?; // sync-ok: a worker's call
+    if no_bom(&raw).trim().is_empty() {
+        return Err("it is blank".into());
+    }
+    parse_machines_strict(&raw)
+}
+
 /// Held while `machines.json` is read, changed and saved back: Add, Remove, a pairing and a machine that moved each
 /// rewrite the whole list on a worker of their own, so two at once would lose a change. BLOCKING, a worker's call; never
 /// held over a link or a prompt.

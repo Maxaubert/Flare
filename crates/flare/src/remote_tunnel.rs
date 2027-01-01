@@ -96,7 +96,6 @@ pub fn tunnel_argv(ssh: &str, m: &Machine, local_port: u16, host_port: u16) -> O
 
 /// Pure: ssh's argv for a SOCKS door to the machine (`host_tunnels`): the tunnel's own words with `-D` for `-L`, so ssh
 /// answers on this machine's loopback only and connects from the host to whatever it is asked for.
-#[cfg_attr(not(test), allow(dead_code))] // its user is `host_tunnels`, which nothing in the app uses yet
 pub fn door_argv(ssh: &str, m: &Machine, local_port: u16) -> Option<Vec<String>> {
     forward_argv(ssh, m, local_port, "-D", format!("127.0.0.1:{local_port}"))
 }
@@ -192,7 +191,6 @@ pub fn open_ssh(ask: &TunnelAsk, wait: Duration) -> Result<Tunnel, String> {
 }
 
 /// BLOCKING, as [`open_ssh`]: ssh as a SOCKS door to `machine` ([`door_argv`]). A worker's call.
-#[allow(dead_code)] // as `door_argv`; no test may run a real ssh
 pub fn open_door(machine: &Machine, wait: Duration) -> Result<Tunnel, String> {
     crate::remote_link::keep_key_private(machine);
     start_ssh(&machine.name, wait, |ssh, local| {
@@ -217,15 +215,16 @@ fn start_ssh(
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped());
+    // No console window, ever. In a job that ends it with Flare: a quit while it logs in does not wait for this thread.
     #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // No console window, ever.
-        cmd.creation_flags(0x0800_0000);
-    }
-    let mut child = cmd
+    let started = flare_proc::job::start_held(&mut cmd)
+        .map(|(child, job)| (child, Box::new(job) as Box<dyn Send>));
+    #[cfg(not(windows))]
+    let started = cmd
         .spawn()
-        .map_err(|e| format!("could not start ssh for the tunnel to {name}: {e}"))?;
+        .map(|child| (child, Box::new(()) as Box<dyn Send>));
+    let (mut child, held) =
+        started.map_err(|e| format!("could not start ssh for the tunnel to {name}: {e}"))?;
     let tail = child
         .stderr
         .take()
@@ -265,6 +264,8 @@ fn start_ssh(
             if let Ok(mut c) = child.lock() {
                 let _ = c.kill();
             }
+            // Held until here: letting go ends whatever ssh started too.
+            drop(held);
             let _ = std::thread::Builder::new()
                 .name("flare-tunnel-close".into())
                 .spawn(move || {
@@ -549,6 +550,100 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
     }
+
+    /// This test program as a stand-in for ssh ([`a_stand_in_for_ssh`]), which does what `role` says.
+    fn stand_in(role: &str) -> Vec<String> {
+        let exe = std::env::current_exe().unwrap();
+        let name = "remote_tunnel::tests::a_stand_in_for_ssh";
+        [&exe.to_string_lossy(), name, "--exact", "--ignored", role]
+            .map(String::from)
+            .to_vec()
+    }
+
+    /// No test of its own: a port listens there, `silent` is an ssh that still logs in, and `flare` is a Flare that starts
+    /// such a one and ends, in the middle of it, when its input does.
+    #[test]
+    #[ignore = "the program that other tests start"]
+    fn a_stand_in_for_ssh() {
+        let last = std::env::args_os().next_back().unwrap_or_default();
+        let role = last.to_string_lossy();
+        let _door = match role.as_ref() {
+            "silent" => None,
+            "flare" => {
+                std::thread::spawn(|| {
+                    start_ssh("Studio", TUNNEL_WAIT, |_, _| Some(stand_in("silent")))
+                });
+                let _ = std::io::stdin().read(&mut [0]);
+                std::process::exit(0);
+            }
+            port => {
+                let Ok(port) = port.parse::<u16>() else {
+                    return;
+                };
+                Some(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap())
+            }
+        };
+        std::thread::sleep(Duration::from_secs(60));
+    }
+
+    fn within_10s(mut done: impl FnMut() -> bool) -> bool {
+        let end = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < end {
+            if done() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
+    }
+
+    /// Rule 2223: the ssh lives as long as its tunnel is held, and no longer.
+    #[test]
+    fn a_tunnels_ssh_runs_until_the_tunnel_is_dropped() {
+        let t = start_ssh("Studio", TUNNEL_WAIT, |_, port| {
+            Some(stand_in(&port.to_string()))
+        })
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        let port = t.local_port;
+        assert!(t.alive() && listens(port));
+        drop(t);
+        assert!(within_10s(|| !listens(port)));
+    }
+
+    /// Rule 2223: nothing kills an ssh that still logs in when Flare's process ends, so Windows has to.
+    #[cfg(windows)]
+    #[test]
+    fn a_quit_while_ssh_logs_in_leaves_no_ssh_behind() {
+        use std::os::windows::process::CommandExt;
+        let argv = stand_in("flare");
+        let mut flare = std::process::Command::new(&argv[0])
+            .args(&argv[1..])
+            .creation_flags(flare_proc::job::NO_WINDOW)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut ssh = None;
+        assert!(
+            within_10s(|| {
+                let all =
+                    flare_win::procs::snapshot_processes(&[flare.id()], &|c| c.contains("silent"));
+                ssh = (all.into_iter().flatten()).find(|p| !p.cmd.is_empty());
+                ssh.is_some()
+            }),
+            "it started"
+        );
+        let pid = ssh.unwrap().pid;
+        // Past its start: it runs, and nobody has an answer from it.
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(flare_proc::job::pid_alive(pid));
+        drop(flare.stdin.take());
+        flare.wait().unwrap();
+        assert!(within_10s(|| !flare_proc::job::pid_alive(pid)));
+    }
+
     /// Rule 1213's e2e stand-in: the loopback tunnel carries a request to the server's port and back, and once dropped
     /// it takes no new connection.
     #[test]

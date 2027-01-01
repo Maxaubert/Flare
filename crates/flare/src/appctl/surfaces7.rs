@@ -440,7 +440,16 @@ impl AppCtl {
 
     /// Rule 1213: a remote tab's chip was clicked. Its tunnel, when open, is used again at once; else one is opened on a
     /// worker to the tab's machine (never twice for one tab and port), and the page opens when it comes up.
+    ///
+    /// With the computer's own browser (`remote_browser::on`) the page opens there, at the address as printed, and there
+    /// is no tunnel for a port.
     fn remote_chip_clicked(&mut self, tab: &str, chip: &ChipServer, token: u64) {
+        if self.web.remote_on() {
+            if self.browser_open(tab, &chip.url).is_ok() {
+                self.sync_chip();
+            }
+            return;
+        }
         let key = (tab.to_string(), chip.port);
         // A tunnel whose ssh ended is never used again: it is dropped and a new one opened (rule 1214).
         if self.s7.tunnels.get(&key).is_some_and(|t| !t.alive()) {
