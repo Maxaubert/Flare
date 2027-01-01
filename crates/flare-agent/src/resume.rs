@@ -85,6 +85,23 @@ pub fn encode_cwd(cwd: &str) -> String {
         .collect()
 }
 
+/// BLOCKING (a worker thread), and it can wait long on a drive that is away: the real path of a folder that `cwd` reaches
+/// through a link (a junction, a symlink), as Claude names it. `None` when `cwd` is the real path already, or is not there.
+/// Claude keeps a folder's sessions under this one (rule 2219).
+pub fn real_folder(cwd: &str) -> Option<String> {
+    let real = std::fs::canonicalize(cwd).ok()?; // sync-ok: runs on a worker, bounded by its caller
+    let real = plain_path(&real.to_string_lossy()).into_owned();
+    (encode_cwd(&real) != encode_cwd(cwd)).then_some(real)
+}
+
+/// A canonical path as programs write it: without Windows' `\\?\` in front, and a share as `\\server\share`.
+fn plain_path(p: &str) -> std::borrow::Cow<'_, str> {
+    match p.strip_prefix(r"\\?\UNC\") {
+        Some(share) => format!(r"\\{share}").into(),
+        None => p.strip_prefix(r"\\?\").unwrap_or(p).into(),
+    }
+}
+
 /// The first `HEAD_BYTES` of a transcript, lossy UTF-8; empty when it cannot be read.
 fn head_of(path: &Path) -> String {
     let opened = std::fs::File::open(path); // sync-ok: runs on a worker (the restore thread)
@@ -311,6 +328,14 @@ mod tests {
         fs::write(dir.join(format!("{ID}.jsonl")), CLI_HEAD).unwrap();
         assert_eq!(claude_sessions_in(&cfg, "C:\\w"), vec![ID.to_string()]);
         assert!(claude_sessions("C:\\w", tmp.path()).is_empty());
+    }
+
+    #[test]
+    fn a_canonical_path_is_named_as_programs_write_it() {
+        assert_eq!(plain_path(r"\\?\C:\a\b"), r"C:\a\b");
+        assert_eq!(plain_path(r"\\?\UNC\pc\share\x"), r"\\pc\share\x");
+        assert_eq!(plain_path("/Users/me/a"), "/Users/me/a");
+        assert_eq!(real_folder("C:\\no such folder\\x"), None);
     }
 
     /// Rule 1286: the new-Claude marker is a resume of its own, and nothing that merely looks like it is.

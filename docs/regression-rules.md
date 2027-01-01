@@ -13191,3 +13191,17 @@ with the note `fullscreenAutoDisabled` in its state no mouse mode is asked for, 
 `flare_agent::claude_screen::keep_fullscreen`, `SessionManager::spec_for`. Held by
 `a_tab_keeps_the_full_screen_the_person_chose`, `only_the_word_fullscreen_counts` and
 `a_tabs_shell_gets_the_word_that_keeps_claudes_full_screen`. Source: the owner, 2026-12-31.
+
+## A tab opened through a folder link keeps its session, 2027-01-01
+
+2219. **Claude's sessions of a folder are looked for under its real path too.** Claude Code names a project folder after
+the real path, and a tab keeps the path it was opened with. For a tab opened through a junction or a symlink the restore
+found no transcript of the saved session, took it for one nobody had used (rule 1286) and started a new Claude: on
+2026-12-31 the three tabs in linked folders came back fresh and the two in real ones did not (issue #558). The real path
+(`flare_agent::resume::real_folder`) is read by the thread that looks whether the folder is there, inside
+`STAT_DEADLINE`, and never for a folder the restore may not touch: a drive that is away must not hold the other tabs, and
+a network path must not be opened. The lookups themselves still compare text. Native: `resolve_restore_within`
+(`crates/flare-tabs/src/restore.rs`) and `look_at_tab` (`accounts_glue.rs`). Held by
+`a_tab_opened_through_a_folder_link_resumes_its_session`, `a_canonical_path_is_named_as_programs_write_it` and
+`one_folder_that_never_answers_does_not_hold_the_rest_and_keeps_its_tab`. Not held by a test: `look_at_tab`. Source: the
+owner, 2027-01-01.

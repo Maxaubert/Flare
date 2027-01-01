@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use flare_agent::kinds::{AgentKind, CLAUDE_LOGIN, CLAUDE_NEW, CODEX_LOGIN};
 use flare_agent::signal::is_session_id;
+use flare_tabs::restore::is_unsafe_restore_folder;
 use flare_tabs::tabs::TabKind;
 
 use super::{AppCtl, UiMsg};
@@ -1106,7 +1107,14 @@ impl AppCtl {
                     tab,
                     state,
                     free: is_dir(&cwd) && free(pid),
-                    kept: kept.is_some_and(|s| lookup.used(&folder, &s)),
+                    kept: kept.is_some_and(|s| {
+                        // Claude keeps it under the real path when the folder was reached through a link (rule 2219).
+                        lookup.used(&folder, &s)
+                            || (!is_unsafe_restore_folder(&folder))
+                                .then(|| flare_agent::resume::real_folder(&folder))
+                                .flatten()
+                                .is_some_and(|real| lookup.used(&real, &s))
+                    }),
                 }));
             });
         if let Err(e) = started {
