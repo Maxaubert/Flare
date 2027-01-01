@@ -1101,8 +1101,8 @@ fn all_sessions_off_means_a_tab_that_waits_too() {
     known_claude(&f, "C:\\b", Some(" · /rc"));
     picks_account(&f, OTHER);
     assert_eq!(coming_back(&f).len(), 2);
-    // No prompt box in a: its row cannot act.
-    draw(&f, "C:\\a", Some(""), &[], None);
+    // Claude is at it in a: its row cannot act.
+    draw(&f, "C:\\a", Some(" · /rc reconnecting"), &[], Some(""));
     pick(&f, RC_ALL);
     assert_eq!(written(&f, "C:\\b"), "/remote-control", "b goes off");
     assert!(!coming_back(&f).contains(&a));
