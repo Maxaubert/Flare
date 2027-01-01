@@ -4596,6 +4596,9 @@ Rules 1989 to 2025. Spec: `docs/superpowers/specs`, the design round of 2026-12-
 - An agent's tab as a chat (only in builds with the feature `chat`; `docs/surfaces/chat.md`,
   `docs/surfaces/chat-page.md`): messages, steps, permission cards, questions and plans, a model menu with search and
   the context meter, a permission mode menu and the "/" list.
+- Chat or terminal (builds with the feature `chat`): Settings > Agents > "New tabs open in" says what a normal click
+  opens. A right click on a folder, in the arrow menu beside New tab or in the folder window, offers "Open in Chat" and
+  "Open in Terminal". Folders of a linked computer open in a terminal.
 - A chat with Claude shows its earlier messages after a restart of Flare, and older ones load on the way up.
 - A chat with Codex: send, stop, steer, permission cards, steps, errors and its own usage limit. No button starts one
   yet, only the test switch `FLARE_CHAT_TEST=codex`.

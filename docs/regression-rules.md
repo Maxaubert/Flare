@@ -13081,9 +13081,11 @@ nothing while nobody knows the mode`.
 of it. Another model clears the window size, so no wrong percent shows. Held by
 `a_model_has_its_good_name_also_one_that_is_new` and `another_model_has_another_window_and_the_same_one_keeps_it`.
 
-2134. **With "New agent tabs open in: Chat", the New tab button and Ctrl+T open a chat.** A folder of the arrow menu
-always opens a terminal (owner, 2026-12-29). Held by
-`a_new_tab_is_a_chat_when_agent_tabs_open_in_chat_and_a_folder_of_the_arrow_menu_a_terminal`.
+2134. **With "New tabs open in: Chat", every normal way in which the person opens a tab of this computer opens a chat.**
+The New tab button, Ctrl+T, the start screen, a folder of the arrow menu, "New tab here" in the folder window and in a
+tab's menu, a folder dropped on the window, and a new worktree. Changed on 2027-01-01, source: the owner. Before, a
+folder of the arrow menu was always a terminal (2026-12-29); the right click of rule 2147 is the way to one now. Held by
+`every_way_in_which_the_person_opens_a_tab_follows_the_setting`.
 
 2135. **The title of a chat is the tab's own name or the first message, never the folder again.** Held by
 `the_title_is_the_persons_own_name_or_the_first_message_and_never_the_folder_again`.
@@ -13119,6 +13121,48 @@ another one is refused, and it is looked at before each start. Held by `a_folder
 
 2144. **A chat test ends its agents and waits for them.** Else a suspended process holds the test program, and the next
 build cannot write it. Held by `a_test_that_ends_leaves_no_agent_behind`.
+
+## Chat or terminal for a new tab, 2027-01-01
+
+Source of all: the owner, 2027-01-01. Only in builds with the feature `chat`.
+
+2145. **"New tabs open in" is one setting, and picking Chat is enough.** Terminal is the default. The two stored values of
+before (`flare.chat.on`, `flare.chat.newTabs`) are both still read: a new tab is a chat only when both say so, so nobody's
+choice changed, and the row shows what happens. Picking Chat stores both. Native: `chat_prefs::new_tab_opens_in`. Held by
+`the_values_of_the_two_old_rows_keep_what_they_did`,
+`new_tabs_are_terminals_until_chat_is_picked_and_one_pick_is_enough` and
+`the_chat_row_follows_the_build_switch_and_one_pick_is_enough` (no row in a build without the chat or on a Mac).
+
+2146. **The setting is about new tabs only.** A chat that is open stays one when the setting goes back to Terminal, also
+after a restart and with Ctrl+Shift+T. Whether a tab may be a chat is a matter of the build (`chat_gate::chat_usable`).
+Held by `a_saved_chat_stays_one_after_a_restart_while_new_tabs_are_terminals` and
+`a_closed_chat_comes_back_as_a_chat_with_one_writer`.
+
+2147. **A right click on a folder offers "Open in Chat" and "Open in Terminal", always both and in this order.** On the
+folders of the arrow menu, on those of the folder window's list and on its "New tab here". Neither changes the setting.
+Native: `appctl/open_in_glue.rs`. Held by
+`a_right_click_on_a_folder_of_the_arrow_menu_offers_both_in_both_modes` and
+`a_right_click_in_the_folder_window_offers_both_in_both_modes`.
+
+2148. **The small menu of a folder is a layer of its own.** It is drawn over the arrow menu and over the folder window,
+which stay as they are. Escape and a press beside it close only the small one, and the keys go back to what is under it. A
+right click beside it goes on to what is under the point, so outside the arrow menu's panel that one closes too, as
+before. When the window loses the keyboard it goes. Held by
+`escape_closes_only_the_small_menu_and_the_keys_go_on_under_it` and
+`a_press_beside_the_small_menu_closes_it_and_a_right_one_goes_on`.
+
+2149. **Where a chat cannot be shown there is no small menu, and a new tab is a terminal.** That is a folder of a linked
+computer, a Mac, and a build without the chat. Held by `only_a_folder_of_this_computer_has_the_small_menu` and
+`a_window_that_can_show_no_chat_has_no_small_menu`.
+
+2150. **What the person did not open by a click stays as it was.** A folder from Explorer or the command line and a
+terminal that comes back are terminals in chat mode too. So is a past session: nobody knows in which mode its terminal
+was, and a chat could come back looser (rule 2127). `flare open --claude` follows the setting, as before. New code that
+opens a tab for something else calls `open_folder`, and for the person `open_place`. Held by
+`what_others_ask_for_stays_a_terminal_in_chat_mode` and `a_past_session_opens_in_a_terminal_in_chat_mode`.
+
+2151. **A chat opened from a folder says that its agent is not installed.** The tab opens, and the first message gets the
+chat's own line. Held by `a_chat_from_a_folder_says_that_claude_is_not_installed`.
 
 ## A chat's tool never runs what lies in the chat's folder, 2026-12-31
 
