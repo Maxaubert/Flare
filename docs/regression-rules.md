@@ -13225,7 +13225,8 @@ panel's line in ssh's own words, and Reload tries again. A public page waits for
 `a_remote_tabs_page_is_its_computers_and_waits_for_ssh`, `a_failed_ssh_is_said_in_its_own_words_and_reload_tries_again`,
 `a_tab_or_a_panel_closed_while_ssh_starts_opens_nothing`, `the_page_asked_for_last_is_the_one_that_opens` and
 `flares_end_ends_every_ssh`. Not held by a test: an ssh that fails after the page is open; the browser shows its own error
-page then.
+page then. A plugin's page or an app that was in the panel leaves the screen at once, not when ssh is up: held by
+`an_app_on_a_remote_tab_leaves_the_screen_when_a_page_is_asked_for`.
 
 2224. **A saved panel names its computer.** With the switch on, `panels.json` is version 2: each tab says its computer's id,
 and a web page also the key that `host_tunnels::computer` gives. A tab takes an entry only when the folder and the computer
@@ -13245,11 +13246,13 @@ test holds that its reader has no such word).
 pages (closed panels too), ends its ssh and deletes both its browser folders, on a worker. A folder is renamed before it is
 deleted, which Windows refuses while a browser has a file in it open: so nothing of a browser that still runs is deleted.
 It is tried for 90 s, and what is left goes at the next start. The same computer
-added again meanwhile waits for that with a line in the panel. Only a real folder (no link to one) whose name is exactly
+added again meanwhile waits for that with a line in the panel, and then has the same proxies as before: the browser that
+Flare kept (rule 1788) knows only their ports. Only a real folder (no link to one) whose name is exactly
 one that `Computer::folder` makes, or that name while it is deleted, goes, and only when the strict read of `machines.json`
 worked and does not have the computer: a file that is broken or not there deletes nothing. Held by
 `a_removed_computer_loses_its_pages_its_ssh_and_its_folders`, `the_same_name_with_another_key_is_another_computer`,
-`a_broken_list_deletes_no_folder`, `a_computer_added_again_waits_until_its_old_folders_are_gone`, the tests of
+`a_removed_computer_has_no_ssh_and_finds_its_proxies_when_it_is_added_again`, `a_broken_list_deletes_no_folder`,
+`a_computer_added_again_waits_until_its_old_folders_are_gone`, the tests of
 `remote_browser.rs`, `only_a_computers_own_folder_name_is_read_as_one` and, in a real browser,
 `a_folder_gets_another_name_only_once_its_browser_ended`. Not held by a test: a link to a folder is left alone; and the
 same computer with the same key, removed, then added again after Flare closed before the folders went, keeps its sign-ins.

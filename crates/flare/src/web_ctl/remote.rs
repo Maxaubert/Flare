@@ -23,7 +23,7 @@ use crate::remote_browser::{DELETE_FOR, Folders};
 /// The computer of a remote tab, as the window knows it now. A tab on this computer has none.
 #[derive(Clone, Debug)]
 pub enum Place {
-    Linked(Machine),
+    Linked(Box<Machine>),
     /// The list of linked computers was not read yet: a page waits for it.
     Unread,
     /// The list has no such computer any more; its name.

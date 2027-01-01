@@ -725,7 +725,7 @@ impl AppCtl {
             let machine = self.machines.iter().find(|m| m.id == tag.id);
             let place = match machine {
                 _ if !self.machines_read => Place::Unread,
-                Some(m) => Place::Linked(m.clone()),
+                Some(m) => Place::Linked(Box::new(m.clone())),
                 None => Place::Gone(tag.name.clone()),
             };
             if self.machines_read && self.panels.holds_page(&tab) {

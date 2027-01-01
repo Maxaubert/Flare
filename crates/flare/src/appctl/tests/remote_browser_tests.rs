@@ -13,7 +13,7 @@ use flare_web::remote::Computer;
 use flare_web::{Nav, WebEvent};
 use serde_json::Value;
 
-use super::web_tests::{Slot, ask, fake, finish, open_op, with_fake};
+use super::web_tests::{Slot, app_in, app_op, ask, fake, finish, open_op, with_fake};
 use super::*;
 use crate::ctl_app::{CtlOp, NavTo};
 use crate::host_tunnels::{DoorOpener, Times, computer};
@@ -85,6 +85,9 @@ impl Door {
     }
 }
 
+/// The computer and the side whose browser a page is in, its address, and whether it shows.
+type Page = (Option<(Computer, Side)>, String, bool);
+
 struct Case {
     f: Fx,
     _h: Arc<TermHandle>,
@@ -136,8 +139,8 @@ impl Case {
         c.refresh();
     }
 
-    /// The computer, side, address and whether it shows, of the tab's page in the browser.
-    fn page(&self, tab: &str) -> Option<(Option<(Computer, Side)>, String, bool)> {
+    /// The tab's page in the browser.
+    fn page(&self, tab: &str) -> Option<Page> {
         let v = self
             .slot
             .borrow()
@@ -269,6 +272,41 @@ fn a_failed_ssh_is_said_in_its_own_words_and_reload_tries_again() {
     c.wait_page(&a);
     assert_eq!(c.note(), "");
     assert!(c.never_own());
+}
+
+/// An app's view that is on the screen must not stay over a page that waits, or over the line that says why there is none.
+#[test]
+fn an_app_on_a_remote_tab_leaves_the_screen_when_a_page_is_asked_for() {
+    for gone in [false, true] {
+        let c = Case::new();
+        c.list(&[machine("studio", "KeyA")]);
+        let a = c.tab("studio");
+        let (spec, _root) = app_in(&c.f, 1);
+        let _app = ask(
+            &c.f,
+            app_op(&a, &spec, "Chart", false),
+            Duration::from_secs(5),
+        );
+        finish(&fake(&c.slot), &a, &spec.url, true);
+        c.f.pump_until("the app", |_| c.page(&a).is_some_and(|p| p.2));
+        if gone {
+            c.list(&[]);
+            assert!(c.page(&a).is_some(), "the app is Flare's own");
+        }
+        c.door.hold(true);
+        let _rx = c.open(&a, OWN);
+        c.f.pump();
+        assert!(c.page(&a).is_none(), "gone: {gone}");
+        c.door.hold(false);
+        if gone {
+            assert!(c.note().contains("not in Settings"), "{}", c.note());
+            assert_eq!(c.door.starts(), 0);
+        } else {
+            c.wait_page(&a);
+            assert_eq!(c.page(&a).unwrap().1, OWN);
+        }
+        assert!(c.never_own());
+    }
 }
 
 #[test]

@@ -62,9 +62,20 @@ struct State {
     /// The computer as `machines.json` had it when its last page opened (its address can change).
     machine: Machine,
     pages: usize,
+    /// The computer was removed: its ssh ends with its last page, with no wait.
+    gone: bool,
     /// When the last page closed.
     empty_since: Instant,
     ssh: Ssh,
+}
+
+impl State {
+    /// A start that still runs ends itself when no page is open (`Host::door`).
+    fn end_if_gone(&mut self) {
+        if self.gone && self.pages == 0 && !matches!(self.ssh, Ssh::Starting) {
+            self.ssh = Ssh::Down;
+        }
+    }
 }
 
 enum Ssh {
@@ -109,13 +120,19 @@ impl HostTunnels {
             let mut s = host.lock();
             s.machine = machine.clone();
             s.pages += 1;
+            s.gone = false;
         }
         Ok(HostPage { host })
     }
 
     /// The computer `key` ([`computer`]) was removed: its ssh ends when its last page closes, now when none is open.
+    /// Its proxies stay: when it is added again, its browser can be one that was kept, which knows only their ports.
     pub fn forget(&mut self, key: &(String, String)) {
-        self.hosts.remove(key);
+        if let Some(host) = self.hosts.get(key) {
+            let mut s = host.lock();
+            s.gone = true;
+            s.end_if_gone();
+        }
     }
 
     /// Flare closes.
@@ -154,6 +171,7 @@ impl Drop for HostPage {
             return;
         }
         s.empty_since = Instant::now();
+        s.end_if_gone();
         drop(s);
         let (host, keep) = (Arc::downgrade(&self.host), self.host.times.keep);
         let _ = std::thread::Builder::new()
@@ -200,6 +218,7 @@ impl Host {
             state: Mutex::new(State {
                 machine: machine.clone(),
                 pages: 0,
+                gone: false,
                 empty_since: Instant::now(),
                 ssh: Ssh::Down,
             }),
@@ -496,6 +515,38 @@ mod tests {
         assert_eq!(d.proxy(Side::Host).port, proxy);
         d.open().unwrap();
         assert_eq!(ssh.count(), (2, 1));
+    }
+
+    #[test]
+    fn a_removed_computer_has_no_ssh_and_finds_its_proxies_when_it_is_added_again() {
+        let ssh = Arc::new(Ssh::default());
+        let long = Times {
+            keep: Duration::from_secs(600),
+            ..times()
+        };
+        let mut t = HostTunnels::new(ssh.opener(), long);
+        let key = computer(&studio());
+        let a = t.page(&studio()).unwrap();
+        let ports = |p: &HostPage| [Side::Host, Side::Public].map(|s| p.proxy(s).port);
+        let before = ports(&a);
+        a.open().unwrap();
+        // Its page closes before or after the removal: the ssh ends with both, at once.
+        drop(a);
+        assert_eq!(ssh.count(), (1, 0), "kept a while");
+        t.forget(&key);
+        assert_eq!(ssh.count(), (1, 1));
+        let b = t.page(&studio()).unwrap();
+        assert_eq!(ports(&b), before);
+        b.open().unwrap();
+        t.forget(&key);
+        assert_eq!(ssh.count(), (2, 1), "a page is open");
+        drop(b);
+        assert_eq!(ssh.count(), (2, 2));
+        // Added again it is a computer like any other.
+        let c = t.page(&studio()).unwrap();
+        c.open().unwrap();
+        drop(c);
+        assert_eq!(ssh.count(), (3, 2), "kept a while");
     }
 
     #[test]

@@ -3789,7 +3789,7 @@ fn a_job_cancelled_before_the_window_took_it_up_never_starts() {
 use flare_surfaces::app::{self, AppSpec};
 
 /// An app written into a folder of this test's own, with the controller told where the apps live.
-fn app_in(f: &Fx, seq: u64) -> (AppSpec, std::path::PathBuf) {
+pub(super) fn app_in(f: &Fx, seq: u64) -> (AppSpec, std::path::PathBuf) {
     let root = f.dir.path().join("apps");
     f.ctl.borrow_mut().set_apps_root(root.clone());
     let page = app::wrap_html("<p id=hi>hello</p>", false);
@@ -3797,7 +3797,7 @@ fn app_in(f: &Fx, seq: u64) -> (AppSpec, std::path::PathBuf) {
     (spec, root)
 }
 
-fn app_op(tab: &str, spec: &AppSpec, title: &str, diagram: bool) -> CtlOp {
+pub(super) fn app_op(tab: &str, spec: &AppSpec, title: &str, diagram: bool) -> CtlOp {
     CtlOp::ShowApp {
         tab: tab.into(),
         spec: spec.clone(),

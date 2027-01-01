@@ -2155,8 +2155,12 @@ impl WebCtl {
     /// mini-app, a page where an app was): its page is replaced in the same browser. The browser view is
     /// not closed here (the host swaps it itself and keeps its environment, so a mini-app updated again
     /// and again does not restart the browser), but everything known of the old page goes and the
-    /// window's phase starts again for the new one.
+    /// window's phase starts again for the new one. Only an app's view on a remote tab is closed here: the page after
+    /// it can wait for ssh, or have no browser at all, and nothing else would take the app off the screen.
     pub fn replace_tab(&mut self, tab: &str, url: &str, app: Option<AppSpec>) {
+        let app_goes = app.is_none()
+            && self.place_of(tab).is_some()
+            && self.tabs.get(tab).is_some_and(|t| t.app_host.is_some());
         if self.shown_tab.as_deref() == Some(tab) && self.has_focus {
             let hwnd = self.hwnd;
             self.release_focus(hwnd);
@@ -2168,6 +2172,9 @@ impl WebCtl {
             self.phase = Phase::Hidden;
             self.still = None;
             crate::timer_registry::clear(CAPTURE_TIMER);
+        }
+        if app_goes && let Some(b) = self.backend.as_mut() {
+            b.close(tab);
         }
         self.open_tab(tab, url, self.last_box(), false, app);
     }

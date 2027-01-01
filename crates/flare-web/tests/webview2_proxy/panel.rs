@@ -1192,5 +1192,10 @@ fn a_folder_gets_another_name_only_once_its_browser_ended() {
         std::fs::rename(&folder, &going).is_ok()
     });
     assert!(named && !folder.exists());
+    // The computer is added again at once: Flare may still keep that browser (rule 1788), and it works in a new folder.
+    std::fs::remove_dir_all(&going).unwrap();
+    p.host.open_remote("t", &remote(c, &w), &at, AT, true);
+    p.is_at("t", &at);
+    assert!(folder.is_dir());
     p.end();
 }
