@@ -965,7 +965,15 @@ fn remote_control_comes_back_after_an_account_switch() {
     assert_eq!(coming_back(&f), std::slice::from_ref(&a));
     later(&f, 5_000);
     assert_eq!(written(&f, "C:\\a"), "", "not stopped yet");
-    draw(&f, "C:\\a", Some(""), &[], Some(""));
+    // Claude's own word that it stopped (from its program, 2.1.358) is no "off" of the person.
+    let stopped = "  Remote Control stopped because Claude Code on the computer running this session is now signed in to a";
+    draw(
+        &f,
+        "C:\\a",
+        Some(""),
+        &["  \u{23bf}  Remote Control disconnected.", stopped],
+        Some(""),
+    );
     later(&f, 300);
     later(&f, crate::rc_back::STAND_MS - 1);
     assert_eq!(written(&f, "C:\\a"), "", "Claude may do it itself");
@@ -1083,6 +1091,48 @@ fn the_person_decides_about_remote_control_after_a_switch() {
         }
         assert_eq!(written(&f, "C:\\a"), typed, "{what}");
     }
+}
+
+/// Rule 2232: "All sessions" that turns the rest off means a tab too whose Remote Control was to come back.
+#[test]
+fn all_sessions_off_means_a_tab_that_waits_too() {
+    let f = with_switch(&["C:\\a", "C:\\b"]);
+    let a = known_claude(&f, "C:\\a", Some(" · /rc"));
+    known_claude(&f, "C:\\b", Some(" · /rc"));
+    picks_account(&f, OTHER);
+    assert_eq!(coming_back(&f).len(), 2);
+    // No prompt box in a: its row cannot act.
+    draw(&f, "C:\\a", Some(""), &[], None);
+    pick(&f, RC_ALL);
+    assert_eq!(written(&f, "C:\\b"), "/remote-control", "b goes off");
+    assert!(!coming_back(&f).contains(&a));
+    draw(&f, "C:\\a", Some(""), &[], Some(""));
+    for _ in 0..4 {
+        later(&f, 20_000);
+    }
+    assert_eq!(written(&f, "C:\\a"), "");
+}
+
+/// Rule 2232: a tab under the measured width gets no key and no job; it is given up after a while.
+#[test]
+fn a_narrow_tab_does_not_get_remote_control_back() {
+    let f = with_switch(&["C:\\a"]);
+    let a = known_claude(&f, "C:\\a", Some(" · /rc"));
+    picks_account(&f, OTHER);
+    draw(&f, "C:\\a", Some(""), &[], Some(""));
+    f.ctl.borrow_mut().on_grid_dims(100, 40);
+    f.pump();
+    let cols = |f: &Fx| f.ctl.borrow().rc_facts(&a).cols;
+    f.pump_until("the width", |f| cols(f) == 100);
+    draw(&f, "C:\\a", Some(""), &[], Some(""));
+    for _ in 0..4 {
+        later(&f, 20_000);
+        assert!(!f.ctl.borrow().rc_running(&a));
+    }
+    assert_eq!(coming_back(&f).len(), 1);
+    later(&f, crate::rc_back::GIVE_UP_MS);
+    assert!(coming_back(&f).is_empty());
+    assert_eq!(written(&f, "C:\\a"), "");
 }
 
 /// Rule 2232: another program on this computer signed in to another account. The window hears of it after Claude stopped.

@@ -1050,7 +1050,7 @@ pub const APP_OPTIONS: [RowDef; 57] = [
     RowDef {
         id: "agent-continue-limit",
         label: "Continue after a usage limit",
-        sub: "Tells Claude to continue after the limit resets.",
+        sub: "Tells Claude to continue after the limit resets or you switch account.",
         section: "agent-messages",
         page: "agents",
         icon: "flag",

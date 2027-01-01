@@ -135,6 +135,10 @@ impl AppCtl {
                 let sessions = self.rc_sessions_of(&listed);
                 let views: Vec<_> = sessions.iter().map(|s| s.view).collect();
                 if let Some(want) = all_target(&views) {
+                    // All off means these too: one that Claude just stopped, or that cannot act now.
+                    for s in sessions.iter().filter(|_| want == Want::Off) {
+                        self.rc_back.person(&s.id);
+                    }
                     for s in sessions.iter().filter(|s| s.view.acts) {
                         let f = self.rc_facts(&s.id);
                         if (want == Want::On) == s.view.on {
@@ -398,7 +402,8 @@ impl AppCtl {
                 }
                 let f = self.rc_facts(&id);
                 let acts = self.rc_run.start_by_itself(&id, &f, now);
-                if acts.is_empty() {
+                // Not in a tab under the measured width: it waits, and is given up in the end.
+                if !self.rc_run.has_job(&id) {
                     continue;
                 }
                 self.rc_back.back.started(&id);

@@ -11259,7 +11259,7 @@ never for a reset. Held by `after_the_account_switch_the_stopped_tab_goes_on_onc
 Amended 2027-01-01: A switch by hand continues the same tabs as the automatic one: those that stopped at the limit before
 it, with the same line, wait and conditions (until then it continued nothing). It needs one of the two settings on,
 "Continue after a usage limit" or "Switch account at the limit" (rule 1861); with both off no stop is noted. The person
-can pick an account that is at its limit too: when that is known, no line goes in, and the tab waits for that account's
+can pick an account at its limit too ("Continue after a usage limit" says both in its sub text). When that is known, no line goes in, and the tab waits for that account's
 reset (the first setting) or for the next switch (the second). Finished sessions and ones that ask get nothing. An Undo, a
 removed account and the old move (rule 1544) still continue nothing. Held by
 `a_switch_by_hand_continues_the_stopped_tab_once`, `a_switch_by_hand_continues_only_what_stopped_at_the_limit`,
@@ -13244,7 +13244,8 @@ tests of `rc_back.rs` (`it_is_turned_on_once_off_has_stood_for_a_moment`,
 `one_tab_after_the_other_and_a_first_question_ends_it`, `a_moving_tab_waits_for_its_new_claude`,
 `what_went_off_lately_was_on_before_the_switch`), `remote_control_comes_back_after_an_account_switch`,
 `old_evidence_of_remote_control_says_nothing_after_a_switch`, `remote_control_waits_for_a_busy_session_and_a_draft`,
-`the_person_decides_about_remote_control_after_a_switch`, `remote_control_comes_back_after_a_switch_made_elsewhere`,
+`the_person_decides_about_remote_control_after_a_switch`, `all_sessions_off_means_a_tab_that_waits_too`,
+`a_narrow_tab_does_not_get_remote_control_back`, `remote_control_comes_back_after_a_switch_made_elsewhere`,
 `a_stopped_tab_gets_remote_control_back_and_then_goes_on`,
 `remote_control_comes_back_in_a_tab_that_moved_the_old_way` (`remote_control_tests.rs`) and
 `a_switch_made_elsewhere_is_said_once` (`live_switch_tests.rs`). Not held by a test: a real switch with a real Claude,
