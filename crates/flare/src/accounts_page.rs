@@ -249,6 +249,8 @@ pub enum Effect {
     },
     /// Another account's refreshed login was parked and the live one written back (rule 1665).
     LiveRestored,
+    /// The computer signed in to another account, and not by this Flare (rule 2232).
+    LiveElsewhere,
     /// At the limit and no account has room (rule 1666): said once.
     AllAtLimit,
     /// The use of accounts not in use was read, or could not be: only the quick view is drawn again.
@@ -2544,6 +2546,7 @@ impl AccountsHub {
                         self.watch_after_switch();
                         Effect::LiveRestored
                     }
+                    Watched::Elsewhere => Effect::LiveElsewhere,
                     _ => Effect::Nothing,
                 }
             }

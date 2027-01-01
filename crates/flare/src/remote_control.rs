@@ -21,6 +21,7 @@ use flare_agent::remote_control::{
 };
 
 use crate::claude_sessions::TabFacts;
+use crate::rc_back::Seen;
 
 /// What the window knows of one listed tab, read fresh at every step.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -87,6 +88,9 @@ pub const ECHO_WAIT_MS: u64 = 2_000;
 pub const CONNECT_WAIT_MS: u64 = 30_000;
 /// An untick has this long to read off.
 pub const OFF_WAIT_MS: u64 = 10_000;
+/// After an account switch the row that said "is active" before can be the last one again right after the Enter: it
+/// counts as the answer only this long after it.
+pub const OLD_ROW_MS: u64 = 2_000;
 /// The width plan step 0 measured at (140 x 40). In a narrower tab the slash row (92 columns) and the result row may
 /// wrap and match nothing, so no job types there: the row is greyed and says [`NARROW`].
 pub const MIN_COLS: usize = 140;
@@ -100,8 +104,8 @@ enum Phase {
     /// ` off` is typed after the command: the Enter is due at `at`, once the box shows all of it, given up at `until`.
     TypedOff { at: u64, until: u64 },
     /// The wanted state was so already and the command is cleared: waits for the empty box, so nothing else that types
-    /// joins what may still stand in it.
-    Cleared { until: u64 },
+    /// joins what may still stand in it. Or a job that Flare started by itself was given up (`why`).
+    Cleared { until: u64, why: Outcome },
     /// The Enter is pressed: waits for the result.
     Watch { until: u64 },
 }
@@ -110,6 +114,8 @@ enum Phase {
 struct Job {
     want: Want,
     phase: Phase,
+    /// Flare started it, not the person: the command never stays behind in the box.
+    by_itself: bool,
 }
 
 /// What became of a job.
@@ -254,6 +260,16 @@ struct Known {
     over: Option<bool>,
 }
 
+/// What said "on" before the account was switched (rule 2232): it says nothing any more.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Old {
+    /// The number of the last hook report.
+    seq: Option<u64>,
+    /// The result row that was the last thing in the transcript.
+    row: Option<bool>,
+    session: Option<String>,
+}
+
 /// The tick and untick runner, one job a tab, and what it learnt.
 #[derive(Debug, Default)]
 pub struct RcRunner {
@@ -265,6 +281,8 @@ pub struct RcRunner {
     /// The tabs whose last job failed, with the reading and the session then: "Failed" until the next click, a new
     /// reading or another session.
     failed: BTreeMap<String, (RcState, Option<String>)>,
+    /// Since an account switch, until a job reads the state anew.
+    old: BTreeMap<String, Old>,
     done: Vec<(String, Want, Outcome)>,
 }
 
@@ -290,7 +308,9 @@ impl RcRunner {
         if panel_step(&f.rows).is_some() {
             return RcState::Active;
         }
-        let result = last_result(&f.rows);
+        let old = self.old.get(id).filter(|o| o.session == f.session);
+        let result =
+            last_result(&f.rows).filter(|on| !(*on && old.is_some_and(|o| o.row == Some(true))));
         if let Some(k) = self.known.get(id)
             && k.seq == f.hook.map(|h| h.1)
             && f.session == k.session
@@ -302,8 +322,57 @@ impl RcRunner {
             return on_off(on);
         }
         match f.hook {
+            Some((_, seq)) if old.is_some_and(|o| o.seq == Some(seq)) => RcState::Unknown,
             Some((on, _)) => on_off(on),
             None => RcState::Unknown,
+        }
+    }
+
+    /// The computer signed in to another account (rule 2232): Claude stops Remote Control in `id` within seconds, so what
+    /// was read there before says nothing any more. Only the live header, the slash row and what is newer count.
+    pub fn account_switched(&mut self, id: &str, f: &RcFacts) {
+        self.known.remove(id);
+        self.failed.remove(id);
+        let old = Old {
+            seq: f.hook.map(|h| h.1),
+            row: last_result(&f.rows),
+            session: f.session.clone(),
+        };
+        self.old.insert(id.to_string(), old);
+    }
+
+    /// `session` starts again in a new shell of the tab after an account switch: an "is active" row at the end of what it
+    /// shows again is from before.
+    pub fn resumed(&mut self, id: &str, session: &str) {
+        let old = Old {
+            seq: None,
+            row: Some(true),
+            session: Some(session.to_string()),
+        };
+        self.old.insert(id.to_string(), old);
+    }
+
+    /// A hook that still says "on" right after the switch can be from before Claude stopped it: it does not count.
+    pub fn too_early(&mut self, id: &str, f: &RcFacts) {
+        if let Some((true, seq)) = f.hook
+            && let Some(o) = self.old.get_mut(id)
+        {
+            o.seq = Some(seq);
+        }
+    }
+
+    /// What `id` says since the account switch.
+    pub fn seen(&self, id: &str, f: &RcFacts) -> Seen {
+        let live = header(f);
+        let off_row = self.old.get(id).is_some_and(|o| o.row == Some(false));
+        if live != RcState::Active && !off_row && last_result(&f.rows) == Some(false) {
+            return Seen::TurnedOff;
+        }
+        match self.reading(id, f) {
+            RcState::Active => Seen::On,
+            RcState::Off => Seen::Off,
+            RcState::Unknown => Seen::Unread,
+            RcState::Connecting | RcState::Reconnecting | RcState::Failed => Seen::Busy,
         }
     }
 
@@ -430,6 +499,23 @@ impl RcRunner {
     /// Starts a job that turns `id` `want`, when its reading allows it ([`fits`]) and no job runs there. An idle tab is
     /// typed into at once (the returned keys).
     pub fn start(&mut self, id: &str, want: Want, f: &RcFacts, now: u64) -> Vec<RcAct> {
+        self.start_job(id, want, false, f, now)
+    }
+
+    /// [`RcRunner::start`] to turn `id` on with no click of the person (rule 2232). Same keys, same checks; a command
+    /// whose slash row does not show is taken out of the box again.
+    pub fn start_by_itself(&mut self, id: &str, f: &RcFacts, now: u64) -> Vec<RcAct> {
+        self.start_job(id, Want::On, true, f, now)
+    }
+
+    fn start_job(
+        &mut self,
+        id: &str,
+        want: Want,
+        by_itself: bool,
+        f: &RcFacts,
+        now: u64,
+    ) -> Vec<RcAct> {
         if self.jobs.contains_key(id)
             || !f.tab.local
             || !f.tab.claude
@@ -447,6 +533,7 @@ impl RcRunner {
             Job {
                 want,
                 phase: Phase::Queued,
+                by_itself,
             },
         );
         let one = f.clone();
@@ -475,6 +562,12 @@ impl RcRunner {
             .retain(|id, k| session_of(id).as_ref() == Some(&k.session));
         self.failed
             .retain(|id, (_, s)| session_of(id).as_ref() == Some(s));
+        // Kept while no Claude is there: the same session can come back in a new shell (rule 1544).
+        self.old.retain(|id, o| {
+            session_of(id)
+                .flatten()
+                .is_none_or(|s| Some(s) == o.session)
+        });
     }
 
     /// Moves every job on, with each tab's facts as they are now.
@@ -599,11 +692,21 @@ impl RcRunner {
                                 &id,
                                 Phase::Cleared {
                                     until: now + ECHO_WAIT_MS,
+                                    why: Outcome::Already,
                                 },
                             );
                         }
                         (_, None) => {
-                            if now >= until {
+                            if now >= until && echoed && job.by_itself {
+                                press(&mut acts, RcKey::Clear);
+                                self.set_phase(
+                                    &id,
+                                    Phase::Cleared {
+                                        until: now + ECHO_WAIT_MS,
+                                        why: Outcome::GaveUp,
+                                    },
+                                );
+                            } else if now >= until {
                                 self.finish(&id, Outcome::LeftInBox, Some(&f));
                             }
                         }
@@ -633,7 +736,7 @@ impl RcRunner {
                         self.finish(&id, Outcome::LeftInBox, Some(&f));
                     }
                 }
-                Phase::Cleared { until } => {
+                Phase::Cleared { until, why } => {
                     if f.tab.at_prompt {
                         self.finish(&id, Outcome::LeftAtShell, None);
                     } else if f.tab.prompt_box.as_deref() == Some("") {
@@ -641,14 +744,16 @@ impl RcRunner {
                         if let Some(k) = self.known.get_mut(&id) {
                             k.over = last_result(&f.rows);
                         }
-                        self.finish(&id, Outcome::Already, Some(&f));
+                        self.finish(&id, why, Some(&f));
                     } else if now >= until {
                         self.finish(&id, Outcome::LeftInBox, Some(&f));
                     }
                 }
                 Phase::Watch { until } => {
                     let live = header(&f);
-                    let result = last_result(&f.rows);
+                    let old = self.old_row_until(&id, until);
+                    let result =
+                        last_result(&f.rows).filter(|on| !(*on && old.is_some_and(|t| now < t)));
                     let reached = match job.want {
                         Want::On => live == RcState::Active || result == Some(true),
                         Want::Off => live == RcState::Off || result == Some(false),
@@ -667,8 +772,16 @@ impl RcRunner {
         acts
     }
 
+    /// Until when an "is active" row under the Enter of a tick can be the one from before an account switch. `until`:
+    /// the end of its watch.
+    fn old_row_until(&self, id: &str, until: u64) -> Option<u64> {
+        let old = self.old.get(id).filter(|o| o.row == Some(true));
+        old.map(|_| until.saturating_sub(CONNECT_WAIT_MS) + OLD_ROW_MS)
+    }
+
     /// A result read on the screen, kept for the session it was read in.
     fn remember(&mut self, id: &str, on: bool, f: &RcFacts) {
+        self.old.remove(id);
         self.known.insert(
             id.to_string(),
             Known {
@@ -705,11 +818,15 @@ impl RcRunner {
     pub fn next_due(&self, now: u64) -> Option<u64> {
         let next = |a: u64, b: u64| if now < a { a } else { b };
         self.jobs
-            .values()
-            .filter_map(|j| match j.phase {
+            .iter()
+            .filter_map(|(id, j)| match j.phase {
                 Phase::Queued => None,
                 Phase::Typed { at, until } | Phase::TypedOff { at, until } => Some(next(at, until)),
-                Phase::Cleared { until } | Phase::Watch { until } => Some(until),
+                Phase::Cleared { until, .. } => Some(until),
+                Phase::Watch { until } => {
+                    let row = self.old_row_until(id, until).filter(|t| now < *t);
+                    Some(row.unwrap_or(until))
+                }
             })
             .min()
     }
@@ -726,6 +843,7 @@ impl RcRunner {
         }
         self.known.remove(id);
         self.failed.remove(id);
+        self.old.remove(id);
     }
 }
 

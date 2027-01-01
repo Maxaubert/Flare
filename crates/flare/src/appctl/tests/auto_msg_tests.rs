@@ -44,7 +44,7 @@ pub(super) fn go_to(f: &Fx, wall: &Rc<Cell<i64>>, at: i64) {
 }
 
 /// Claude's turn in `cwd` stops on the usage limit.
-fn limited(f: &Fx, cwd: &str) {
+pub(super) fn limited(f: &Fx, cwd: &str) {
     let id = id_of(f, cwd);
     f.say(
         cwd,

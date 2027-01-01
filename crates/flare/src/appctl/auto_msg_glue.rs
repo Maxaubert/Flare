@@ -109,7 +109,12 @@ impl AppCtl {
             .is_some_and(|h| h.borrow().switch_pending());
         // A chat took its line whole at once: no runner will say what became of it.
         let mut chats = Vec::new();
+        // Remote Control that an account switch turned off comes back first (rules 1799 and 2232): one of the two types.
+        let clock = self.now();
         for tab in due.into_iter().filter(|_| !switching) {
+            if self.rc_back.goes_first(&tab, clock) {
+                continue;
+            }
             if self.claude_say(&tab, FixedLine::Continue) {
                 self.auto_msg.limits.sending(&tab);
                 chats.extend(self.chat_line(&tab, FixedLine::Continue));
@@ -215,12 +220,13 @@ impl AppCtl {
                 } else {
                     self.claude_facts(id)
                 };
+                let typed = self.hub.without_own_keys(id, f.typed);
                 let ok = (f.claude_here() || f.chat_takes)
                     && f.session_now.is_some()
                     && self.session_runs_here(id)
                     && self.report_is_for_active_account(id)
                     && (!live || self.tab_follows_live(id))
-                    && !self.auto_msg.tally.full(id, f.typed);
+                    && !self.auto_msg.tally.full(id, typed);
                 Stop {
                     tab: id.to_string(),
                     ok,
@@ -228,12 +234,17 @@ impl AppCtl {
                     old_turn: self.limit_turns.contains(&(id.to_string(), prompt_hooks)),
                     session: f.session_now,
                     prompt_hooks,
-                    typed: f.typed,
+                    typed,
                     box_up: f.prompt_box.is_some() || f.chat_takes,
                     fable: self.tab_on_fable(id),
                 }
             })
             .collect()
+    }
+
+    /// How often something was typed in the tab, without what gave Remote Control back.
+    fn typed_by_others(&self, tab: &str) -> u64 {
+        self.hub.without_own_keys(tab, self.hub.typed_count(tab))
     }
 
     /// The tab's status line says its model is Fable, which has a weekly limit of its own.
@@ -278,7 +289,7 @@ impl AppCtl {
                         && self.hub.failed_kind(id).is_none()
                         && self.tab_runs_here(id)
                         && self.auto_msg.limits.view(id, now).is_none()
-                        && !self.auto_msg.tally.full(id, self.hub.typed_count(id)),
+                        && !self.auto_msg.tally.full(id, self.typed_by_others(id)),
                     working: self.hub.working(id),
                     prompt_hooks: self.hub.prompt_hooks(id),
                 }
@@ -315,7 +326,8 @@ impl AppCtl {
             #[cfg(test)]
             self.auto_msg.ended.push(d.why.clone());
             if d.why == Outcome::Sent {
-                self.auto_msg.tally.sent(&d.tab, d.typed);
+                let typed = self.hub.without_own_keys(&d.tab, d.typed);
+                self.auto_msg.tally.sent(&d.tab, typed);
             }
             let again = d.why == Outcome::NotTyped;
             match d.line {
@@ -402,8 +414,7 @@ impl AppCtl {
         if let Some(v) = self.auto_msg.limits.view(tab, self.auto_msg.now()) {
             return Some(Shown::Wait(v));
         }
-        let typed = self.hub.typed_count(tab);
-        if self.auto_msg.tally.full(tab, typed) {
+        if self.auto_msg.tally.full(tab, self.typed_by_others(tab)) {
             return Some(Shown::Paused);
         }
         self.auto_msg.pulls.view(tab).map(Shown::Pull)

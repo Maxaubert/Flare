@@ -531,6 +531,9 @@ pub enum Watched {
     /// those bytes are parked under that account (its id) and the live account's login is back. The sessions follow on
     /// their next call (with the relay fallback, the relay answers them once more).
     Restored(String),
+    /// The computer signed in to another account, and not by this Flare (rule 2232): another Flare switched, or someone
+    /// signed in by hand. Said once for each change, and it is left alone, never fought.
+    Elsewhere,
     /// Whose it is could not be told: nothing was touched.
     Unsure,
 }
@@ -541,6 +544,8 @@ pub enum Watched {
 pub struct Watch {
     last: Option<Vec<u8>>,
     stamp: Option<(i64, i64)>,
+    /// The account that is live instead of this Flare's own, since another program made it so.
+    other: Option<String>,
 }
 
 /// Now, in Unix seconds.
@@ -567,6 +572,15 @@ impl Watch {
         self.stamp = stamp.map(|s| (s, now_s()));
     }
 
+    /// Another program made `who` live. True when that is news: not at the first look, and not when its login is only
+    /// refreshed.
+    pub fn elsewhere(&mut self, who: &str) -> bool {
+        let who = who.to_ascii_lowercase();
+        let news = self.last.is_some() && self.other.as_ref() != Some(&who);
+        self.other = Some(who);
+        news
+    }
+
     /// Notes the stamp read right before the bytes looked at.
     fn note(&mut self, stamp: Option<i64>, at: i64) {
         self.stamp = stamp.map(|s| (s, at));
@@ -584,6 +598,10 @@ impl Watch {
         parked_of: &dyn Fn(&str) -> Option<(String, PathBuf)>,
     ) -> Watched {
         let slot = live.login();
+        // This Flare made that account live itself since.
+        if self.other.as_deref() == Some(email.to_ascii_lowercase().as_str()) {
+            self.other = None;
+        }
         // A keychain item is looked at by its stamp first: its bytes are read only when it may have changed.
         let at = now_s();
         let stamp = slot.stamp();
@@ -608,12 +626,14 @@ impl Watch {
         }
         // Each login is asked about once: an owner that cannot be told is not asked again every look (one profile call
         // per change of the file, never a call every few seconds with the person's token).
-        self.last = Some(h);
+        let first = self.last.replace(h).is_none();
         let Some(who) = owner_of(&now) else {
             return Watched::Unsure;
         };
         if who.eq_ignore_ascii_case(email) {
+            let back = self.other.take().is_some();
             return match park(live, live_dir, &now, None) {
+                Ok(()) if back => Watched::Elsewhere,
                 Ok(()) => Watched::Kept,
                 Err(_) => Watched::Unsure,
             };
@@ -625,7 +645,11 @@ impl Watch {
             .flatten()
             .and_then(|b| email_in(&String::from_utf8_lossy(&b)));
         if identity.is_some_and(|e| !e.eq_ignore_ascii_case(email)) {
-            return Watched::Unsure;
+            return if self.elsewhere(&who) && !first {
+                Watched::Elsewhere
+            } else {
+                Watched::Unsure
+            };
         }
         let Some((other, other_dir)) = parked_of(&who) else {
             return Watched::Unsure;

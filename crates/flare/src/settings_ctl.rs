@@ -1630,6 +1630,7 @@ impl SettingsCtl {
             | Effect::LiveSwitched { .. }
             | Effect::LiveFailed { .. }
             | Effect::LiveRestored
+            | Effect::LiveElsewhere
             | Effect::AllAtLimit => {
                 self.rebuild();
             }

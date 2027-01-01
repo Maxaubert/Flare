@@ -215,6 +215,10 @@ impl AppCtl {
                     r.switched();
                 }
             }
+            Effect::LiveElsewhere => {
+                let on = self.rc_on_lately();
+                self.rc_account_changed(on);
+            }
             Effect::AllAtLimit => self.account_toast("All accounts are at their limit.", None),
         }
         if step {
@@ -241,6 +245,8 @@ impl AppCtl {
             r.switched();
         }
         let relay = (self.accounts.as_ref()).is_some_and(|h| h.borrow().relay_on());
+        // Claude turns Remote Control off for another account: what is on now comes back (rule 2232).
+        let rc_on = (moved || from != to).then(|| self.rc_on_now());
         let auto = by == SwitchedBy::Flare;
         // `from != to` and not moved: another Flare on this computer made `to` live first.
         let changed = from != to;
@@ -269,6 +275,9 @@ impl AppCtl {
                 .collect();
         }
         self.account_moves_switch(to);
+        if let Some(on) = rc_on {
+            self.rc_account_changed(on);
+        }
         if quiet || from == to {
             return;
         }
@@ -344,6 +353,9 @@ impl AppCtl {
         let several = several_claude(&hub.borrow());
         let relay = hub.borrow().relay_on();
         self.auto_poll_step(on && several);
+        if several {
+            self.rc_look_lately();
+        }
         // A tab that follows the live login and whose turn just stopped at the rate limit (Claude's own `rate_limit`
         // StopFailure, after its retries): a limit seen, and the usage is asked again now (rule 1733). A turn counts
         // once: one still stopped from before is not seen again. The sessions other computers opened here run on this
@@ -451,7 +463,7 @@ impl AppCtl {
     }
 
     /// A Claude tab whose calls go out on this PC's live login (rule 1733): one that runs here and reads the live login.
-    fn tab_on_live_login(&self, id: &str) -> bool {
+    pub(super) fn tab_on_live_login(&self, id: &str) -> bool {
         self.session_runs_here(id) && self.tab_follows_live(id)
     }
 
@@ -670,7 +682,9 @@ impl AppCtl {
             && let Some(hub) = self.accounts.clone()
         {
             let to = hub.borrow().store().active_id("claude").to_string();
+            let rc_on = self.rc_on_now();
             self.account_moves_switch(&to);
+            self.rc_account_changed(rc_on);
         }
     }
 
@@ -1433,7 +1447,7 @@ impl AppCtl {
         crate::diag_ctl::crumb("account-move", &[("tab", crate::diag_ctl::txt(id))]);
         self.leaving.looks.remove(id);
         // What was read of Remote Control was the old Claude's, even for the same session (rule 1799).
-        self.rc_tab_gone(id);
+        self.rc_new_shell(id, session);
         self.note_spawn(id, cwd, session.is_some());
         self.hub.on_spawned(id, cwd, session);
         let kind = session.map(|_| AgentKind::Claude);

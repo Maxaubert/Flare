@@ -433,7 +433,8 @@ fn a_login_whose_identity_changed_too_is_never_fought() {
     let parked_of = |e: &str| (e == "a@example.com").then(|| ("default".to_string(), def.clone()));
     assert_eq!(
         watch.look(&w.live, &b, "b@example.com", &owner, &parked_of),
-        Watched::Unsure
+        Watched::Elsewhere,
+        "and the window hears of it (rule 2232)"
     );
     assert_eq!(
         fs::read(&w.live.creds).unwrap(),
@@ -441,6 +442,34 @@ fn a_login_whose_identity_changed_too_is_never_fought() {
         "left as the other copy wrote it"
     );
     assert_eq!(fs::read(b.join(CREDS)).unwrap(), B);
+}
+
+/// Rule 2232: a switch of another program is said once: not for a refresh of that account's login, not for what was so
+/// at the first look, and again when it goes back.
+#[test]
+fn a_switch_made_elsewhere_is_said_once() {
+    let w = world();
+    let def = parked_dir(&w.profile, "default");
+    let b = parked_dir(&w.profile, "3fa9c2d1");
+    make_live(&w.live, Some(&def), &b).unwrap();
+    let parked_of = |e: &str| (e == "a@example.com").then(|| ("default".to_string(), def.clone()));
+    let write = |login: &[u8], email: &str| {
+        fs::write(&w.live.creds, login).unwrap();
+        let mut st = state(&w.live.state);
+        st["oauthAccount"] = ident(email);
+        fs::write(&w.live.state, serde_json::to_vec(&st).unwrap()).unwrap();
+    };
+    let look = |watch: &mut Watch| watch.look(&w.live, &b, "b@example.com", &owner, &parked_of);
+    let mut watch = Watch::default();
+    assert_eq!(look(&mut watch), Watched::Kept);
+    write(A, "a@example.com");
+    assert_eq!(look(&mut watch), Watched::Elsewhere);
+    write(A2, "a@example.com");
+    assert_eq!(look(&mut watch), Watched::Unsure, "only refreshed");
+    write(B, "b@example.com");
+    assert_eq!(look(&mut watch), Watched::Elsewhere, "and back");
+    write(A, "a@example.com");
+    assert_eq!(look(&mut Watch::default()), Watched::Unsure, "so at first");
 }
 
 /// The live file changed again while its owner was asked about: the newer write is never overwritten (it is looked at

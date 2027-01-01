@@ -2184,14 +2184,19 @@ impl AccountsIo for RealIo {
         // One at a time with a switch, and only while `live_id` is still the one live: a look that started before a
         // switch never writes the old account's login back over it.
         let _one = LINKING.lock().unwrap_or_else(PoisonError::into_inner);
-        if crate::live_switch::read_live_id(&self.profile).as_deref() != Some(live_id) {
-            return Watched::Same;
+        let email_of = |id: &str| {
+            let of = emails.iter().find(|(i, _)| i == id);
+            of.and_then(|(_, e)| e.clone())
+        };
+        match crate::live_switch::read_live_id(&self.profile) {
+            Some(id) if id == live_id => {}
+            // Another Flare with this profile switched, or this one just did and its window does not know it yet.
+            Some(id) if watch.elsewhere(&email_of(&id).unwrap_or_else(|| id.clone())) => {
+                return Watched::Elsewhere;
+            }
+            _ => return Watched::Same,
         }
-        let Some(email) = emails
-            .iter()
-            .find(|(id, _)| id == live_id)
-            .and_then(|(_, e)| e.clone())
-        else {
+        let Some(email) = email_of(live_id) else {
             return Watched::Unsure;
         };
         let profile = self.profile.clone();
@@ -2267,6 +2272,8 @@ pub struct FakeIo {
     pub live_fails: Mutex<Option<crate::live_switch::Fail>>,
     /// The use each account's usage call gives (rule 1666).
     pub usages: Mutex<Vec<(String, crate::auto_switch::Reading)>>,
+    /// What the next look at the live login finds: another program switched.
+    pub elsewhere: std::sync::atomic::AtomicBool,
     /// Why an account's usage call fails, by AI and id; looked at before `usages`.
     pub use_fails: Mutex<Vec<((String, String), Unread)>>,
     /// The AIs whose accounts not in use cannot be read here (Claude on a Mac).
@@ -2288,6 +2295,7 @@ impl FakeIo {
             live: Mutex::new(DEFAULT_ID.to_string()),
             live_fails: Mutex::new(None),
             usages: Mutex::new(Vec::new()),
+            elsewhere: std::sync::atomic::AtomicBool::new(false),
             use_fails: Mutex::new(Vec::new()),
             hides_others: Mutex::new(Vec::new()),
             usage_file: Mutex::new(String::new()),
@@ -2547,6 +2555,12 @@ impl AccountsIo for FakeIo {
         _emails: &[(String, Option<String>)],
     ) -> crate::live_switch::Watched {
         self.note(format!("watch claude {live}"));
+        if self
+            .elsewhere
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return crate::live_switch::Watched::Elsewhere;
+        }
         crate::live_switch::Watched::Same
     }
 
