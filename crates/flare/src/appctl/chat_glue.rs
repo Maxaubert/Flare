@@ -87,6 +87,8 @@ mod on {
     /// The window's chats, once they are switched on ([`AppCtl::set_chats`]).
     pub struct Chats {
         desk: Rc<RefCell<Desk>>,
+        /// The window has a place for a chat's page. A Mac's has none yet.
+        drawn: bool,
         /// The page hears what changed in a moment.
         news: bool,
         /// When the quiet processes are looked at next.
@@ -107,6 +109,12 @@ mod on {
         #[cfg(test)]
         pub fn desk(&self) -> Rc<RefCell<Desk>> {
             Rc::clone(&self.desk)
+        }
+
+        /// As in a Mac's window: the chats are on, and no page can be drawn.
+        #[cfg(test)]
+        pub fn draw_none(&mut self) {
+            self.drawn = false;
         }
     }
 
@@ -129,6 +137,7 @@ mod on {
             }));
             self.chats = Some(Chats {
                 desk,
+                drawn: !cfg!(target_os = "macos"),
                 news: false,
                 quiet_at: None,
                 theme: None,
@@ -175,8 +184,8 @@ mod on {
 
         // ---- a new one ----------------------------------------------------------------------------------------------
 
-        /// A new Claude as a chat, when new tabs open so. None: it is to be a terminal. One that is steered from
-        /// elsewhere is always that: no chat can do it.
+        /// A new Claude as a chat, when new tabs of this window are chats. None: it is to be a terminal. One
+        /// that is steered from elsewhere is always that: no chat can do it.
         pub(in crate::appctl) fn open_claude_chat(
             &mut self,
             dir: &str,
@@ -184,7 +193,7 @@ mod on {
             front: bool,
         ) -> Option<String> {
             let desk = self.desk()?;
-            if new_tab_opens_in(&self.prefs) != NewTabIn::Chat || first.remote_control() {
+            if !self.new_tabs_are_chats() || first.remote_control() {
                 return None;
             }
             let before = self.model.state.active_id.clone();
@@ -712,7 +721,7 @@ mod on {
 
         /// This window can show a chat. The page of one has no place in a Mac's window yet.
         pub(in crate::appctl) fn chats_here(&self) -> bool {
-            !cfg!(target_os = "macos") && self.chats.is_some()
+            self.chats.as_ref().is_some_and(|c| c.drawn)
         }
 
         /// New tabs of this window are chats: the person chose it, and this computer can show one.

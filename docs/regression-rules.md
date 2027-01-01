@@ -13153,8 +13153,10 @@ before. When the window loses the keyboard it goes. Held by
 `the_overlays_in_app_slint_are_declared_in_layer_order`.
 
 2149. **Where a chat cannot be shown there is no small menu, and a new tab is a terminal.** That is a folder of a linked
-computer, a Mac, and a build without the chat. Held by `only_a_folder_of_this_computer_has_the_small_menu` and
-`a_window_that_can_show_no_chat_has_no_small_menu`.
+computer, a Mac, and a build without the chat. `flare open --claude` is a terminal there too, whatever is stored: the
+chats are on in a Mac's window, so ask `new_tabs_are_chats`, never the setting alone. Held by
+`only_a_folder_of_this_computer_has_the_small_menu`, `a_window_that_can_show_no_chat_has_no_small_menu`,
+`a_new_claude_is_a_terminal_where_no_chat_can_be_drawn` and `a_new_claude_is_a_chat_only_when_the_setting_says_so`.
 
 2150. **What the person did not open by a click stays as it was.** A folder from Explorer or the command line and a
 terminal that comes back are terminals in chat mode too. So is a past session: nobody knows in which mode its terminal

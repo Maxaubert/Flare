@@ -316,10 +316,14 @@ fn a_test_that_ends_leaves_no_agent_behind() {
 }
 
 pub(super) fn window_with_chats() -> Room {
+    window_with_chats_in(Opts::default())
+}
+
+fn window_with_chats_in(opts: Opts) -> Room {
     #[cfg(target_os = "macos")]
     flare_proc::guard::use_test_entry("appctl::tests::mods_tests::plugin_install::guard_entry")
         .expect("a guard");
-    let (f, h, _shell) = live(Opts::default());
+    let (f, h, _shell) = live(opts);
     let made = with_fake(&f, |_| {});
     let trusts = Arc::new(AtomicBool::new(true));
     let there = Arc::new(AtomicBool::new(true));
@@ -1235,7 +1239,10 @@ fn a_new_claude_is_a_chat_only_when_the_setting_says_so() {
     // Its first message waits for the folder question as any other.
     r.trusts.store(false, Ordering::SeqCst);
     let (id, chat) = open(false);
-    assert!(chat);
+    assert_eq!(chat, !cfg!(target_os = "macos"), "a Mac shows no chat yet");
+    if !chat {
+        return;
+    }
     let q = r.asked(&id);
     assert!(r.starts().is_empty());
     r.later(600);
@@ -1248,6 +1255,29 @@ fn a_new_claude_is_a_chat_only_when_the_setting_says_so() {
             == f.ctl.borrow().deps.host.manager().tab_token(&id);
         assert!(!(has && own), "the shell behind the chat has the message");
     }
+}
+
+/// The chats are on in a Mac's window too, and the setting may say chat from before it was hidden there.
+#[test]
+fn a_new_claude_is_a_terminal_where_no_chat_can_be_drawn() {
+    // A shell that can start Claude with a message.
+    let r = window_with_chats_in(Opts {
+        shells: Some(vec![resume_pwsh()]),
+        ..Opts::default()
+    });
+    let f = &r.w.f;
+    f.ctl.borrow_mut().chats.as_mut().unwrap().draw_none();
+    set_new_tab_word(&f.prefs, "chat");
+    let dir = r.dir.path().to_str().unwrap();
+    let first = FirstStart::new(dir, false, Some("hello to you")).unwrap();
+    let id = f.ctl.borrow_mut().open_claude(dir, first, "pwsh", true);
+    r.w.turn();
+    assert!(f.ctl.borrow().model().chat_of(&id).is_none());
+    r.until("its shell, which starts Claude with the message", |r| {
+        let shell = r.w.f.shell_of_tab(&id);
+        shell.is_some_and(|s| env_of(&s, "FLARE_FIRST_MESSAGE").is_some())
+    });
+    assert!(r.starts().is_empty());
 }
 
 // ---- the model and the mode -----------------------------------------------------------------------------------------
