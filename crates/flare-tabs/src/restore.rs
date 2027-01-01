@@ -5,6 +5,7 @@
 
 use crate::tabs::{MachineTag, Pending, Tab, TabKind, TabState};
 use flare_agent::kinds::{AGY_RESUME, AgentKind, CLAUDE_NEW, CODEX_RESUME};
+use flare_agent::resume::real_folder;
 use flare_agent::signal::is_session_id;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -785,7 +786,7 @@ pub fn resolve_restore_within(
     lookup: Arc<dyn SessionLookup>,
     deadline: Duration,
 ) -> Restored {
-    let (tx, rx) = std::sync::mpsc::channel::<(String, bool)>();
+    let (tx, rx) = std::sync::mpsc::channel::<(String, bool, Option<String>)>();
     let mut asked = 0usize;
     let mut seen = std::collections::HashSet::new();
     // A remote tab's folder is the host's: never statted here. A hidden session's is this machine's (rule 1302).
@@ -805,7 +806,9 @@ pub fn resolve_restore_within(
             .name("flare-restore-stat".into())
             .spawn(move || {
                 let ok = is_dir(&cwd);
-                let _ = tx.send((cwd, ok));
+                // Here, so that a drive that is away holds up nothing (rule 2219).
+                let real = ok.then(|| real_folder(&cwd)).flatten();
+                let _ = tx.send((cwd, ok, real));
             });
         if spawned.is_ok() {
             asked += 1;
@@ -814,11 +817,16 @@ pub fn resolve_restore_within(
     drop(tx);
     let end = Instant::now() + deadline;
     let mut present: HashMap<String, bool> = HashMap::new();
+    // The real path of each folder that was reached through a link: Claude's sessions are kept under it.
+    let mut real_of: HashMap<String, String> = HashMap::new();
     while present.len() < asked {
         let left = end.saturating_duration_since(Instant::now());
         match rx.recv_timeout(left) {
             // sync-ok: the restore worker, bounded by the deadline
-            Ok((cwd, ok)) => {
+            Ok((cwd, ok, real)) => {
+                if let Some(real) = real {
+                    real_of.insert(cwd.clone(), real);
+                }
                 present.insert(cwd, ok);
             }
             Err(_) => break,
@@ -827,8 +835,21 @@ pub fn resolve_restore_within(
     plan_restore_in(
         saved,
         &|p| present.get(p).copied().unwrap_or(true),
-        &|p| lookup.sessions(p),
-        &|p, id, account| lookup.used_in(p, id, account),
+        &|p| {
+            let mut ids = real_of.get(p).map_or_else(Vec::new, |r| lookup.sessions(r));
+            for id in lookup.sessions(p) {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+            ids
+        },
+        &|p, id, account| {
+            lookup.used_in(p, id, account)
+                || real_of
+                    .get(p)
+                    .is_some_and(|r| lookup.used_in(r, id, account))
+        },
     )
 }
 
@@ -1732,6 +1753,74 @@ mod tests {
                 rt("C:\\b", None, Some(2))
             ]
         );
+    }
+
+    /// Rule 2219: a tab opened through a link gets the session Claude keeps under the real folder, and one that saved none
+    /// gets the newest there.
+    #[test]
+    fn a_tab_opened_through_a_folder_link_resumes_its_session() {
+        const SAVED: &str = "3f2a9c1e-77aa-4c0d-9b1e-0a1b2c3d4e5f";
+        const NEWEST: &str = "3f2a9c1e-77aa-4c0d-9b1e-0a1b2c3d4e50";
+        /// Knows the sessions of one folder, by its real path alone, as Claude's store does.
+        struct OneFolder(String);
+        impl SessionLookup for OneFolder {
+            fn sessions(&self, cwd: &str) -> Vec<String> {
+                if cwd.eq_ignore_ascii_case(&self.0) {
+                    vec![NEWEST.to_string(), SAVED.to_string()]
+                } else {
+                    Vec::new()
+                }
+            }
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let (to, link) = (tmp.path().join("real-place"), tmp.path().join("link"));
+        std::fs::create_dir(&to).unwrap();
+        #[cfg(windows)]
+        {
+            // A junction, as the person makes one: it needs no rights.
+            let made = std::process::Command::new("cmd")
+                .args(["/d", "/c", "mklink", "/J"])
+                .args([&link, &to])
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "{made:?}");
+        }
+        #[cfg(not(windows))]
+        std::os::unix::fs::symlink(&to, &link).unwrap();
+        let link = link.to_str().unwrap().to_string();
+        let real = real_folder(&link).expect("a link has another real path");
+        assert!(
+            real.ends_with("real-place") && !real.starts_with(r"\\?"),
+            "{real}"
+        );
+
+        let claude = |session: Option<&str>| SavedTab {
+            session: session.map(str::to_string),
+            ..st(&link, Some(AgentKind::Claude))
+        };
+        let other = SavedTab {
+            session: Some(SAVED.to_string()),
+            ..st(tmp.path().to_str().unwrap(), Some(AgentKind::Claude))
+        };
+        let back = |tabs: Vec<SavedTab>| -> Vec<Option<String>> {
+            let saved = SavedTabs {
+                tabs,
+                active: 0,
+                hidden: Vec::new(),
+            };
+            let is_dir = Arc::new(|p: &str| std::path::Path::new(p).is_dir());
+            resolve_restore(&saved, is_dir, Arc::new(OneFolder(real.clone())))
+                .tabs
+                .into_iter()
+                .map(|t| t.resume)
+                .collect()
+        };
+        let some = |s: &str| Some(s.to_string());
+        assert_eq!(
+            back(vec![claude(Some(SAVED)), claude(None)]),
+            [some(SAVED), some(NEWEST)]
+        );
+        assert_eq!(back(vec![other]), [some(CLAUDE_NEW)], "another folder");
     }
 
     #[test]
