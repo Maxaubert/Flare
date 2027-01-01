@@ -565,8 +565,9 @@ mod tests {
     #[test]
     #[ignore = "the program that other tests start"]
     fn a_stand_in_for_ssh() {
-        let role = std::env::args().next_back().unwrap_or_default();
-        let _door = match role.as_str() {
+        let last = std::env::args_os().next_back().unwrap_or_default();
+        let role = last.to_string_lossy();
+        let _door = match role.as_ref() {
             "silent" => None,
             "flare" => {
                 std::thread::spawn(|| {
