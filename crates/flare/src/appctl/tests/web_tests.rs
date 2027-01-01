@@ -1957,7 +1957,7 @@ use flare_surfaces::agent_job::Op as AgentOp;
 use flare_surfaces::agent_web::{Button, WaitFor};
 use serde_json::json;
 
-fn agent_op(tab: &str, op: AgentOp) -> CtlOp {
+pub(super) fn agent_op(tab: &str, op: AgentOp) -> CtlOp {
     CtlOp::BrowserAgent {
         tab: tab.into(),
         op,

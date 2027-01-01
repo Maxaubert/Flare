@@ -4650,13 +4650,14 @@ User doc: `docs/quick-view.md`.
 - **Off for now,** in every build. Until two points are decided, a remote tab works as before: Preview goes through a
   tunnel, and pages open in your own browser panel (rule 2221). A Mac has no such browser yet and stays that way.
 - **Once it is on,** every web page in a remote tab opens in the browser of that computer: Preview, a link that goes to
-  the panel, the address bar and a page that comes back after a restart. `localhost` there is that computer, at its real
-  address, also for a redirect and a live reload (rules 2222 and 2223).
+  the panel (also one to that computer's own sign-in page), the address bar and a page that comes back after a
+  restart. `localhost` there is that computer, at its real address, also for a redirect and a live reload (rules 2222
+  and 2223).
 - **You start signed out there.** What you sign in to stays, apart from your own sign-ins. All tabs of one computer share
   it, and two computers do not.
-- **When the connection fails,** the panel says why. Reload tries again.
+- **When the connection fails,** the panel says why. Reload tries again at once.
 - **A page remembers its computer** over a restart. If that computer was removed or is another one now, the page does not
-  come back (rule 2224).
+  come back (rule 2224). If the list of computers cannot be read, the page is kept for later.
 - **Removing a computer** in Settings > Machines closes its pages and deletes its sign-ins, within about a minute and a
   half or at the next start (rule 2225).
 - **Not there:** downloads, full screen, a plugin's login fill and "Open in browser" for a page that only the computer has

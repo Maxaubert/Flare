@@ -6,8 +6,8 @@
 //! (`remote_tunnel::open_door`), one for every port of that computer: one tunnel for each port would start a login for
 //! each port that a page tries. It opens with the first connection that needs it, or with [`HostPage::opener`], where a
 //! failure is said in ssh's words; it is opened again when it ended on its own, and closed [`Times::keep`] after the
-//! computer's last page closed. After a failed start the same words are the answer for [`Times::rest`], with no new
-//! try. Everyone who asks while it starts waits for that one start, on a thread of their own, never the window's.
+//! computer's last page closed. After a failed start the same words are the answer to every connection for
+//! [`Times::rest`], with no new try; a page that is opened, or reloaded, tries at once. Everyone who asks while it starts waits for that one start, on a thread of their own, never the window's.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
@@ -26,7 +26,7 @@ pub type DoorOpener = Arc<dyn Fn(&Machine) -> Result<Tunnel, String> + Send + Sy
 pub struct Times {
     /// How long ssh stays after the last page of its computer closed.
     pub keep: Duration,
-    /// How long a failed start is the answer before the next try.
+    /// How long a failed start is the answer to a page's connections before the next try.
     pub rest: Duration,
 }
 
@@ -156,10 +156,17 @@ impl HostPage {
     }
 
     /// What opens the ssh when it is not up. BLOCKING (an ssh login): a worker's call. It counts as no page: once the
-    /// page is closed it starts nothing.
+    /// page is closed it starts nothing. It is asked for by hand, so a start that failed before it is tried again.
     pub fn opener(&self) -> impl FnOnce() -> Result<(), String> + Send + 'static {
         let host = Arc::clone(&self.host);
-        move || host.door().map(drop)
+        move || {
+            let mut s = host.lock();
+            if matches!(s.ssh, Ssh::Failed(..)) {
+                s.ssh = Ssh::Down;
+            }
+            drop(s);
+            host.door().map(drop)
+        }
     }
 }
 
@@ -550,22 +557,24 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_start_is_said_and_not_tried_again_at_once() {
+    fn a_failed_start_is_tried_again_at_once_for_a_page_and_not_for_a_connection() {
         let (mut t, ssh) = tunnels();
         let a = t.page(&studio()).unwrap();
         ssh.fails.store(true, Ordering::SeqCst);
         let why = a.open().unwrap_err();
         assert!(why.contains("no route"), "{why}");
-        ssh.fails.store(false, Ordering::SeqCst);
         assert_eq!(
-            a.open().unwrap_err(),
+            a.host.door().unwrap_err(),
             why,
             "the same words, with no new try"
         );
         assert_eq!(ssh.count(), (1, 0));
         std::thread::sleep(times().rest * 2);
+        a.host.door().unwrap_err();
+        assert_eq!(ssh.count(), (2, 0), "the rest is over");
+        ssh.fails.store(false, Ordering::SeqCst);
         a.open().unwrap();
-        assert_eq!(ssh.count(), (2, 0));
+        assert_eq!(ssh.count(), (3, 0), "a page waits for no rest");
     }
 
     /// The proxy asks from a thread with a small stack; a start has a whole one, and one that panics is a failed one.

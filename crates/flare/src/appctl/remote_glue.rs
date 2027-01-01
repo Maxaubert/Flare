@@ -18,8 +18,8 @@ use std::sync::Arc;
 use flare_ctl::{CtlError, code};
 use serde_json::{Value, json};
 
-use super::AppCtl;
 use super::past_glue::ForViewer;
+use super::{AppCtl, UiMsg};
 use crate::ctl_app::CtlOp;
 
 /// The opener's name when its link named none (an older bridge, rule 1211's `viewer_of`).
@@ -27,6 +27,15 @@ pub(crate) use flare_tabs::restore::OPENER_UNNAMED;
 
 // Rule 1306: an opener's name is a machine's name, so restore keeps exactly what `remote.hello` takes.
 const _: () = assert!(flare_tabs::restore::MAX_OPENER_NAME == flare_ctl::session::MAX_MACHINE_NAME);
+
+/// BLOCKING, a worker's call: the linked computers in `path` for the window at start. What can be read of a broken file is
+/// shown, and is no word on who was removed.
+pub(crate) fn machines_at_start(path: &std::path::Path) -> UiMsg {
+    match crate::machines::sure_machines(path) {
+        Ok(list) => UiMsg::Machines(list),
+        Err(_) => UiMsg::MachinesPart(crate::machines::read_machines(path)),
+    }
+}
 
 /// A hidden session as the remote ops list it (rule 1303).
 pub(crate) struct HiddenRow {
@@ -718,18 +727,24 @@ impl AppCtl {
         use crate::host_tunnels::computer;
         use crate::web_ctl::Place;
         let mut places = HashMap::new();
+        let read = self.machines_read;
         for (tab, _) in self.shell_tabs() {
             let Some(tag) = self.model.remote_of(&tab) else {
                 continue;
             };
             let machine = self.machines.iter().find(|m| m.id == tag.id);
-            let place = match machine {
-                _ if !self.machines_read => Place::Unread,
-                Some(m) => Place::Linked(Box::new(m.clone())),
-                None => Place::Gone(tag.name.clone()),
+            let place = match (machine, read) {
+                (_, None) => Place::Unread,
+                (Some(m), _) => Place::Linked(Box::new(m.clone())),
+                (None, Some(true)) => Place::Gone(tag.name.clone()),
+                (None, Some(false)) => Place::Unsure(tag.name.clone()),
             };
-            if self.machines_read && self.panels.holds_page(&tab) {
+            if let Some(whole) = read
+                && self.panels.holds_page(&tab)
+            {
                 match (self.panels.page_home(&tab), machine.map(computer)) {
+                    // Not in a list that was not read whole: its page is kept for a better one.
+                    (Some(_), None) if !whole => {}
                     (Some(was), now) if now.as_ref() != Some(was) => {
                         self.panels.forget(&tab);
                         self.panel_changed(&tab);

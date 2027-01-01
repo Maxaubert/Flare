@@ -913,7 +913,8 @@ impl AppCtl {
     }
 
     /// A web link the person clicked, for the tab's browser panel ("Open web links in"). The system browser gets it in
-    /// an account's sign-in tab, for an address `panel_address` refuses, and when the panel cannot show it.
+    /// an account's sign-in tab, for an address `panel_address` refuses, and when the panel cannot show it; never a page
+    /// that only the tab's linked computer has.
     pub(super) fn open_web_link(&mut self, tab: &str, url: &str) {
         if !flare_term::web_url::is_web_url(url) {
             return;
@@ -922,7 +923,13 @@ impl AppCtl {
             .accounts
             .as_ref()
             .is_some_and(|h| h.borrow().is_sign_in_tab(tab));
-        let address = flare_surfaces::link_place::panel_address(url).filter(|_| !sign_in);
+        // A page that only the tab's computer has is the panel's, a sign-in too: nobody is signed in to it elsewhere.
+        let address = if self.web.only_there(tab, url) {
+            flare_surfaces::web::normalize_url(url).ok()
+        } else {
+            flare_surfaces::link_place::panel_address(url)
+        }
+        .filter(|_| !sign_in);
         let for_panel = address.is_some();
         if address.is_some_and(|a| self.link_in_panel(tab, &a)) {
             self.web.link_sent(tab, url);
@@ -983,6 +990,10 @@ impl AppCtl {
         if had {
             // The tab already had a page: send it to the new address.
             self.web.go_to(tab, url);
+            // No browser says that it loads while the page waits for its computer's ssh.
+            if self.web.is_remote(tab) {
+                self.refresh();
+            }
         }
         // A tab that is behind gets its page made hidden, and the call waits for it to load (rule 1789), as an agent's
         // look there does: answering "not loaded" at once only sent the agent round again.
@@ -997,7 +1008,7 @@ impl AppCtl {
                     crate::web_ctl::RUNTIME_URL
                 )
             } else {
-                format!("the web view could not be made: {why}")
+                format!("{}: {why}", self.web.not_shown(tab))
             };
             return Err(CtlError::new(code::UNAVAILABLE, msg));
         }

@@ -28,6 +28,8 @@ pub enum Place {
     Unread,
     /// The list has no such computer any more; its name.
     Gone(String),
+    /// It is not in what could be read of a broken list; its name.
+    Unsure(String),
 }
 
 impl Place {
@@ -35,7 +37,9 @@ impl Place {
     fn same(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Linked(a), Self::Linked(b)) => computer(a) == computer(b),
-            (Self::Unread, Self::Unread) | (Self::Gone(_), Self::Gone(_)) => true,
+            (Self::Unread, Self::Unread)
+            | (Self::Gone(_), Self::Gone(_))
+            | (Self::Unsure(_), Self::Unsure(_)) => true,
             _ => false,
         }
     }
@@ -78,12 +82,18 @@ pub(super) struct RemotePage {
     made: bool,
     /// Where it goes once the computer's ssh is up, and which answer counts.
     wait: Option<(u64, String)>,
+    /// It did not come as far as a browser (no ssh, no such computer, a Stop): no fault of the web view.
+    unreached: bool,
 }
 
 impl RemotePage {
     /// Nothing is there to show yet.
     pub(super) fn has_no_view(&self) -> bool {
         !self.made
+    }
+
+    pub(super) fn unreached(&self) -> bool {
+        self.unreached
     }
 }
 
@@ -174,6 +184,9 @@ impl WebCtl {
         let door = match &place {
             Place::Unread => Ok(None),
             Place::Gone(name) => Err(format!("{name} is not in Settings > Machines any more")),
+            Place::Unsure(name) => Err(format!(
+                "the list of linked computers could not be read, and {name} is not in what is left of it"
+            )),
             Place::Linked(m) => {
                 let who = computer(m);
                 if lock(&self.remote.going).contains(&who) {
@@ -201,12 +214,14 @@ impl WebCtl {
             Ok(door) => (door, None),
             Err(why) => (None, Some((why, false))),
         };
+        let unreached = why.is_some();
         t.failed = why;
         t.remote = Some(RemotePage {
             place,
             door,
             made: false,
             wait: None,
+            unreached,
         });
         self.go_linked(tab, url);
     }
@@ -254,10 +269,13 @@ impl WebCtl {
         let Some(t) = self.tabs.get_mut(&tab) else {
             return out;
         };
-        let wait = t.remote.as_mut().map(|r| &mut r.wait);
-        let Some((_, url)) = wait.and_then(|w| w.take_if(|w| w.0 == token)) else {
+        let Some(r) = t.remote.as_mut() else {
             return out;
         };
+        let Some((_, url)) = r.wait.take_if(|w| w.0 == token) else {
+            return out;
+        };
+        r.unreached = result.is_err();
         match result {
             Ok(()) => {
                 self.show_linked(&tab, &url);
@@ -335,6 +353,7 @@ impl WebCtl {
             t.url.clone_from(&t.committed);
             return nav == Nav::Stop;
         }
+        r.unreached = true;
         t.failed = Some(("it was stopped".to_string(), false));
         true
     }

@@ -6,6 +6,7 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Condvar, Mutex};
 
 use flare_ctl::code;
+use flare_surfaces::agent_job::Op as AgentOp;
 use flare_surfaces::hostproxy::Side;
 use flare_surfaces::store::PanelStore;
 use flare_web::fake::Call;
@@ -13,7 +14,7 @@ use flare_web::remote::Computer;
 use flare_web::{Nav, WebEvent};
 use serde_json::Value;
 
-use super::web_tests::{Slot, app_in, app_op, ask, fake, finish, open_op, with_fake};
+use super::web_tests::{Slot, agent_op, app_in, app_op, ask, fake, finish, open_op, with_fake};
 use super::*;
 use crate::ctl_app::{CtlOp, NavTo};
 use crate::host_tunnels::{DoorOpener, Times, computer};
@@ -106,7 +107,7 @@ impl Case {
         let door = Arc::<Door>::default();
         let times = Times {
             keep: Duration::from_millis(50),
-            rest: Duration::ZERO,
+            ..Times::default()
         };
         f.ctl
             .borrow_mut()
@@ -265,13 +266,43 @@ fn a_failed_ssh_is_said_in_its_own_words_and_reload_tries_again() {
     );
     assert!(!c.f.h.comp.get_panel_web_loading());
     let e = rx.try_recv().unwrap().unwrap_err();
-    assert!(e.message.contains("no route"), "{e:?}");
+    let said = "the page could not be shown: the tunnel did not open: no route";
+    assert_eq!(e.message, said);
+    // A later call is told the same: the web view is not at fault.
+    let look = agent_op(&a, AgentOp::Look { picture: false });
+    let rx = ask(&c.f, look, Duration::from_secs(5));
+    c.f.pump();
+    assert_eq!(rx.try_recv().unwrap().unwrap_err().message, said);
     assert!(c.page(&a).is_none());
     *c.door.fails.lock().unwrap() = None;
     c.f.ctl.borrow_mut().web_nav(Nav::Reload);
     c.wait_page(&a);
     assert_eq!(c.note(), "");
     assert!(c.never_own());
+}
+
+/// The ssh takes its time: the panel says at once where it goes, also over a page that is there.
+#[test]
+fn a_page_that_is_there_shows_that_the_next_one_waits_for_ssh() {
+    let c = Case::new();
+    c.list(&[machine("studio", "KeyA")]);
+    let a = c.tab("studio");
+    let _rx = c.open(&a, PUBLIC);
+    c.wait_page(&a);
+    finish(&fake(&c.slot), &a, PUBLIC, true);
+    c.f.pump();
+    assert!(!c.f.h.comp.get_panel_web_loading());
+    c.door.hold(true);
+    c.f.ctl.borrow_mut().open_web_link(&a, OWN);
+    assert!(c.f.h.comp.get_panel_web_loading());
+    assert_eq!(c.f.h.comp.get_panel_web_url().as_str(), OWN);
+    c.door.hold(false);
+    c.f.pump_until("the page", |_| {
+        let calls = fake(&c.slot).calls();
+        calls
+            .iter()
+            .any(|x| matches!(x, Call::Navigate(t, u) if *t == a && u == OWN))
+    });
 }
 
 /// An app's view that is on the screen must not stay over a page that waits, or over the line that says why there is none.
@@ -469,7 +500,12 @@ fn a_removed_computer_loses_its_pages_its_ssh_and_its_folders() {
     // The tab is still there: a page asked for in it is a line, in no browser.
     let calls = c.slot.borrow().as_ref().unwrap().calls().len();
     let rx = c.open(&a, OWN);
-    assert_eq!(rx.try_recv().unwrap().unwrap_err().code, code::UNAVAILABLE);
+    let e = rx.try_recv().unwrap().unwrap_err();
+    assert_eq!(e.code, code::UNAVAILABLE);
+    assert_eq!(
+        e.message,
+        "the page could not be shown: The studio is not in Settings > Machines any more"
+    );
     assert!(
         c.note().ends_with("is not in Settings > Machines any more"),
         "{}",
@@ -644,6 +680,57 @@ fn a_saved_page_of_a_computer_that_changed_or_went_is_not_opened() {
     }
 }
 
+/// A list that is broken, blank or not there says of nobody that they were removed: the page is kept for a better one.
+#[test]
+fn a_saved_page_is_kept_when_the_list_cannot_be_read() {
+    let (studio, office) = (machine("studio", "KeyA"), machine("office", "KeyB"));
+    let good = machines_json(&[studio.clone(), office.clone()]);
+    let half = good.replace(r#""id":"studio""#, r#""id":7"#);
+    let half = half.replace(r#""id": "studio""#, r#""id": 7"#);
+    assert_ne!(half, good);
+    for broken in [None, Some(""), Some("{"), Some(half.as_str())] {
+        let dir = tempfile::tempdir().unwrap();
+        let (file, list) = (
+            dir.path().join("panels.json"),
+            dir.path().join("machines.json"),
+        );
+        let both = [Some("studio"), Some("office")];
+        let (c, ids) = next_run(&file, &both, &[studio.clone(), office.clone()]);
+        for id in &ids {
+            c.front(id);
+            let _rx = c.open(id, PUBLIC);
+            c.wait_page(id);
+        }
+        c.f.ctl.borrow_mut().panels.flush();
+
+        if let Some(text) = broken {
+            std::fs::write(&list, text).unwrap();
+        }
+        let (c, ids) = next_run(&file, &both, &[]);
+        c.f.ctl.borrow_mut().on_msg(machines_at_start(&list));
+        c.front(&ids[0]);
+        assert!(c.note().contains("could not be read"), "{}", c.note());
+        assert!(!c.f.h.comp.get_panel_web_loading());
+        assert!(c.page(&ids[0]).is_none());
+        if broken == Some(half.as_str()) {
+            c.front(&ids[1]);
+            c.wait_page(&ids[1]);
+        }
+        assert!(c.never_own());
+        c.f.ctl.borrow_mut().refresh();
+        c.f.ctl.borrow_mut().panels.flush();
+
+        std::fs::write(&list, &good).unwrap();
+        let (c, ids) = next_run(&file, &both, &[]);
+        c.f.ctl.borrow_mut().on_msg(machines_at_start(&list));
+        for (id, m) in ids.iter().zip([&studio, &office]) {
+            c.front(id);
+            c.wait_page(id);
+            assert_eq!(c.page(id).unwrap().0, Some((name_of(m), Side::Public)));
+        }
+    }
+}
+
 #[test]
 fn an_older_files_tunnel_page_is_not_brought_back_on_a_remote_tab() {
     let dir = tempfile::tempdir().unwrap();
@@ -730,6 +817,50 @@ fn nothing_of_a_remote_tab_goes_to_the_persons_browser_by_itself() {
     let e = c.f.ctl.borrow_mut().ctl_fill_page(&a).unwrap_err();
     assert_eq!(e.code, code::FORBIDDEN);
     assert!(c.never_own());
+}
+
+/// Nobody is signed in to the computer's own page in the person's browser, which would look for it on this computer.
+#[test]
+fn a_link_to_the_computers_own_sign_in_page_opens_in_the_panel() {
+    let c = Case::new();
+    c.list(&[machine("studio", "KeyA")]);
+    let a = c.tab("studio");
+    let urls = || c.f.log.borrow().urls.clone();
+    for own in [
+        "http://localhost:3000/login",
+        "http://auth.localhost:3000/",
+        "http://127.0.0.1:3000/oauth/start",
+    ] {
+        c.f.ctl.borrow_mut().open_web_link(&a, own);
+        c.f.pump_until("the page", |_| {
+            let calls = fake_calls(&c.slot);
+            calls.iter().any(|x| match x {
+                Call::OpenRemote { url, .. } | Call::Navigate(_, url) => url == own,
+                _ => false,
+            })
+        });
+        assert!(urls().is_empty(), "{:?}", urls());
+    }
+    // A public site's sign-in is the person's own browser's still, and so is this one with the switch off.
+    let public = "https://site.example/login?redirect_uri=http://localhost:3000/";
+    c.f.ctl.borrow_mut().open_web_link(&a, public);
+    assert_eq!(urls(), [public]);
+    assert!(c.never_own());
+    let (f, _h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let mut ctl = f.ctl.borrow_mut();
+    ctl.on_msg(UiMsg::Machines(vec![machine("studio", "KeyA")]));
+    let tab = ctl.open_remote("studio", FOLDER, None, true);
+    ctl.open_web_link(&tab, "http://localhost:3000/login");
+    assert_eq!(f.log.borrow().urls, ["http://localhost:3000/login"]);
+    assert!(slot.borrow().is_none());
+}
+
+fn fake_calls(slot: &Slot) -> Vec<Call> {
+    slot.borrow()
+        .as_ref()
+        .map(|b| b.calls())
+        .unwrap_or_default()
 }
 
 #[test]

@@ -9,7 +9,7 @@ use flare_surfaces::hostproxy::Side;
 use flare_web::remote::{Computer, waste};
 
 use crate::host_tunnels::computer;
-use crate::machines::{Machine, list_lock, load_machines};
+use crate::machines::{Machine, list_lock, sure_machines};
 
 /// Remote tabs use the linked computer's browser. Off until the owner decides on two points: the door that ssh opens on
 /// this PC's loopback answers any program here while a page is open, and passkeys.
@@ -41,18 +41,16 @@ pub struct Folders {
 }
 
 impl Folders {
-    /// BLOCKING. The computers in the list; None when it cannot be read whole or is not there: then nobody knows what may
-    /// go, and nothing does.
+    /// BLOCKING. The computers in the list; None when it cannot be read whole, is blank or is not there: then nobody knows
+    /// what may go, and nothing does.
     fn listed(&self) -> Option<HashSet<Computer>> {
         let _one = list_lock();
-        // sync-ok: a worker's call
-        if !std::fs::exists(&self.machines).unwrap_or(false) {
-            return None;
-        }
-        match load_machines(&self.machines) {
+        match sure_machines(&self.machines) {
             Ok(list) => Some(list.iter().map(name_of).collect()),
             Err(e) => {
-                log::warn!("no browser folder of a linked computer is deleted: {e}");
+                log::warn!(
+                    "no browser folder of a linked computer is deleted, machines.json does not say whose: {e}"
+                );
                 None
             }
         }
@@ -276,11 +274,18 @@ mod tests {
             p.fill(&f);
         }
         let all_there = || p.of(&studio).iter().all(|f| f.exists());
-        for text in ["{", "{}", r#"{"machines":[{"id":7}]}"#] {
+        for text in [
+            "",
+            " \n",
+            "\u{feff}",
+            "{",
+            "{}",
+            r#"{"machines":[{"id":7}]}"#,
+        ] {
             std::fs::write(&p.folders.machines, text).unwrap();
             p.folders.sweep();
             p.folders.delete(&[computer(&studio)], Duration::ZERO);
-            assert!(all_there(), "{text}");
+            assert!(all_there(), "{text:?}");
         }
         std::fs::remove_file(&p.folders.machines).unwrap();
         p.folders.sweep();

@@ -13209,8 +13209,10 @@ sync; so the Preview chip, a clicked link, the address bar, a new panel, the age
 and one whose browser died all take it. Addresses stay as they are (`localhost:5173`), and there is no tunnel for a port.
 Two tabs of one computer share its browsers, two computers do not. When the list of computers is not read yet, the page
 waits; when its computer is not in the list any more, the panel says so. A link that the panel cannot take is a line there,
-not a page in the person's own browser. A link that Flare keeps out of the panel, such as a sign-in (`panel_address`),
-still goes to the person's own browser. Held by `a_remote_tabs_page_is_its_computers_and_waits_for_ssh`,
+not a page in the person's own browser. A public link that Flare keeps out of the panel, such as a sign-in
+(`panel_address`), still goes to the person's own browser. The computer's own sign-in page does not
+(`http://localhost:3000/login`): nobody is signed in to it elsewhere. Held by
+`a_link_to_the_computers_own_sign_in_page_opens_in_the_panel`, `a_remote_tabs_link_to_its_own_sign_in_page_is_sent_on`, `a_remote_tabs_page_is_its_computers_and_waits_for_ssh`,
 `with_the_computers_browser_a_preview_chip_opens_its_own_address_and_no_tunnel`,
 `the_agents_navigate_of_a_remote_tab_behind_is_the_computers_too`,
 `a_page_whose_browser_died_comes_back_in_the_same_computers_browser`, `a_page_waits_until_the_computers_are_read`,
@@ -13221,23 +13223,33 @@ a real ssh to a real computer.
 2223. **A page of the computer waits for ssh off the window's thread, and the answer counts only for the page that is still
 wanted.** A worker opens it. The answer names the tab and the wait, so a tab or a panel that closed, another address, a
 Stop or another computer meanwhile opens nothing, and an ssh that came up for no page ends at once. A failed start is the
-panel's line in ssh's own words, and Reload tries again. A public page waits for nothing. Held by
+panel's line in ssh's own words, and Reload tries again at once: the 5 s without a new try (`Times::rest`) are for the
+connections of a page that is open. A caller on the control channel reads "the page could not be shown" with the same
+words, not that the web view failed. While it waits the panel shows the new address and that it loads, also over a page
+that was there. A public page waits for nothing. On Windows the ssh is in a job that ends with Flare's process, so a quit
+while it still logs in leaves none behind; Preview's tunnel (rule 1213) starts the same way. Held by
+`a_page_that_is_there_shows_that_the_next_one_waits_for_ssh`, `a_quit_while_ssh_logs_in_leaves_no_ssh_behind`,
+`a_tunnels_ssh_runs_until_the_tunnel_is_dropped`,
+`a_failed_start_is_tried_again_at_once_for_a_page_and_not_for_a_connection`,
 `a_remote_tabs_page_is_its_computers_and_waits_for_ssh`, `a_failed_ssh_is_said_in_its_own_words_and_reload_tries_again`,
 `a_tab_or_a_panel_closed_while_ssh_starts_opens_nothing`, `the_page_asked_for_last_is_the_one_that_opens` and
-`flares_end_ends_every_ssh`. Not held by a test: an ssh that fails after the page is open; the browser shows its own error
+`flares_end_ends_every_ssh`. Not done: on a Mac a quit while Preview's ssh still logs in can leave that ssh running, as
+before. Not held by a test: an ssh that fails after the page is open; the browser shows its own error
 page then. A plugin's page or an app that was in the panel leaves the screen at once, not when ssh is up: held by
 `an_app_on_a_remote_tab_leaves_the_screen_when_a_page_is_asked_for`.
 
 2224. **A saved panel names its computer.** With the switch on, `panels.json` is version 2: each tab says its computer's id,
 and a web page also the key that `host_tunnels::computer` gives. A tab takes an entry only when the folder and the computer
 both fit, so a local and a remote tab with the same folder text keep their own pages. A page whose computer is gone or has
-another key is opened nowhere. The page's kind is `remote-web`, a word that an older Flare does not know: it drops that one
+another key is opened nowhere. When `machines.json` is broken, blank or not there at the start (`sure_machines`), a
+computer that is not in what was read is not taken as gone: the panel says that the list could not be read, and the page
+stays saved for a start that can read it. The page's kind is `remote-web`, a word that an older Flare does not know: it drops that one
 panel and never opens the page as a local one. A version 1 file still loads; its `localhost` page on a remote tab was a
 tunnel's port on this PC and does not come back. With the switch off such a page stays closed. Held by
 `a_linked_computers_page_keeps_its_computer_and_an_older_flare_drops_it`,
 `a_web_page_whose_computer_does_not_fit_its_kind_is_dropped`, `a_tab_takes_only_an_entry_of_its_own_computer` (`store.rs`),
 `a_local_and_a_remote_tab_with_one_folder_keep_their_own_pages_over_a_restart`,
-`a_saved_page_of_a_computer_that_changed_or_went_is_not_opened`,
+`a_saved_page_of_a_computer_that_changed_or_went_is_not_opened`, `a_saved_page_is_kept_when_the_list_cannot_be_read`,
 `an_older_files_tunnel_page_is_not_brought_back_on_a_remote_tab` and
 `with_the_switch_off_a_computers_saved_page_stays_closed`. Not held by a test: an older Flare itself reading the file (the
 test holds that its reader has no such word).
@@ -13249,7 +13261,7 @@ It is tried for 90 s, and what is left goes at the next start. The same computer
 added again meanwhile waits for that with a line in the panel, and then has the same proxies as before: the browser that
 Flare kept (rule 1788) knows only their ports. Only a real folder (no link to one) whose name is exactly
 one that `Computer::folder` makes, or that name while it is deleted, goes, and only when the strict read of `machines.json`
-worked and does not have the computer: a file that is broken or not there deletes nothing. Held by
+worked and does not have the computer: a file that is broken, blank or not there deletes nothing. Held by
 `a_removed_computer_loses_its_pages_its_ssh_and_its_folders`, `the_same_name_with_another_key_is_another_computer`,
 `a_removed_computer_has_no_ssh_and_finds_its_proxies_when_it_is_added_again`, `a_broken_list_deletes_no_folder`,
 `a_computer_added_again_waits_until_its_old_folders_are_gone`, the tests of

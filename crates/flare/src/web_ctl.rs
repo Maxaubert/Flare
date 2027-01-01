@@ -1143,7 +1143,7 @@ impl WebCtl {
             );
         };
         if let Some((why, missing)) = &t.failed {
-            return Some(failed_words(why, *missing, t.lost));
+            return Some(t.failed_words(why, *missing));
         }
         if !t.ready {
             let secs = now.saturating_sub(t.opened_at) / 1000;
@@ -1155,16 +1155,28 @@ impl WebCtl {
     }
 }
 
-/// What a call on a page that failed answers: the runtime's link, or why the page is not there and what brings it back.
-fn failed_words(why: &str, missing: bool, lost: bool) -> String {
-    if missing {
-        format!("the WebView2 Runtime is not installed ({RUNTIME_URL})")
-    } else if why.contains("open_page") {
-        why.to_string()
-    } else if lost {
-        format!("{why}; open_page opens the page again")
-    } else {
-        format!("the web view could not be made: {why}")
+impl TabWeb {
+    /// What a call on a page that failed answers: the runtime's link, or why the page is not there and what brings it
+    /// back.
+    fn failed_words(&self, why: &str, missing: bool) -> String {
+        if missing {
+            format!("the WebView2 Runtime is not installed ({RUNTIME_URL})")
+        } else if why.contains("open_page") {
+            why.to_string()
+        } else if self.lost {
+            format!("{why}; open_page opens the page again")
+        } else {
+            format!("{}: {why}", self.not_shown())
+        }
+    }
+
+    /// What went wrong when a page did not come up: the web view, or the way to a linked computer before it.
+    fn not_shown(&self) -> &'static str {
+        if self.remote.as_ref().is_some_and(|r| r.unreached()) {
+            "the page could not be shown"
+        } else {
+            "the web view could not be made"
+        }
     }
 }
 
@@ -2756,6 +2768,13 @@ impl WebCtl {
         }
     }
 
+    /// What the line of [`WebCtl::failure`] starts with for a call whose page did not come up.
+    pub fn not_shown(&self, tab: &str) -> &'static str {
+        self.tabs
+            .get(tab)
+            .map_or("the web view could not be made", TabWeb::not_shown)
+    }
+
     pub fn failure(&self, tab: &str) -> Option<(String, bool)> {
         self.tabs.get(tab).and_then(|t| t.failed.clone())
     }
@@ -4069,8 +4088,9 @@ impl WebCtl {
         missing_runtime: bool,
     ) {
         self.fail_view(&tab);
-        self.end_agent(&tab, "the web view could not be made");
-        self.end_probe(&tab, "the web view could not be made");
+        let what = self.not_shown(&tab);
+        self.end_agent(&tab, what);
+        self.end_probe(&tab, what);
         if let Some(t) = self.tabs.get_mut(&tab) {
             t.failed = Some((why.clone(), missing_runtime));
             t.lost = false;
@@ -4081,7 +4101,7 @@ impl WebCtl {
                 let msg = if missing_runtime {
                     format!("the WebView2 Runtime is not installed ({RUNTIME_URL})")
                 } else {
-                    format!("the web view could not be made: {why}")
+                    format!("{what}: {why}")
                 };
                 out.push(WebOut::Settle {
                     reply: p.reply,

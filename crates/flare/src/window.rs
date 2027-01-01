@@ -1886,9 +1886,10 @@ fn run_window_with(
             );
             // The + menu and the remote tabs' logos need the machines from the start: read once on a worker.
             let p = Arc::clone(&post);
+            let list = crate::machines::machines_file(&inst.profile.dir);
             let started = std::thread::Builder::new()
                 .name("flare-machines-start".into())
-                .spawn(move || p(crate::appctl::UiMsg::Machines(machines_io.list())));
+                .spawn(move || p(crate::appctl::machines_at_start(&list)));
             if let Err(e) = started {
                 log::warn!("could not read the machines: {e}");
             }
