@@ -152,7 +152,8 @@ Two places show how much of each account's **weekly** limit is used. Neither sho
 
 - **The account menu** (click the Account row on the card): a small ring and the percent used. The plan is on the card's
   row and in Settings.
-- **Settings > Accounts**, column **Weekly limit**: a bar, "26% used" and under it "Resets Sat 14:00".
+- **Settings > Accounts**, column **Weekly limit**: a bar, "26% used" and under it "Resets Sat 14:00" (only the time today, the date from a
+  week ahead: "Resets 8 Jan 03:25").
 
 It is the same number as Weekly on the card: 0% when nothing is used and 100% when all is used.
 It is orange from 70% and red at 100%. An old number is dim, as in the popover (agy's after 6 minutes, because it is asked every 5). Until the first answer the ring or
