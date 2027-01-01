@@ -17,10 +17,10 @@ use crate::web_ctl::{WebMsg, WebMsgBox};
 const PAGE: &str = "https://flare-test.local/index.html";
 const TWO: &str = "https://flare-test.local/two.html";
 
-type Slot = Rc<RefCell<Option<FakeWeb>>>;
+pub(super) type Slot = Rc<RefCell<Option<FakeWeb>>>;
 
 /// Hands the controller a fake browser; the slot holds it once the first web panel makes it.
-fn with_fake(f: &Fx) -> Slot {
+pub(super) fn with_fake(f: &Fx) -> Slot {
     let slot: Slot = Rc::default();
     let keep = slot.clone();
     f.ctl.borrow_mut().set_web_factory(Box::new(move |sink| {
@@ -31,12 +31,16 @@ fn with_fake(f: &Fx) -> Slot {
     slot
 }
 
-fn fake(slot: &Slot) -> FakeWeb {
+pub(super) fn fake(slot: &Slot) -> FakeWeb {
     slot.borrow().clone().expect("the browser was made")
 }
 
 /// Sends a channel op; the answer comes later through the returned receiver when the call waits.
-fn ask(f: &Fx, op: CtlOp, wait: Duration) -> Receiver<Result<Value, flare_ctl::CtlError>> {
+pub(super) fn ask(
+    f: &Fx,
+    op: CtlOp,
+    wait: Duration,
+) -> Receiver<Result<Value, flare_ctl::CtlError>> {
     let (tx, rx) = std::sync::mpsc::channel();
     f.ctl
         .borrow_mut()
@@ -50,7 +54,7 @@ fn ask(f: &Fx, op: CtlOp, wait: Duration) -> Receiver<Result<Value, flare_ctl::C
     rx
 }
 
-fn open_op(tab: &str, url: &str) -> CtlOp {
+pub(super) fn open_op(tab: &str, url: &str) -> CtlOp {
     CtlOp::BrowserOpen {
         agent: true,
         tab: tab.into(),
@@ -59,7 +63,7 @@ fn open_op(tab: &str, url: &str) -> CtlOp {
 }
 
 /// The browser starts a navigation and finishes it (the number is the browser's own, one up each time).
-fn finish(fake: &FakeWeb, tab: &str, url: &str, ok: bool) {
+pub(super) fn finish(fake: &FakeWeb, tab: &str, url: &str, ok: bool) {
     thread_local! {
         static NAV: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     }
@@ -1953,7 +1957,7 @@ use flare_surfaces::agent_job::Op as AgentOp;
 use flare_surfaces::agent_web::{Button, WaitFor};
 use serde_json::json;
 
-fn agent_op(tab: &str, op: AgentOp) -> CtlOp {
+pub(super) fn agent_op(tab: &str, op: AgentOp) -> CtlOp {
     CtlOp::BrowserAgent {
         tab: tab.into(),
         op,
@@ -3785,7 +3789,7 @@ fn a_job_cancelled_before_the_window_took_it_up_never_starts() {
 use flare_surfaces::app::{self, AppSpec};
 
 /// An app written into a folder of this test's own, with the controller told where the apps live.
-fn app_in(f: &Fx, seq: u64) -> (AppSpec, std::path::PathBuf) {
+pub(super) fn app_in(f: &Fx, seq: u64) -> (AppSpec, std::path::PathBuf) {
     let root = f.dir.path().join("apps");
     f.ctl.borrow_mut().set_apps_root(root.clone());
     let page = app::wrap_html("<p id=hi>hello</p>", false);
@@ -3793,7 +3797,7 @@ fn app_in(f: &Fx, seq: u64) -> (AppSpec, std::path::PathBuf) {
     (spec, root)
 }
 
-fn app_op(tab: &str, spec: &AppSpec, title: &str, diagram: bool) -> CtlOp {
+pub(super) fn app_op(tab: &str, spec: &AppSpec, title: &str, diagram: bool) -> CtlOp {
     CtlOp::ShowApp {
         tab: tab.into(),
         spec: spec.clone(),

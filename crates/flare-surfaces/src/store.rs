@@ -21,14 +21,44 @@ use std::time::Duration;
 
 /// The file's format version.
 pub const VERSION: u32 = 1;
+/// The version of a file that says which computer each tab is on ([`TabHome`]).
+const HOMES_VERSION: u32 = 2;
+/// The kind a linked computer's web page is written with. A Flare from before it does not know the word and drops that
+/// one panel, so it never opens the page in the person's own browser.
+const REMOTE_WEB: &str = "remote-web";
 /// Most tabs kept (the same limit as `tabs.json`).
 pub const MAX_TABS: usize = 50;
 
-/// One tab as saved: its folder and the panel it had.
+/// The computer a saved tab is on: two tabs on two computers can have the same folder text.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum TabHome {
+    /// The file does not say: an older one, or web pages of remote tabs are not that computer's own yet.
+    #[default]
+    Unsaid,
+    /// This computer.
+    Here,
+    /// The linked computer `id` of `machines.json`. `who` is its key (or its ssh target) when the panel is a web page of
+    /// it: the same id can be another computer later. A web page with no `who` is not written.
+    Linked { id: String, who: Option<String> },
+}
+
+impl TabHome {
+    /// The saved tab can be a live one on the linked computer `id` (None: on this one).
+    pub fn fits(&self, live: Option<&str>) -> bool {
+        match self {
+            TabHome::Unsaid => true,
+            TabHome::Here => live.is_none(),
+            TabHome::Linked { id, .. } => live == Some(id.as_str()),
+        }
+    }
+}
+
+/// One tab as saved: its folder, the panel it had and the computer it was on.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SavedTabPanel {
     pub cwd: String,
     pub panel: Option<TabPanel>,
+    pub home: TabHome,
 }
 
 /// Reads the file's text. Anything not shaped right is no entries.
@@ -39,23 +69,56 @@ pub fn parse_panels(raw: &str) -> Vec<SavedTabPanel> {
     let Some(list) = v.get("tabs").and_then(Value::as_array) else {
         return Vec::new();
     };
+    let homes = v.get("version").and_then(Value::as_u64) >= Some(u64::from(HOMES_VERSION));
     list.iter()
         .filter_map(|e| {
             let cwd = e.get("cwd")?.as_str()?;
             if cwd.is_empty() {
                 return None;
             }
+            let home = match e.get("computer") {
+                Some(c) => parse_linked(c)?,
+                None if homes => TabHome::Here,
+                None => TabHome::Unsaid,
+            };
+            let linked = matches!(home, TabHome::Linked { .. });
+            let who = matches!(home, TabHome::Linked { who: Some(_), .. });
+            let mut panel = e.get("panel").and_then(parse_panel);
+            // A web page is its own computer's: one of a linked computer is never read as one of this computer, nor the
+            // other way round.
+            let remote = e.pointer("/panel/kind").and_then(Value::as_str) == Some(REMOTE_WEB);
+            if panel.as_ref().is_some_and(|p| p.kind == PanelKind::Web)
+                && (linked != remote || remote != who)
+            {
+                panel = None;
+            }
             Some(SavedTabPanel {
                 cwd: cwd.to_string(),
-                panel: e.get("panel").and_then(parse_panel),
+                panel,
+                home,
             })
         })
         .take(MAX_TABS)
         .collect()
 }
 
+/// The tab's linked computer. One that cannot be read costs the whole entry: it fits no tab for sure.
+fn parse_linked(c: &Value) -> Option<TabHome> {
+    let word = |key: &str| {
+        let w = c.get(key)?.as_str()?;
+        (!w.is_empty()).then(|| w.to_string())
+    };
+    Some(TabHome::Linked {
+        id: word("id")?,
+        who: word("who"),
+    })
+}
+
 fn parse_panel(p: &Value) -> Option<TabPanel> {
-    let kind = PanelKind::parse(p.get("kind")?.as_str()?)?;
+    let kind = match p.get("kind")?.as_str()? {
+        REMOTE_WEB => PanelKind::Web,
+        word => PanelKind::parse(word)?,
+    };
     let target = clean_target(p.get("target")?.as_str()?)?;
     // A bool default-on reads on unless it is the stored false: a panel that was open stays open.
     let open = p.get("open").and_then(Value::as_bool).unwrap_or(true);
@@ -115,13 +178,25 @@ fn page_json(look: PageLook) -> Value {
 
 /// The file's text for these entries.
 pub fn panels_json(tabs: &[SavedTabPanel]) -> String {
+    let homes = tabs.iter().any(|t| t.home != TabHome::Unsaid);
+    let version = if homes { HOMES_VERSION } else { VERSION };
     let tabs: Vec<Value> = tabs
         .iter()
         .take(MAX_TABS)
-        .map(|t| match &t.panel {
-            Some(p) => {
-                let mut panel =
-                    json!({ "kind": p.kind.name(), "target": p.target, "open": p.open });
+        .map(|t| {
+            let mut tab = json!({ "cwd": t.cwd });
+            let mut kind = t.panel.as_ref().map(|p| p.kind.name());
+            if let TabHome::Linked { id, who } = &t.home {
+                tab["computer"] = json!({ "id": id });
+                if kind.as_deref() == Some("web") {
+                    kind = who.is_some().then(|| REMOTE_WEB.into());
+                    if let Some(who) = who {
+                        tab["computer"]["who"] = json!(who);
+                    }
+                }
+            }
+            if let (Some(p), Some(kind)) = (&t.panel, kind) {
+                let mut panel = json!({ "kind": kind, "target": p.target, "open": p.open });
                 if let Some(w) = p.width {
                     // Four places are far finer than a pixel and keep the file stable.
                     panel["width"] = json!((f64::from(w) * 10_000.0).round() / 10_000.0);
@@ -138,12 +213,12 @@ pub fn panels_json(tabs: &[SavedTabPanel]) -> String {
                 if !p.page.is_default() {
                     panel["page"] = page_json(p.page);
                 }
-                json!({ "cwd": t.cwd, "panel": panel })
+                tab["panel"] = panel;
             }
-            None => json!({ "cwd": t.cwd }),
+            tab
         })
         .collect();
-    json!({ "version": VERSION, "tabs": tabs }).to_string()
+    json!({ "version": version, "tabs": tabs }).to_string()
 }
 
 /// True when saving these would write nothing worth keeping: no tab has a panel.
@@ -151,28 +226,30 @@ pub fn is_blank(tabs: &[SavedTabPanel]) -> bool {
     tabs.iter().all(|t| t.panel.is_none())
 }
 
-/// The panel for each live tab, in the strip's order. The saved entries are walked once, in
-/// order: a live tab takes the next saved entry with the same folder, so a tab that was dropped
-/// from the restore (its folder is gone) only skips its entry, and two tabs in one folder keep
-/// their own panels.
-pub fn match_restored(saved: &[SavedTabPanel], live_cwds: &[String]) -> Vec<Option<TabPanel>> {
+/// The saved entry for each live tab, in the strip's order. The saved entries are walked once, in
+/// order: a live tab takes the next saved entry with the same folder whose computer fits it (`fits`, given the live
+/// tab's place), so a tab that was dropped from the restore (its folder is gone) only skips its entry, and two tabs in
+/// one folder keep their own panels.
+pub fn match_restored<'a>(
+    saved: &'a [SavedTabPanel],
+    live_cwds: &[String],
+    fits: impl Fn(usize, &TabHome) -> bool,
+) -> Vec<Option<&'a SavedTabPanel>> {
     let mut at = 0;
     live_cwds
         .iter()
-        .map(|cwd| {
+        .enumerate()
+        .map(|(live, cwd)| {
             let found = saved
                 .iter()
                 .enumerate()
                 .skip(at)
-                .find(|(_, s)| same_folder(&s.cwd, cwd))
+                .find(|(_, s)| same_folder(&s.cwd, cwd) && fits(live, &s.home))
                 .map(|(i, _)| i);
-            match found {
-                Some(i) => {
-                    at = i + 1;
-                    saved[i].panel.clone()
-                }
-                None => None,
-            }
+            found.map(|i| {
+                at = i + 1;
+                &saved[i]
+            })
         })
         .collect()
 }
@@ -272,7 +349,102 @@ mod tests {
         SavedTabPanel {
             cwd: cwd.into(),
             panel: p,
+            home: TabHome::Unsaid,
         }
+    }
+
+    fn matched(saved: &[SavedTabPanel], live: &[String]) -> Vec<Option<TabPanel>> {
+        match_restored(saved, live, |_, _| true)
+            .into_iter()
+            .map(|s| s.and_then(|s| s.panel.clone()))
+            .collect()
+    }
+
+    fn linked(cwd: &str, id: &str, who: Option<&str>, p: TabPanel) -> SavedTabPanel {
+        SavedTabPanel {
+            cwd: cwd.into(),
+            panel: Some(p),
+            home: TabHome::Linked {
+                id: id.into(),
+                who: who.map(str::to_string),
+            },
+        }
+    }
+
+    #[test]
+    fn a_linked_computers_page_keeps_its_computer_and_an_older_flare_drops_it() {
+        let page = || panel(PanelKind::Web, "http://localhost:5173/", true, None);
+        let here = SavedTabPanel {
+            home: TabHome::Here,
+            ..entry("/work", Some(page()))
+        };
+        let files = panel(PanelKind::Files, "files", true, None);
+        let tabs = vec![
+            linked("/work", "studio", Some("key a"), page()),
+            here,
+            linked("/work", "studio", None, files),
+        ];
+        let raw = panels_json(&tabs);
+        assert_eq!(parse_panels(&raw), tabs);
+        assert!(raw.starts_with(r#"{"version":2,"#), "{raw}");
+        // What an older Flare reads is the kind: it knows `web`, not this one, and keeps the tab without a panel.
+        assert_eq!(raw.matches(r#""kind":"web""#).count(), 1, "{raw}");
+        assert_eq!(raw.matches(r#""kind":"remote-web""#).count(), 1, "{raw}");
+        assert!(PanelKind::parse(REMOTE_WEB).is_none());
+        // A page with no computer to name is not written at all.
+        let raw = panels_json(&[linked("/work", "studio", None, page())]);
+        assert!(!raw.contains("localhost"), "{raw}");
+    }
+
+    #[test]
+    fn a_web_page_whose_computer_does_not_fit_its_kind_is_dropped() {
+        for (tab, kind) in [
+            ("", "remote-web"),
+            (r#","computer":{"id":"studio"}"#, "remote-web"),
+            (r#","computer":{"id":"studio","who":""}"#, "remote-web"),
+            (r#","computer":{"id":"studio","who":"key"}"#, "web"),
+        ] {
+            let raw = format!(
+                r#"{{"version":2,"tabs":[{{"cwd":"/work","panel":{{"kind":"{kind}","target":"http://localhost:1/"}}{tab}}}]}}"#
+            );
+            let got = parse_panels(&raw);
+            assert_eq!(got.len(), 1, "{raw}");
+            assert_eq!(got[0].panel, None, "{raw}");
+        }
+        for computer in ["7", "{}", r#"{"id":""}"#, "null"] {
+            let raw =
+                format!(r#"{{"version":2,"tabs":[{{"cwd":"/work","computer":{computer}}}]}}"#);
+            assert!(parse_panels(&raw).is_empty(), "{raw}");
+        }
+    }
+
+    #[test]
+    fn a_tab_takes_only_an_entry_of_its_own_computer() {
+        let p = |t: &str| panel(PanelKind::Text, t, true, None);
+        let saved = [
+            linked("/work", "studio", None, p("studio.txt")),
+            SavedTabPanel {
+                home: TabHome::Here,
+                ..entry("/work", Some(p("here.txt")))
+            },
+            linked("/work", "office", None, p("office.txt")),
+            entry("/work", Some(p("old.txt"))),
+        ];
+        let got = |homes: &[Option<&str>]| -> Vec<String> {
+            let live = vec!["/work".to_string(); homes.len()];
+            match_restored(&saved, &live, |i, h| h.fits(homes[i]))
+                .into_iter()
+                .map(|s| s.map_or_else(String::new, |s| s.panel.as_ref().unwrap().target.clone()))
+                .collect()
+        };
+        assert_eq!(got(&[None, Some("office")]), ["here.txt", "office.txt"]);
+        assert_eq!(got(&[Some("office"), None]), ["office.txt", "old.txt"]);
+        assert_eq!(got(&[Some("studio"), None]), ["studio.txt", "here.txt"]);
+        assert_eq!(
+            got(&[Some("attic")]),
+            ["old.txt"],
+            "a file that says nothing"
+        );
     }
 
     #[test]
@@ -588,7 +760,7 @@ mod tests {
             entry(r"C:\a", p("2.txt")),
         ];
         let live: Vec<String> = [r"C:\a", r"C:\b", r"C:\a"].map(String::from).to_vec();
-        let got = match_restored(&saved, &live);
+        let got = matched(&saved, &live);
         assert_eq!(got[0].as_ref().map(|x| x.target.as_str()), Some("1.txt"));
         assert_eq!(got[1], None);
         assert_eq!(got[2].as_ref().map(|x| x.target.as_str()), Some("2.txt"));
@@ -599,7 +771,7 @@ mod tests {
         let p = |t: &str| Some(panel(PanelKind::Text, t, true, None));
         let saved = vec![entry(r"C:\gone", p("x.txt")), entry(r"C:\b", p("y.txt"))];
         let live = vec![r"C:\b".to_string()];
-        let got = match_restored(&saved, &live);
+        let got = matched(&saved, &live);
         assert_eq!(got[0].as_ref().map(|x| x.target.as_str()), Some("y.txt"));
     }
 
@@ -608,7 +780,7 @@ mod tests {
         let p = Some(panel(PanelKind::Text, "a.txt", true, None));
         let saved = vec![entry(r"C:\a", p)];
         let live = vec![r"C:\z".to_string(), r"C:\a".to_string()];
-        let got = match_restored(&saved, &live);
+        let got = matched(&saved, &live);
         assert_eq!(got[0], None);
         assert!(got[1].is_some());
     }
@@ -617,7 +789,7 @@ mod tests {
     fn folders_compare_without_case_slashes_or_a_trailing_slash() {
         let p = Some(panel(PanelKind::Text, "a.txt", true, None));
         let saved = vec![entry(r"C:\Work\", p)];
-        let got = match_restored(&saved, &["c:/work".to_string()]);
+        let got = matched(&saved, &["c:/work".to_string()]);
         assert!(got[0].is_some());
     }
 

@@ -74,7 +74,7 @@ pub const INVENTORY: &[(&str, &str)] = &[
     // for a page's own CONNECT, and the address check builds an `https://` address from the host to parse it.
     ("flare-surfaces/src/netproxy.rs", "Web panel"),
     ("flare-surfaces/src/net.rs", "Web panel"),
-    // The proxy of a linked computer's browser (nothing uses it yet): on 127.0.0.1 only, it connects to a checked public
+    // The proxy of a linked computer's browser: on 127.0.0.1 only, it connects to a checked public
     // address a page asked for, or to the user's own ssh on this machine's loopback. Its own look for a neighbour's
     // network sends nothing.
     ("flare-surfaces/src/hostproxy.rs", "Remote sessions"),

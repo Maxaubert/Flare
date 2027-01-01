@@ -4166,6 +4166,48 @@ mod flow {
         w.h.comp.invoke_preview_chip_clicked();
         steps_until(&w, "a second try", |_| failed.load(Ordering::SeqCst) == 2);
     }
+
+    /// Rule 2222: with the computer's own browser the chip opens the address as printed there, and no tunnel for a port.
+    #[test]
+    fn with_the_computers_browser_a_preview_chip_opens_its_own_address_and_no_tunnel() {
+        use crate::host_tunnels::Times;
+        use crate::remote_tunnel::Tunnel;
+        let w = Wx::new(1.0);
+        let slot: Rc<RefCell<Option<flare_web::fake::FakeWeb>>> = Rc::default();
+        {
+            let keep = slot.clone();
+            let mut c = w.ctl.borrow_mut();
+            c.set_web_factory(Box::new(move |sink| {
+                let fake = flare_web::fake::FakeWeb::new(sink);
+                *keep.borrow_mut() = Some(fake.clone());
+                Box::new(fake)
+            }));
+            c.turn_remote_browsers_on(
+                Arc::new(|_| Ok(Tunnel::new(1, Box::new(|| {})))),
+                None,
+                Times::default(),
+            );
+            c.set_tunnel_opener(Arc::new(|_: &crate::remote_tunnel::TunnelAsk| {
+                panic!("no tunnel for a port")
+            }));
+            c.on_msg(UiMsg::Machines(vec![mac_mini()]));
+        }
+        let (id, _live) = remote_in_front(&w);
+        let io = w.remote.made()[0].1.clone();
+        io.push_output(b"  Local:   http://localhost:5173/app\r\n");
+        steps_until(&w, "the chip", |w| {
+            w.h.comp.get_preview_chip_label() == "localhost:5173"
+        });
+        w.h.comp.invoke_preview_chip_clicked();
+        let view = || slot.borrow().as_ref()?.view(&flare_web::Slot::panel(&id));
+        steps_until(&w, "the page", |_| view().is_some());
+        let view = view().unwrap();
+        assert_eq!(view.url, "http://localhost:5173/");
+        assert!(view.remote.is_some(), "the computer's browser");
+        assert!(w.ctl.borrow().remote_tunnels().is_empty());
+        assert_eq!(w.h.comp.get_preview_chip_label(), "", "the panel shows it");
+    }
+
     /// Rule 1214: a tunnel whose ssh ended on its own (the link to the host died) is never used again. With no new
     /// output on the tab, the timer drops it: the chip shows again, and its click opens a new tunnel at a new port
     /// rather than the dead one's.

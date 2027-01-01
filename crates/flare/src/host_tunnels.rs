@@ -4,13 +4,10 @@
 //!
 //! The proxies start with the computer's first page and keep their ports while Flare runs. The ssh is `ssh -D`
 //! (`remote_tunnel::open_door`), one for every port of that computer: one tunnel for each port would start a login for
-//! each port that a page tries. It opens with the first connection that needs it, or with [`HostPage::open`], where a
+//! each port that a page tries. It opens with the first connection that needs it, or with [`HostPage::opener`], where a
 //! failure is said in ssh's words; it is opened again when it ended on its own, and closed [`Times::keep`] after the
-//! computer's last page closed. After a failed start the same words are the answer for [`Times::rest`], with no new
-//! try. Everyone who asks while it starts waits for that one start, on a thread of their own, never the window's.
-
-// Built and tested before the browser that will use it (docs: the remote browser plan, step 1).
-#![cfg_attr(not(test), allow(dead_code))]
+//! computer's last page closed. After a failed start the same words are the answer to every connection for
+//! [`Times::rest`], with no new try; a page that is opened, or reloaded, tries at once. Everyone who asks while it starts waits for that one start, on a thread of their own, never the window's.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
@@ -29,7 +26,7 @@ pub type DoorOpener = Arc<dyn Fn(&Machine) -> Result<Tunnel, String> + Send + Sy
 pub struct Times {
     /// How long ssh stays after the last page of its computer closed.
     pub keep: Duration,
-    /// How long a failed start is the answer before the next try.
+    /// How long a failed start is the answer to a page's connections before the next try.
     pub rest: Duration,
 }
 
@@ -65,9 +62,20 @@ struct State {
     /// The computer as `machines.json` had it when its last page opened (its address can change).
     machine: Machine,
     pages: usize,
+    /// The computer was removed: its ssh ends with its last page, with no wait.
+    gone: bool,
     /// When the last page closed.
     empty_since: Instant,
     ssh: Ssh,
+}
+
+impl State {
+    /// A start that still runs ends itself when no page is open (`Host::door`).
+    fn end_if_gone(&mut self) {
+        if self.gone && self.pages == 0 && !matches!(self.ssh, Ssh::Starting) {
+            self.ssh = Ssh::Down;
+        }
+    }
 }
 
 enum Ssh {
@@ -112,8 +120,24 @@ impl HostTunnels {
             let mut s = host.lock();
             s.machine = machine.clone();
             s.pages += 1;
+            s.gone = false;
         }
         Ok(HostPage { host })
+    }
+
+    /// The computer `key` ([`computer`]) was removed: its ssh ends when its last page closes, now when none is open.
+    /// Its proxies stay: when it is added again, its browser can be one that was kept, which knows only their ports.
+    pub fn forget(&mut self, key: &(String, String)) {
+        if let Some(host) = self.hosts.get(key) {
+            let mut s = host.lock();
+            s.gone = true;
+            s.end_if_gone();
+        }
+    }
+
+    /// Flare closes.
+    pub fn clear(&mut self) {
+        self.hosts.clear();
     }
 }
 
@@ -131,9 +155,18 @@ impl HostPage {
         }
     }
 
-    /// BLOCKING (an ssh login): opens the ssh when it is not up. A worker's call.
-    pub fn open(&self) -> Result<(), String> {
-        self.host.door().map(drop)
+    /// What opens the ssh when it is not up. BLOCKING (an ssh login): a worker's call. It counts as no page: once the
+    /// page is closed it starts nothing. It is asked for by hand, so a start that failed before it is tried again.
+    pub fn opener(&self) -> impl FnOnce() -> Result<(), String> + Send + 'static {
+        let host = Arc::clone(&self.host);
+        move || {
+            let mut s = host.lock();
+            if matches!(s.ssh, Ssh::Failed(..)) {
+                s.ssh = Ssh::Down;
+            }
+            drop(s);
+            host.door().map(drop)
+        }
     }
 }
 
@@ -145,6 +178,7 @@ impl Drop for HostPage {
             return;
         }
         s.empty_since = Instant::now();
+        s.end_if_gone();
         drop(s);
         let (host, keep) = (Arc::downgrade(&self.host), self.host.times.keep);
         let _ = std::thread::Builder::new()
@@ -191,6 +225,7 @@ impl Host {
             state: Mutex::new(State {
                 machine: machine.clone(),
                 pages: 0,
+                gone: false,
                 empty_since: Instant::now(),
                 ssh: Ssh::Down,
             }),
@@ -281,6 +316,12 @@ mod tests {
     use std::io::{Read, Write};
     use std::net::{Ipv4Addr, TcpListener, TcpStream};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    impl HostPage {
+        fn open(&self) -> Result<(), String> {
+            self.opener()()
+        }
+    }
 
     fn studio() -> Machine {
         Machine {
@@ -484,22 +525,56 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_start_is_said_and_not_tried_again_at_once() {
+    fn a_removed_computer_has_no_ssh_and_finds_its_proxies_when_it_is_added_again() {
+        let ssh = Arc::new(Ssh::default());
+        let long = Times {
+            keep: Duration::from_secs(600),
+            ..times()
+        };
+        let mut t = HostTunnels::new(ssh.opener(), long);
+        let key = computer(&studio());
+        let a = t.page(&studio()).unwrap();
+        let ports = |p: &HostPage| [Side::Host, Side::Public].map(|s| p.proxy(s).port);
+        let before = ports(&a);
+        a.open().unwrap();
+        // Its page closes before or after the removal: the ssh ends with both, at once.
+        drop(a);
+        assert_eq!(ssh.count(), (1, 0), "kept a while");
+        t.forget(&key);
+        assert_eq!(ssh.count(), (1, 1));
+        let b = t.page(&studio()).unwrap();
+        assert_eq!(ports(&b), before);
+        b.open().unwrap();
+        t.forget(&key);
+        assert_eq!(ssh.count(), (2, 1), "a page is open");
+        drop(b);
+        assert_eq!(ssh.count(), (2, 2));
+        // Added again it is a computer like any other.
+        let c = t.page(&studio()).unwrap();
+        c.open().unwrap();
+        drop(c);
+        assert_eq!(ssh.count(), (3, 2), "kept a while");
+    }
+
+    #[test]
+    fn a_failed_start_is_tried_again_at_once_for_a_page_and_not_for_a_connection() {
         let (mut t, ssh) = tunnels();
         let a = t.page(&studio()).unwrap();
         ssh.fails.store(true, Ordering::SeqCst);
         let why = a.open().unwrap_err();
         assert!(why.contains("no route"), "{why}");
-        ssh.fails.store(false, Ordering::SeqCst);
         assert_eq!(
-            a.open().unwrap_err(),
+            a.host.door().unwrap_err(),
             why,
             "the same words, with no new try"
         );
         assert_eq!(ssh.count(), (1, 0));
         std::thread::sleep(times().rest * 2);
+        a.host.door().unwrap_err();
+        assert_eq!(ssh.count(), (2, 0), "the rest is over");
+        ssh.fails.store(false, Ordering::SeqCst);
         a.open().unwrap();
-        assert_eq!(ssh.count(), (2, 0));
+        assert_eq!(ssh.count(), (3, 0), "a page waits for no rest");
     }
 
     /// The proxy asks from a thread with a small stack; a start has a whole one, and one that panics is a failed one.

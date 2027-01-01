@@ -192,9 +192,20 @@ impl AppCtl {
         }
     }
 
+    /// `launcher::open_in` for the front tab's panel. None too for a page that only its linked computer has: the
+    /// person's own browser would look for it on this one.
+    fn open_in(&self, snap: Option<&crate::panel_ctl::PanelSnap>) -> Option<OpenIn> {
+        launcher::open_in(snap).filter(|o| match o {
+            OpenIn::Url(url) => !self
+                .front_id()
+                .is_some_and(|t| self.web.only_there(&t, url)),
+            OpenIn::File { .. } => true,
+        })
+    }
+
     /// The panel header's "Open in" words for the front tab's open panel ("" hides the button).
     fn sync_open_in(&mut self, app: &AppWindow, snap: Option<&crate::panel_ctl::PanelSnap>) {
-        let Some(o) = launcher::open_in(snap) else {
+        let Some(o) = self.open_in(snap) else {
             app.set_panel_open_in("".into());
             app.set_panel_open_in_short("".into());
             return;
@@ -506,7 +517,7 @@ impl AppCtl {
     pub(super) fn panel_open_in(&mut self) {
         let Some(tab) = self.front_id() else { return };
         let snap = self.panels.snap(&tab);
-        match launcher::open_in(snap.as_ref()) {
+        match self.open_in(snap.as_ref()) {
             Some(OpenIn::Url(url)) => (self.deps.open_url)(&url),
             Some(OpenIn::File { path, reveal }) => {
                 let openers = Arc::clone(&self.deps.term.openers);
@@ -546,7 +557,7 @@ impl AppCtl {
         tab: &str,
     ) -> Vec<(crate::menus_ui::MenuRowData, String)> {
         let snap = self.panels.snap(tab);
-        let open_in = matches!(launcher::open_in(snap.as_ref()), Some(OpenIn::Url(_)));
+        let open_in = matches!(self.open_in(snap.as_ref()), Some(OpenIn::Url(_)));
         let draw = (self.draw_arrow_offered(tab) && app.get_panel_draw_visible())
             .then(|| self.web.drawing(tab));
         let look = self.panels.page_look(tab);
@@ -578,7 +589,7 @@ impl AppCtl {
         match action {
             // Only a web address goes out, as from "Open in" (rule 1388).
             WEB_MORE_OPEN => {
-                if let Some(OpenIn::Url(url)) = launcher::open_in(self.panels.snap(tab).as_ref()) {
+                if let Some(OpenIn::Url(url)) = self.open_in(self.panels.snap(tab).as_ref()) {
                     (self.deps.open_url)(&url);
                 }
             }
