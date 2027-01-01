@@ -23,7 +23,7 @@ use flare_surfaces::mdview::{self, MdView};
 use flare_surfaces::page_look::PageLook;
 use flare_surfaces::preview::{self, Cut, Decoded, LINES_MAX, Reason, TEXT_CAP};
 use flare_surfaces::state::{TabPanel, TabPanels};
-use flare_surfaces::store::{PanelStore, SavedTabPanel, is_blank, match_restored};
+use flare_surfaces::store::{PanelStore, SavedTabPanel, TabHome, is_blank, match_restored};
 use slint::{Global, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
 
 use crate::appctl::{Post, UiMsg};
@@ -289,6 +289,11 @@ pub struct PanelCtl {
     store: Option<Arc<PanelStore>>,
     /// The entries the file held at start, until the restore gives them to the tabs.
     boot: Vec<SavedTabPanel>,
+    /// The linked computer (its id) of each remote tab, while a remote tab's web page is that computer's own
+    /// (`remote_browser::on`); None while it is not, and the file says nothing of computers then.
+    homes: Option<HashMap<String, String>>,
+    /// Whose page each remote tab's web panel holds (`host_tunnels::computer`), open or closed.
+    page_homes: HashMap<String, (String, String)>,
     /// What was last handed to the store (None: nothing yet, so a session with no panels writes
     /// no file).
     saved: Option<Vec<SavedTabPanel>>,
@@ -439,6 +444,8 @@ impl PanelCtl {
             inline_seq: 0,
             store: None,
             boot: Vec::new(),
+            homes: None,
+            page_homes: HashMap::new(),
             saved: None,
             file_had_panels: false,
             shown: None,
@@ -585,20 +592,63 @@ impl PanelCtl {
     /// The restore has made the tabs: each takes the panel its folder and place in the strip name.
     pub fn restore(&mut self, tabs: &[(String, String)]) {
         let cwds: Vec<String> = tabs.iter().map(|t| t.1.clone()).collect();
-        let found = match_restored(&self.boot, &cwds);
-        self.boot.clear();
-        for ((id, _), panel) in tabs.iter().zip(found) {
+        let boot = std::mem::take(&mut self.boot);
+        let found = match_restored(&boot, &cwds, |i, home| {
+            (self.homes.as_ref()).is_none_or(|h| home.fits(h.get(&tabs[i].0).map(String::as_str)))
+        });
+        for ((id, _), saved) in tabs.iter().zip(found) {
             // A restored target is checked as a click's is: the file is anyone's to edit.
-            if let Some(p) = panel
+            if let Some(saved) = saved
+                && let Some(p) = saved.panel.clone()
                 && (!self.built(&p.kind) || target_ok(&p.kind, &p.target))
                 && !app::is_app_url(&p.target)
                 && !flare_surfaces::modview::is_mod_url(&p.target)
+                && (p.kind != PanelKind::Web || self.page_comes_back(id, &saved.home, &p.target))
             {
                 self.panels.restore(id, p);
             }
         }
         // What was read is what is on disk: the first persist writes only a real change.
         self.saved = None;
+    }
+
+    /// A saved web page may be shown on `tab` again. One of a linked computer is never shown in the person's own browser,
+    /// and a remote tab's `localhost` address from before its pages were the computer's own was a tunnel's port here,
+    /// which leads nowhere now.
+    fn page_comes_back(&mut self, tab: &str, home: &TabHome, target: &str) -> bool {
+        use flare_surfaces::hostproxy::Side;
+        let remote = self.homes.as_ref().is_some_and(|h| h.contains_key(tab));
+        match home {
+            TabHome::Linked { id, who } => {
+                let Some(who) = who.clone().filter(|_| remote) else {
+                    return false;
+                };
+                self.page_homes.insert(tab.to_string(), (id.clone(), who));
+                true
+            }
+            TabHome::Here | TabHome::Unsaid => !remote || Side::of(target) != Some(Side::Host),
+        }
+    }
+
+    /// The linked computer of each remote tab (None while the switch is off): set before a restore and a persist.
+    pub fn set_homes(&mut self, homes: Option<HashMap<String, String>>) {
+        self.homes = homes;
+    }
+
+    /// The tab's panel, open or closed, is a plain web page: no mini-app's and no mod's.
+    pub fn holds_page(&self, tab: &str) -> bool {
+        (self.panels.get(tab)).is_some_and(|p| p.kind == PanelKind::Web)
+            && !self.apps.contains_key(tab)
+            && !self.mods.contains_key(tab)
+    }
+
+    /// Whose page the tab's web panel holds; None when it was opened since and nobody said yet.
+    pub fn page_home(&self, tab: &str) -> Option<&(String, String)> {
+        self.page_homes.get(tab)
+    }
+
+    pub fn set_page_home(&mut self, tab: &str, computer: (String, String)) {
+        self.page_homes.insert(tab.to_string(), computer);
     }
 
     /// Shows `kind` / `target` on the tab and opens it. False for a target the panel will not load.
@@ -642,6 +692,7 @@ impl PanelCtl {
         // Whatever the tab shows now replaces a mini-app it had, and a line an earlier show was to go to.
         self.drop_app(tab);
         self.goto.remove(tab);
+        self.page_homes.remove(tab);
         // A file shown (again) opens in its default view, every time: a page that failed is tried again. The page of
         // another file goes; the same file's stays until its new page replaces it.
         self.fallback.remove(tab);
@@ -981,6 +1032,7 @@ impl PanelCtl {
     }
 
     pub fn forget(&mut self, tab: &str) {
+        self.page_homes.remove(tab);
         self.goto.remove(tab);
         self.source.remove(tab);
         self.refused.remove(tab);
@@ -1122,6 +1174,16 @@ impl PanelCtl {
             .iter()
             .map(|(id, cwd)| SavedTabPanel {
                 cwd: cwd.clone(),
+                home: match self.homes.as_ref().map(|h| h.get(id)) {
+                    None => TabHome::Unsaid,
+                    Some(None) => TabHome::Here,
+                    Some(Some(linked)) => TabHome::Linked {
+                        id: linked.clone(),
+                        who: (self.page_homes.get(id).filter(|_| self.holds_page(id)))
+                            .filter(|(of, _)| of == linked)
+                            .map(|(_, who)| who.clone()),
+                    },
+                },
                 // Text that was handed over, and a mini-app, live in memory for this run only.
                 panel: self
                     .panels

@@ -11714,10 +11714,12 @@ two",
         let file = f.dir.path().join("panels.json");
         let saved = [
             flare_surfaces::store::SavedTabPanel {
+                home: Default::default(),
                 cwd: "C:\\a".into(),
                 panel: Some(panel(true, Some(0.3))),
             },
             flare_surfaces::store::SavedTabPanel {
+                home: Default::default(),
                 cwd: "C:\\b".into(),
                 panel: Some(panel(false, None)),
             },

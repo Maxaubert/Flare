@@ -256,6 +256,7 @@ fn the_picked_view_is_written_and_comes_back_after_a_restart() {
     let target = doc.to_string_lossy().into_owned();
     let file = f.dir.path().join("panels.json");
     let saved = [flare_surfaces::store::SavedTabPanel {
+        home: Default::default(),
         cwd: "C:\\a".into(),
         panel: Some(flare_surfaces::TabPanel {
             kind: flare_surfaces::PanelKind::Text,

@@ -3866,6 +3866,7 @@ mod tests {
         let file = dir.path().join("panels.json");
         let panels = Arc::new(flare_surfaces::store::PanelStore::new(&file, long));
         panels.save(&[flare_surfaces::store::SavedTabPanel {
+            home: Default::default(),
             cwd: "C:/a".into(),
             panel: flare_surfaces::state::TabPanel::new(
                 flare_surfaces::PanelKind::Text,

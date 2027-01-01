@@ -530,6 +530,7 @@ fn a_stored_conversation_panel_reopens_empty_until_the_transcript_loads() {
     );
     let file = f._dir.path().join("panels.json");
     let saved = [flare_surfaces::store::SavedTabPanel {
+        home: Default::default(),
         cwd: TAB.into(),
         panel: Some(flare_surfaces::TabPanel {
             kind: PanelKind::Changes,
@@ -626,6 +627,7 @@ fn a_stored_panel_of_a_kind_with_the_wrong_target_is_dropped() {
     );
     let file = f._dir.path().join("panels.json");
     let saved = [flare_surfaces::store::SavedTabPanel {
+        home: Default::default(),
         cwd: TAB.into(),
         panel: Some(flare_surfaces::TabPanel {
             kind: PanelKind::Changes,
