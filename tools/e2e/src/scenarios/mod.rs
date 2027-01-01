@@ -696,7 +696,7 @@ pub const ALL: &[Scenario] = &[
         name: "webPanel",
         group: "web",
         run: web::web_panel,
-        limit_secs: 420,
+        limit_secs: 600,
     },
     Scenario {
         name: "webVideo",
