@@ -388,9 +388,11 @@ impl RcRunner {
         self.jobs.contains_key(id)
     }
 
-    /// A job has typed its command in the tab.
+    /// A job has typed its command in the tab and goes on with it. Not one that only waits to take it back: that can be
+    /// for hours, or for a question that the person answers through Flare (its plan panel, a plugin).
     pub fn typing(&self, id: &str) -> bool {
-        self.jobs.get(id).is_some_and(|j| j.phase != Phase::Queued)
+        (self.jobs.get(id))
+            .is_some_and(|j| !matches!(j.phase, Phase::Queued | Phase::TakeBack { .. }))
     }
 
     /// The job in the tab is one that Flare started by itself: its keys are no use of the session.
@@ -1202,6 +1204,7 @@ mod tests {
         assert!(w.step(&mut r, ENTER_AFTER_MS).is_empty());
         assert!(w.step(&mut r, hours).is_empty());
         assert!(r.has_job("a"), "the command is still in the box");
+        assert!(!r.typing("a"), "an answer through Flare still goes in");
         // A click may say that the person does not want it back; it types nothing.
         let v = r.row_view("a", Some(&w.get("a")));
         assert_eq!((v.word, v.enabled), (WAITS, true));
