@@ -42,6 +42,32 @@ impl Computer {
         };
         sibling_folder(data_dir, &format!("remote-{:032x}{tail}", self.0))
     }
+
+    /// Whose folder `name` is, one beside the web panel's (`data_dir`), and whether it only waits to be deleted
+    /// ([`waste`]). None for any name that [`Computer::folder`] and [`waste`] do not make, to the letter.
+    pub fn of_folder(data_dir: &Path, name: &str) -> Option<(Self, bool)> {
+        let (kept, going) = match name.strip_suffix(WASTE) {
+            Some(kept) => (kept, true),
+            None => (name, false),
+        };
+        let tail = kept.rsplit_once("-remote-")?.1;
+        let hash = tail.strip_suffix("-public").unwrap_or(tail);
+        let who = Self(u128::from_str_radix(hash, 16).ok()?);
+        [Side::Host, Side::Public]
+            .iter()
+            .any(|s| who.folder(data_dir, *s).file_name() == Some(kept.as_ref()))
+            .then_some((who, going))
+    }
+}
+
+const WASTE: &str = "-gone";
+
+/// The name a computer's folder has while it is deleted. It gets it only once its browser ended: Windows renames no
+/// folder that holds an open file.
+pub fn waste(folder: &Path) -> PathBuf {
+    let mut name = folder.file_name().unwrap_or_default().to_os_string();
+    name.push(WASTE);
+    folder.with_file_name(name)
 }
 
 /// What the web host needs for the browsers of one computer. The proxies must be the same for as long as Flare runs: a
@@ -303,6 +329,44 @@ pub(crate) mod tests {
             all[0].folder(&dir, Side::Host),
             Computer::new("studio", "key a").folder(&dir, Side::Host)
         );
+    }
+
+    #[test]
+    fn only_a_computers_own_folder_name_is_read_as_one() {
+        let dir = Path::new("data").join("WebView2");
+        let c = Computer::new("studio", "key a");
+        for side in [Side::Host, Side::Public] {
+            let f = c.folder(&dir, side);
+            let name = |f: &Path| f.file_name().unwrap().to_str().unwrap().to_string();
+            assert_eq!(
+                Computer::of_folder(&dir, &name(&f)),
+                Some((c, false)),
+                "{f:?}"
+            );
+            assert_eq!(
+                Computer::of_folder(&dir, &name(&waste(&f))),
+                Some((c, true))
+            );
+        }
+        let hash = "0123456789abcdef0123456789abcdef";
+        assert!(Computer::of_folder(&dir, &format!("WebView2-remote-{hash}")).is_some());
+        for other in [
+            "WebView2".to_string(),
+            "WebView2-app".into(),
+            "WebView2-remote-".into(),
+            "WebView2-remote-0123".into(),
+            format!("WebView2-remote-{}", hash.to_uppercase()),
+            format!("WebView2-remote-+{}", &hash[1..]),
+            format!("WebView2-remote-{hash}0"),
+            format!("WebView2-remote-{hash}-public-public"),
+            format!("WebView2-remote-{hash}-gone-gone"),
+            format!("WebView2-remote-{hash}-old"),
+            format!("Other-remote-{hash}"),
+            format!("WebView2-x-remote-{hash}"),
+            hash.into(),
+        ] {
+            assert_eq!(Computer::of_folder(&dir, &other), None, "{other}");
+        }
     }
 
     const OWN: &str = "http://localhost:1/in";

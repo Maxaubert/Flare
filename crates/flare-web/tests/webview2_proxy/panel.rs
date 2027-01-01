@@ -1143,3 +1143,54 @@ fn a_page_that_flare_opens_gets_the_sign_in_that_only_its_own_site_may_use() {
     }
     p.end();
 }
+
+/// Preview of a remote tab: the address is the one the computer printed, and a redirect and a web socket of its page to
+/// `localhost` are the computer's too, as they are in a browser there. This PC has a server on the same port, which
+/// hears nothing.
+#[test]
+fn a_dev_server_works_at_its_own_address_with_its_redirect_and_its_web_socket() {
+    let (here, host) = (Site::start("secret"), Site::start("host"));
+    let w = walls(vec![(here.plain, host.plain)]);
+    let mut p = Panels::new();
+    let own = format!("localhost:{}", here.plain);
+    let r = remote(Computer::new("studio", "key"), &w);
+    let first = format!("http://{own}/to?http://{own}/blank");
+    p.host.open_remote("t", &r, &first, AT, true);
+    p.is_at("t", &format!("http://{own}/blank"));
+    p.say(
+        "t",
+        &format!(
+            "new WebSocket('ws://{own}/hit/reload').onmessage = e => {{ window.said = e.data; }}; 1"
+        ),
+    );
+    assert!(
+        p.turn(SOON, |p| p.say("t", "window.said") == "\"host\""),
+        "the web socket answers"
+    );
+    assert!(host.seen.hit("reload"));
+    assert_eq!(here.seen.accepts.load(Ordering::SeqCst), 0);
+    p.end();
+}
+
+/// How Flare knows that the browsers of a removed computer have ended (`remote_browser`): while one runs, its folder
+/// gets no other name.
+#[test]
+fn a_folder_gets_another_name_only_once_its_browser_ended() {
+    let site = Site::start("host");
+    let w = walls(vec![(site.plain, site.plain)]);
+    let mut p = Panels::new();
+    let c = Computer::new("studio", "key");
+    let at = format!("http://localhost:{}/blank", site.plain);
+    p.host.open_remote("t", &remote(c, &w), &at, AT, true);
+    p.is_at("t", &at);
+    let folder = c.folder(&p.dir.join("WebView2"), Side::Host);
+    let going = flare_web::remote::waste(&folder);
+    assert!(folder.is_dir());
+    assert!(std::fs::rename(&folder, &going).is_err(), "it runs");
+    p.host.close("t");
+    let named = p.turn(Duration::from_secs(60), |_| {
+        std::fs::rename(&folder, &going).is_ok()
+    });
+    assert!(named && !folder.exists());
+    p.end();
+}
