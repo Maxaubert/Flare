@@ -13301,3 +13301,16 @@ a network path must not be opened. The lookups themselves still compare text. Na
 `a_tab_opened_through_a_folder_link_resumes_its_session`, `a_canonical_path_is_named_as_programs_write_it` and
 `one_folder_that_never_answers_does_not_hold_the_rest_and_keeps_its_tab`. Not held by a test: `look_at_tab`. Source: the
 owner, 2027-01-01.
+2234. **A remote tab follows its program off the alternate screen.** A snapshot is text and did not say which screen it
+was read from. A tab that attached while Claude ran drew Claude on its main screen, so Claude's "back to the main
+screen" (`ESC [ ? 1049 l`) changed nothing there: after `/quit` half of Claude stayed and the shell's prompt was drawn
+over it (issue #566). `remote.snapshot` now answers `alt_screen`, and the viewer puts its terminal on that screen before
+the text, with bytes it builds from the yes or no (rule 289). Its main screen is then not the host's, so when the
+program leaves, one more snapshot is taken: at the first output poll with nothing in it, 500 ms later at most, since
+what a snapshot jumps over carries no signals. An older host names no screen; a leave that no start came before is then
+taken the same way. A program whose start came through this tab leaves with no snapshot, so the tab keeps its own
+history. Native: `handle.rs` (`RemoteSnapshot::alt_screen`), `dev_server.rs` (`ClearWatch::feed_screens`),
+`remote_screen.rs`, `remote_link.rs` (`snapshot`, `catch_up`, `pump`). Held by
+`claude_quits_in_a_tab_that_attached_while_it_ran`, `a_switch_back_cut_in_two_is_heard`,
+`a_program_the_tab_saw_start_leaves_with_no_snapshot`, `claude_quits_while_the_link_is_down`, the tests in
+`remote_screen.rs` and `a_snapshot_names_the_screen_the_program_is_on`. Source: the owner, 2027-01-01.

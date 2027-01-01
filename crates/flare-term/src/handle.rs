@@ -224,6 +224,8 @@ pub struct RemoteSnapshot {
     /// terminal takes them, so a click on a restored or caught-up tab still reaches the program.
     pub mouse: crate::click_caret::MouseTracking,
     pub sgr_mouse: bool,
+    /// The program was on the alternate screen when the text was read (rule 2234): the viewer shows it on its own.
+    pub alt_screen: bool,
 }
 
 fn lk<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -1034,6 +1036,7 @@ impl TermHandle {
                 data,
                 mouse: mode.mouse,
                 sgr_mouse: mode.sgr_mouse,
+                alt_screen: mode.alt_screen,
             }
         })
     }
@@ -1550,6 +1553,21 @@ mod tests {
         wait_until("the mouse mode", || t.h.mode().sgr_mouse);
         let snap = t.h.remote_snapshot(10).expect("a snapshot");
         assert_eq!((snap.mouse, snap.sgr_mouse), (MouseTracking::Drag, true));
+    }
+
+    /// Rule 2234: a snapshot says whether the program is on the alternate screen.
+    #[test]
+    fn a_snapshot_names_the_screen_the_program_is_on() {
+        let t = T::started();
+        let mgr = Arc::clone(&t.h.sh.mgr);
+        let _tail = mgr.subscribe_tail("a").expect("a tail");
+        assert!(!t.h.remote_snapshot(10).expect("a snapshot").alt_screen);
+        t.fake().feed(b"\x1b[?1049h");
+        wait_until("the alternate screen", || t.h.mode().alt_screen);
+        assert!(t.h.remote_snapshot(10).expect("a snapshot").alt_screen);
+        t.fake().feed(b"\x1b[?1049l");
+        wait_until("the main screen", || !t.h.mode().alt_screen);
+        assert!(!t.h.remote_snapshot(10).expect("a snapshot").alt_screen);
     }
 
     #[test]

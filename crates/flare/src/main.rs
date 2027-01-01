@@ -133,6 +133,7 @@ mod remote_files;
 mod remote_folder;
 mod remote_host;
 mod remote_link;
+mod remote_screen;
 mod remote_silence;
 mod remote_status;
 mod remote_timing;
