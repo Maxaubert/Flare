@@ -693,6 +693,9 @@ fn panel_on(ctx: &mut Ctx, app: &mut App, dpi: u32, at: &str) -> Result<u32, Str
     // ---- a download is held until the person answers (S6) ----
     let downloads = downloads_folder();
     let saved_before = downloaded(&downloads);
+    // An agent's own download asks nothing (rule 2233), and the calls above were an agent's: the page is the person's
+    // again a minute after the last one.
+    ctx.poll(65_000, &mut || false);
     script(ctx, app, "document.getElementById('dl').click(); 1");
     let asked = ctx.until("the download question", 15_000, &mut || {
         probe(app, "app.state", Value::Null)["dialog"]["open"] == json!(true)

@@ -111,6 +111,9 @@ struct TurnGlow {
     look: Option<Look>,
 }
 
+/// A download is still the agent's this long after its last call on the page: a server can take its time to answer.
+pub(crate) const AGENT_DOWNLOAD_MS: u64 = 30_000;
+
 /// The pointer's art for (the scale's bits, the tag): the arrow and the label's bubble.
 pub(crate) type PointerArt = (u32, String, (Pic, i32), Option<(Pic, i32)>);
 
@@ -651,6 +654,8 @@ struct TabWeb {
     refs: RefMap,
     /// Who used the page and the moment the hold ends, after a call that has ended.
     hold: Option<(String, u64)>,
+    /// When an agent last did something on the page (the agent's clock).
+    agent_at: Option<u64>,
     /// The host of the mini-app this view shows (None for a plain web page): a view is closed and made
     /// again when the panel's app is not the one it was made for.
     app_host: Option<String>,
@@ -3066,6 +3071,9 @@ impl WebCtl {
     /// pulses for a moment.
     fn glow_request(&mut self, tab: &str, now: u64, instant: bool) {
         self.gate.act(tab, now);
+        if let Some(t) = self.tabs.get_mut(tab) {
+            t.agent_at = Some(now);
+        }
         let reduced = !(self.motion)();
         let busy = self.tabs.get(tab).is_some_and(|t| t.agent.is_some());
         let s = Self::glow_now(now);
@@ -3087,6 +3095,14 @@ impl WebCtl {
         self.glow_request(tab, now, true);
         self.ensure_agent_timer();
         self.update_cursor();
+    }
+
+    /// A download that starts now is the agent's: its turn is using the page, or did so a moment ago (rule 2233).
+    pub fn agent_downloads(&self, tab: &str) -> bool {
+        let now = self.now_ms();
+        self.glows.get(tab).is_some_and(|g| g.glow.on())
+            || (self.tabs.get(tab).and_then(|t| t.agent_at))
+                .is_some_and(|at| now.saturating_sub(at) < AGENT_DOWNLOAD_MS)
     }
 
     /// `browser_state` from the agent: a look at the panel, not an action on the page. It pulses a glow already on
