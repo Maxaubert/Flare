@@ -543,6 +543,7 @@ question is open, and a no saves nothing).
 Amended 2026-12-25 (audit 475-102): The file name and the host in the save question lose control, bidi and zero-width
 characters (`plugin_ask::hidden`, the same filter as the plugin dialogs), so a name cannot show another file type than
 it has. The saved file's name does not change. Held by `a_name_cannot_inject_markup_or_run_on`.
+Amended 2027-01-01 by rule 2233: a download that an agent made the page start is saved with no question.
 192. **The plugin manifest never names the MCP server by a variable.** `plugin.json` is a template with `@@FLARE_MCP_EXE@@` and the
 install step writes the absolute path of `flare-mcp.exe` beside the running exe into the installed copy (like the System32 `cmd.exe` in
 `hooks.json`, rule 161); with no such file the `mcpServers` block is left out, so a build without it never gives Claude Code a server
@@ -13301,3 +13302,14 @@ a network path must not be opened. The lookups themselves still compare text. Na
 `a_tab_opened_through_a_folder_link_resumes_its_session`, `a_canonical_path_is_named_as_programs_write_it` and
 `one_folder_that_never_answers_does_not_hold_the_rest_and_keeps_its_tab`. Not held by a test: `look_at_tab`. Source: the
 owner, 2027-01-01.
+
+## An agent's download asks nothing, 2027-01-01
+
+2233. **A download that starts while an agent uses the page is saved to Downloads with no question.** It counts as the
+agent's while its turn's glow is on for that tab, and for 30 s after its last call on the page (`AGENT_DOWNLOAD_MS`): a
+server can answer after the turn ended. The panel's bar names the file ("Saving to Downloads: report.pdf"). Every other
+download still asks (rule 191). A click by the person on a page that an agent uses at that moment asks nothing either:
+the browser does not say who started it. A linked computer's page still downloads nothing (rule 2104). Flare only saves the
+file; it never opens one. Native: `WebCtl::agent_downloads`. Held by `an_agents_download_is_saved_with_no_question`,
+`a_download_is_asked_about_and_saved_only_on_a_yes` and `the_saving_line_names_the_file_as_it_is`. Source: the owner,
+2027-01-01.

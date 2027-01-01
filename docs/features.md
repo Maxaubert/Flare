@@ -1293,7 +1293,8 @@ one controller per tab with an open web panel, parented to Flare's window.
   `a_download_is_asked_about_and_saved_only_on_a_yes`, `a_no_cancels_the_download_and_a_second_one_waits_its_turn`,
   `a_download_of_a_page_that_is_closed_is_not_asked_about` (`web_tests.rs`), `the_question_names_the_file_and_where_it_comes_from`,
   `a_name_cannot_inject_markup_or_run_on`, `a_second_download_waits_behind_the_first` (`download_ask.rs`) and the e2e `webPanel`
-  (an `<a download>` asks, nothing reaches Downloads while it is open, and a no saves nothing).
+  (an `<a download>` asks, nothing reaches Downloads while it is open, and a no saves nothing). Since 2027-01-01 an
+  agent's own download asks nothing: it goes to Downloads, and the panel's bar names it (rule 2233).
 - **A failed page.** Only a lost renderer or a lost browser process ends a page (the GPU, a utility process or a frame restarting
   is only logged): the window comes off the screen, the note shows, and every call waiting on the page (`open_page`, a look, a
   diagram's check) is answered at once with why, never left to its deadline. After a lost browser the environment is let go, and a

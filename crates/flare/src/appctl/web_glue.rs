@@ -652,6 +652,14 @@ impl AppCtl {
                     file,
                     host,
                 } => {
+                    // The agent's own goes straight to Downloads; the panel's bar names it.
+                    if self.web.agent_downloads(&tab) {
+                        self.web.answer_download(id, true);
+                        self.web
+                            .notice(&tab, &crate::download_ask::saving_line(&file));
+                        self.refresh();
+                        continue;
+                    }
                     let ask = crate::download_ask::DownloadAsk {
                         id,
                         tab,

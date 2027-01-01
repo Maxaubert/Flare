@@ -1879,11 +1879,57 @@ fn answers(slot: &Slot) -> Vec<(u64, bool)> {
         .collect()
 }
 
+/// The agent's turn on the page is long over: what the page does now is the person's.
+fn no_agent(f: &Fx) {
+    f.h.advance(0);
+    agent_turn(f, (IDLE_END_S * 1000.0) as u64 + 100);
+    agent_turn(f, glow_gone_ms());
+}
+
+/// Rule 2233: an agent at work on the page gets its file with no question, also one that starts a moment after its turn.
+/// Later, and on a page that no agent uses, the person is asked.
+#[test]
+fn an_agents_download_is_saved_with_no_question() {
+    let (f, _h, _) = live(Opts::default());
+    let slot = with_fake(&f);
+    let id = up(&f, &slot);
+    f.h.advance(0);
+    hooked_turns(&f, &[(id.as_str(), true, 1)]);
+    looked(&f, &slot, &id);
+    // Its turn is on: minutes after its last call too.
+    agent_turn(&f, 3 * 60_000);
+    download(&fake(&slot), &id, 1, "report.pdf");
+    f.pump();
+    assert!(!f.h.comp.get_dialog_open());
+    assert_eq!(answers(&slot), vec![(1, true)]);
+    assert_eq!(
+        f.h.comp.get_panel_sub().as_str(),
+        "Saving to Downloads: report.pdf"
+    );
+    // A slow server answers after the turn ended.
+    looked(&f, &slot, &id);
+    hooked_turns(&f, &[(id.as_str(), false, 1)]);
+    agent_turn(&f, glow_gone_ms());
+    download(&fake(&slot), &id, 2, "late.zip");
+    f.pump();
+    assert!(!f.h.comp.get_dialog_open());
+    assert_eq!(answers(&slot), vec![(1, true), (2, true)]);
+    agent_turn(&f, crate::web_ctl::AGENT_DOWNLOAD_MS);
+    download(&fake(&slot), &id, 3, "mine.zip");
+    f.pump();
+    assert!(
+        f.h.comp.get_dialog_open(),
+        "the person's own is asked about"
+    );
+    assert_eq!(answers(&slot).len(), 2);
+}
+
 #[test]
 fn a_download_is_asked_about_and_saved_only_on_a_yes() {
     let (f, _h, _) = live(Opts::default());
     let slot = with_fake(&f);
     let id = up(&f, &slot);
+    no_agent(&f);
     download(&fake(&slot), &id, 1, "report.pdf");
     f.pump();
     assert!(f.h.comp.get_dialog_open());
@@ -1905,6 +1951,7 @@ fn the_download_question_takes_the_keys_back_from_the_page() {
     let (f, _h, _) = live(Opts::default());
     let slot = with_fake(&f);
     let id = up(&f, &slot);
+    no_agent(&f);
     fake(&slot).say(WebEvent::Focus {
         tab: id.clone(),
         has: true,
@@ -1922,6 +1969,7 @@ fn a_no_cancels_the_download_and_a_second_one_waits_its_turn() {
     let (f, _h, _) = live(Opts::default());
     let slot = with_fake(&f);
     let id = up(&f, &slot);
+    no_agent(&f);
     download(&fake(&slot), &id, 1, "a.zip");
     download(&fake(&slot), &id, 2, "b.zip");
     f.pump();
@@ -1939,6 +1987,7 @@ fn a_download_of_a_page_that_is_closed_is_not_asked_about() {
     let (f, _h, _) = live(Opts::default());
     let slot = with_fake(&f);
     let id = up(&f, &slot);
+    no_agent(&f);
     download(&fake(&slot), &id, 1, "a.zip");
     f.pump();
     assert!(f.h.comp.get_dialog_open());
@@ -5039,6 +5088,7 @@ fn a_download_goes_first_and_the_app_link_is_asked_after_it() {
     let (f, _h, _) = live(Opts::default());
     let slot = with_fake(&f);
     let id = up(&f, &slot);
+    no_agent(&f);
     let apps = launcher(&f);
     download(&fake(&slot), &id, 1, "a.zip");
     app_link(&fake(&slot), &id, BANKID, "bank.example");

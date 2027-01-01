@@ -1,5 +1,5 @@
 //! The download question (Surfaces stage 3, S6): a page started a download, and nothing is saved
-//! until the person says yes. Same dialog as the close question; this file is its words and its
+//! until the person says yes. One that an agent made the page start is saved with no question (rule 2233). Same dialog as the close question; this file is its words and its
 //! queue (a second download waits behind the first, never replacing it).
 
 use std::collections::VecDeque;
@@ -29,15 +29,23 @@ pub struct DownloadView {
 /// The longest name or host the question prints (the rest is cut with an ellipsis).
 const SHOWN_MAX: usize = 80;
 
-fn shown(s: &str) -> String {
+fn plain(s: &str) -> String {
     let clean: String = s.chars().filter(|c| !hidden(*c)).collect();
     let cut: String = clean.chars().take(SHOWN_MAX).collect();
-    let text = if clean.chars().count() > SHOWN_MAX {
+    if clean.chars().count() > SHOWN_MAX {
         format!("{cut}...")
     } else {
         cut
-    };
-    escape_markdown(&text)
+    }
+}
+
+fn shown(s: &str) -> String {
+    escape_markdown(&plain(s))
+}
+
+/// The panel's line for an agent's download.
+pub fn saving_line(file: &str) -> String {
+    format!("Saving to Downloads: {}", plain(file))
 }
 
 /// The question. `ink` is the theme's text colour (the names in the body wear it).
@@ -95,6 +103,15 @@ impl DownloadQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_saving_line_names_the_file_as_it_is() {
+        assert_eq!(saving_line("a*b.pdf"), "Saving to Downloads: a*b.pdf");
+        assert_eq!(
+            saving_line("x\u{202e}fdp.exe"),
+            "Saving to Downloads: xfdp.exe"
+        );
+    }
 
     fn ask(id: u64, file: &str) -> DownloadAsk {
         DownloadAsk {
