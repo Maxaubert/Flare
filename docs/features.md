@@ -4089,7 +4089,7 @@ drop the relay"): tabs follow the live file alone, so Remote Control works; rese
   until it is opened again. Your own `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG` stands.
 - **Remote Control comes back (2027-01-01, rule 2232).** Claude turns it off when the account changes. Flare turns it on
   again in the sessions that had it on, as a tick in the menu does: a busy session when it rests, never over a draft or a
-  question. It also does so when another program on the computer switched. A tab under 140 columns gets no key.
+  question. It also does so when another program on the computer switched. Nothing is started in a tab under 140 columns.
 - **Credit.** `NOTICE`, the README's Credits and a line on Settings > About.
 
 ## Game mode: a plugin's top-bar tint, labelled top-bar buttons and limits on the tabs' programs, 2026-12-16

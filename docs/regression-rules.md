@@ -13236,10 +13236,11 @@ nothing newer, the slash row is asked 20 s after the switch: `/remote-control` i
 "Disconnect Remote Control" there is no Enter and the command is cleared (rule 1812), so nothing here turns it off. A
 header that still says on gets no key.
 It types only where a line of Flare's own may (rule 1860: idle, an empty box, no question, no key for 10 s), one tab after
-the other, once each. A busy session waits until it rests; one at rest is given up after 10 minutes, with a word in the
+the other, once each unless the command had to be taken back. A busy session waits until it rests; one at rest is given up after 10 minutes, with a word in the
 log only. The command does not stay behind in the box: with no slash row it is cleared, and when Claude starts a turn or
 asks something before the Enter, or the tab gets narrow, no Enter goes in and it is cleared once Claude rests. The other
-tabs do not wait for that, and the tab then gets a new try. Nothing is cleared when the box does not read exactly the
+tabs do not wait for that, and the tab then gets a new try. Meanwhile the job does not count as Flare's own typing (rule
+1800), so a question there can be answered through Flare. Nothing is cleared when the box does not read exactly the
 command (the person wrote more), or when Claude has ended. Claude's first question about Remote Control is left for the person,
 and the other tabs are then not made to ask it. A click on the tab's Remote Control row, `/remote-control off` in Claude,
 another session and the end of the session win; another switch starts the wait again. A tab that moves the old way (rule
