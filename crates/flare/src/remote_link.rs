@@ -1172,6 +1172,8 @@ impl PtySpawner for RemoteSpawner {
             io,
             size: Some((spec.cols, spec.rows)),
             strip: SignalStrip::new(),
+            screen: crate::remote_screen::RemoteScreen::default(),
+            redraw_by: None,
             fresh: true,
             told: false,
             wake: self.wake.clone(),
@@ -1216,6 +1218,10 @@ enum Step {
 /// (rule 1307).
 const RESTART_LINE_QUIET: Duration = Duration::from_millis(500);
 
+/// How long the snapshot after a left alternate screen waits at most for an output poll with nothing in it (rule 2234).
+/// What a snapshot jumps over reaches the tab as text only, so the shell's own signals are let through first.
+const REDRAW_MAX: Duration = Duration::from_millis(500);
+
 /// The line a remote tab shows when its session went on after the host's Flare restarted (rule 1307).
 pub fn restarted_line(machine: &str) -> String {
     format!("Flare restarted on {machine}. The session goes on.")
@@ -1249,6 +1255,10 @@ struct Worker {
     /// Whether the host takes this tab's `remote.open` id (rule 1210; an older host refuses the param). The id itself
     /// is the tab's, kept in its live state and saved with it (rule 1307).
     open_id_on: bool,
+    /// Which screen the tab is on, and by when the host's is drawn anew once a program left the alternate screen
+    /// (rule 2234).
+    screen: crate::remote_screen::RemoteScreen,
+    redraw_by: Option<Instant>,
     /// The host's Flare restarted and the tab found its session under a new id: the line is shown once the new
     /// snapshot is in and the host's screen went quiet, not before the time here (rule 1307).
     restarted: bool,
@@ -2004,12 +2014,15 @@ impl Worker {
             .as_u64()
             .ok_or_else(|| LinkError::Down("a snapshot with no seq".into()))?;
         let data = b64(&v);
-        self.io
-            .push_output(&if v["styled"].as_bool() == Some(true) {
-                styled_snapshot(&data)
-            } else {
-                plain_snapshot(&data)
-            });
+        // Rule 2234: the screen first, so the text lands on the one the program is on.
+        let mut shown = self.screen.snapshot(v["alt_screen"].as_bool()).to_vec();
+        self.redraw_by = None;
+        shown.extend(if v["styled"].as_bool() == Some(true) {
+            styled_snapshot(&data)
+        } else {
+            plain_snapshot(&data)
+        });
+        self.io.push_output(&shown);
         // Rule 1317: the mouse reports the host's program asked for, set here from the answer's word, so a click on a
         // restored or caught-up tab still reaches it. An older host names none: the modes here stay as they are.
         if let Some(word) = v["mouse"].as_str()
@@ -2042,6 +2055,7 @@ impl Worker {
                 return self.snapshot(link, tab);
             }
             let data = b64(&v);
+            self.screen.output(&data);
             self.io.push_output(&self.strip.feed(&data, true));
             self.spec.live.set_seq(v["to"].as_u64().unwrap_or(since));
             if data.len() < OUTPUT_DEFAULT || self.io.leaving().is_some() {
@@ -2387,12 +2401,24 @@ impl Worker {
                     let got = !data.is_empty();
                     if got {
                         busy = true;
+                        self.screen.output(&data);
                         self.io.push_output(&self.strip.feed(&data, false));
                         // The key's echo (or what it made) is in: the polls go back to their pace.
                         fast_until = None;
                     }
                     watch_of(&self.watch).output(got, Instant::now());
                     self.spec.live.set_seq(v["to"].as_u64().unwrap_or(since));
+                    // Rule 2234: a program left the alternate screen, and what was under it is not the host's here.
+                    if self.screen.wants_snapshot() {
+                        let now = Instant::now();
+                        let by = *self.redraw_by.get_or_insert(now + REDRAW_MAX);
+                        if (!got || now >= by)
+                            && let Err(e) = self.snapshot(link, tab)
+                        {
+                            return self.failed(e);
+                        }
+                        busy = true;
+                    }
                 }
                 Err(e) => return self.failed(e),
             }

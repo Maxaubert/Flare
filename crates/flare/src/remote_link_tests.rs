@@ -69,6 +69,10 @@ struct HostState {
     /// that names none), and when each `remote.input` came.
     no_mouse: bool,
     snapshot_mouse: Option<(&'static str, bool)>,
+    /// Rule 2234: the snapshot is what a terminal shows of the output, with the screen it is on; an older host names
+    /// no screen.
+    real_screen: bool,
+    no_alt_screen: bool,
     input_at: Vec<Instant>,
     /// Rule 1392: a shell that echoes each typed text this long after its `remote.input` (None: no echo), the echoes
     /// still to come, and what happened in order (`input`, `output`, `echo` for an output that carried bytes,
@@ -248,6 +252,17 @@ impl FakeHost {
                 let mut v = json!({"seq": t.out.len(), "cols": 80, "rows": 24, "data": enc(&data)});
                 if styled {
                     v["styled"] = json!(true);
+                }
+                if st.real_screen {
+                    let e = terminal(&t.out);
+                    let (line, col) = e.cursor();
+                    let mut data = b"\x1b[H\x1b[2J\x1b[3J".to_vec();
+                    data.extend_from_slice(rows_of(&e).join("\r\n").as_bytes());
+                    data.extend(flare_term::remote_pty::snapshot_cursor(24, line, col));
+                    v["data"] = json!(enc(&data));
+                    if !st.no_alt_screen {
+                        v["alt_screen"] = json!(e.mode().alt_screen);
+                    }
                 }
                 if let Some((word, sgr)) = st.snapshot_mouse {
                     v["mouse"] = json!(word);
@@ -1053,6 +1068,121 @@ fn a_snapshots_mouse_mode_reaches_the_tabs_terminal() {
     let older = rig();
     older.live_on();
     assert!(!older.text().contains("\x1b[?100"), "{:?}", older.text());
+}
+
+/// A terminal of the rig's size that was fed `out`, and its history and screen as text.
+fn terminal(out: &[u8]) -> flare_term::emulator::Emulator {
+    let mut e = flare_term::emulator::Emulator::new(80, 24);
+    e.feed(out);
+    e
+}
+
+fn rows_of(e: &flare_term::emulator::Emulator) -> Vec<String> {
+    (-(e.history_size() as i32)..24)
+        .map(|l| e.row_text(l))
+        .collect()
+}
+
+/// Claude drawn on the alternate screen, over a shell that had printed something before it.
+const CLAUDE_UP: &[u8] =
+    b"PS> dir\r\nnotes\r\nPS> claude\r\n\x1b[?1049h\x1b[2J\x1b[HClaude\x1b[23;1H> /quit";
+
+/// Claude gone, and the shell's next prompt: a repaint at an absolute place, as PSReadLine draws it.
+const CLAUDE_GONE: &[u8] = b"\x1b[?1049lPS> \x1b[4;1HPS> ";
+
+/// A rig that attached while Claude was on the host's alternate screen.
+fn attached_to_claude(older: bool) -> Rig {
+    let host = FakeHost::default();
+    {
+        let mut st = lk(&host);
+        st.real_screen = true;
+        st.no_alt_screen = older;
+        st.tabs.insert(
+            "h9".into(),
+            HostTab {
+                out: CLAUDE_UP.to_vec(),
+                ..HostTab::default()
+            },
+        );
+    }
+    let r = rig_with(host, Some("h9"));
+    wait_for("the screen", || r.text().contains("/quit"));
+    r
+}
+
+fn shows_the_hosts_screen(r: &Rig, tab: &str) -> bool {
+    let host = terminal(&lk(&r.host).tabs[tab].out);
+    let here = terminal(r.text().as_bytes());
+    rows_of(&here) == rows_of(&host)
+        && here.cursor() == host.cursor()
+        && here.mode().alt_screen == host.mode().alt_screen
+}
+
+/// Rule 2234 (issue #566): a tab that attached while Claude ran shows the shell's screen once Claude quits, and
+/// nothing of Claude; also when the host is older and does not say which screen it read.
+#[test]
+fn claude_quits_in_a_tab_that_attached_while_it_ran() {
+    for older in [false, true] {
+        let r = attached_to_claude(older);
+        assert_eq!(terminal(r.text().as_bytes()).mode().alt_screen, !older);
+        r.host.print("h9", CLAUDE_GONE);
+        wait_for("the host's screen", || shows_the_hosts_screen(&r, "h9"));
+        assert!(
+            !rows_of(&terminal(r.text().as_bytes()))
+                .join("\n")
+                .contains("Claude")
+        );
+        assert_eq!(r.host.calls("remote.snapshot"), 2, "older: {older}");
+    }
+}
+
+/// Rule 2234: the switch back cut in two by the polls is heard too.
+#[test]
+fn a_switch_back_cut_in_two_is_heard() {
+    let r = attached_to_claude(false);
+    r.host.print("h9", &CLAUDE_GONE[..5]);
+    wait_for("the first half", || r.text().ends_with("\x1b[?10"));
+    r.host.print("h9", &CLAUDE_GONE[5..]);
+    wait_for("the host's screen", || shows_the_hosts_screen(&r, "h9"));
+}
+
+/// Rule 2234: a program this tab saw start leaves with no snapshot, so the tab keeps its own history.
+#[test]
+fn a_program_the_tab_saw_start_leaves_with_no_snapshot() {
+    let host = FakeHost::default();
+    lk(&host).real_screen = true;
+    let r = rig_with(host, None);
+    r.live_on();
+    r.host.print("h1", CLAUDE_UP);
+    r.host.print("h1", CLAUDE_GONE);
+    r.host.print("h1", b"end");
+    wait_for("the end", || r.text().contains("end"));
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(shows_the_hosts_screen(&r, "h1"));
+    assert_eq!(r.host.calls("remote.snapshot"), 1);
+}
+
+/// Rule 2234: Claude quit while the link was down: what is caught up on brings the host's screen back too, and a
+/// snapshot after a gap leaves the alternate screen by itself.
+#[test]
+fn claude_quits_while_the_link_is_down() {
+    for gap in [false, true] {
+        let r = attached_to_claude(false);
+        lk(&r.host).refuse = true;
+        r.host.cut();
+        wait_for("the link down", || r.live.link() != LinkState::Live);
+        r.host.print("h9", CLAUDE_GONE);
+        {
+            let mut st = lk(&r.host);
+            if gap {
+                let t = st.tabs.get_mut("h9").unwrap();
+                t.start = t.out.len() as u64 - 2;
+            }
+            st.refuse = false;
+        }
+        wait_for("the host's screen", || shows_the_hosts_screen(&r, "h9"));
+        assert_eq!(r.host.calls("remote.snapshot"), 2, "gap: {gap}");
+    }
 }
 
 /// Rule 1616: a tab of a Mac that runs `agent`, shown on a PC, its host's status in.

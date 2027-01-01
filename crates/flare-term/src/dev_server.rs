@@ -144,6 +144,12 @@ impl ClearWatch {
 
     /// Reads a chunk of the program's output.
     pub fn feed(&mut self, bytes: &[u8]) {
+        self.feed_screens(bytes, |_| {});
+    }
+
+    /// [`ClearWatch::feed`], which also tells `on` every switch of the screen the chunk asks for, in order: true for
+    /// the alternate screen, false for the main one, also when that screen was on already (rule 2234).
+    pub fn feed_screens(&mut self, bytes: &[u8], mut on: impl FnMut(bool)) {
         // Perf 2026-12-23: in Ground only ESC matters and in a string only BEL and ESC, so the runs
         // between them are skipped with memchr.
         let mut i = 0;
@@ -157,12 +163,16 @@ impl ClearWatch {
             if i == bytes.len() {
                 break;
             }
-            self.byte(bytes[i]);
+            if let Some(alt) = self.byte(bytes[i]) {
+                on(alt);
+            }
             i += 1;
         }
     }
 
-    fn byte(&mut self, b: u8) {
+    /// One byte; Some when it ends a switch to the alternate (true) or the main (false) screen.
+    fn byte(&mut self, b: u8) -> Option<bool> {
+        let mut switch = None;
         match self.mode {
             Mode::Ground => {
                 if b == 0x1b {
@@ -208,6 +218,7 @@ impl ClearWatch {
                             .any(|p| matches!(p, b"47" | b"1047" | b"1049"))
                     {
                         self.alt = b == b'h';
+                        switch = Some(self.alt);
                     }
                 }
                 0x1b => self.mode = Mode::Esc,
@@ -222,10 +233,11 @@ impl ClearWatch {
                 // ESC \ ends the string; any other ESC starts a new sequence.
                 self.mode = if b == b'\\' { Mode::Ground } else { Mode::Esc };
                 if b != b'\\' {
-                    self.byte(b);
+                    switch = self.byte(b);
                 }
             }
         }
+        switch
     }
 }
 

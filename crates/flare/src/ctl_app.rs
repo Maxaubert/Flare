@@ -3546,6 +3546,8 @@ impl AppDispatcher {
                     // Rule 1317: the program's mouse reports as words, which the viewer sets from the word alone.
                     "mouse": flare_term::remote_pty::mouse_mode_word(snap.mouse),
                     "sgr_mouse": snap.sgr_mouse,
+                    // Rule 2234: the viewer shows the text on the same screen, so it can follow the program off it.
+                    "alt_screen": snap.alt_screen,
                 }))
             }
             Method::RemoteClose => {
