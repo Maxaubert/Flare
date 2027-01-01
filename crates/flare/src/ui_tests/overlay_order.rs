@@ -29,8 +29,9 @@ const APP: &str = include_str!("../../ui/app.slint");
 /// pop like the Plugins dropdown, under the menus. The CPU temperature helper's sheet (TempHelperSheet, rule 1485) is a
 /// modal declared after the hotkeys sheet. Session search (`SessionSearch`) is a modal declared after the folder
 /// window. The worktree sheet (`WorktreeSheet`, Git worktree tabs) is a modal declared after it, under a plugin's
-/// question and the close question.
-const RANKS: [(&str, u8, &str); 29] = [
+/// question and the close question. The small menu of a folder (`open-in`, rule 2148) is a second `ContextMenu` with a
+/// place of its own, over the folder window that it can stand on; the other one stays a menu, under every modal.
+const RANKS: [(&str, u8, &str); 30] = [
     ("ThumbBubble", 1, "pop"),
     ("StagedToast", 1, "pop"),
     ("PluginNotices", 1, "pop"),
@@ -52,6 +53,7 @@ const RANKS: [(&str, u8, &str); 29] = [
     ("HotkeySheet", 4, "modal"),
     ("TempHelperSheet", 4, "modal"),
     ("FolderWindow", 4, "modal"),
+    (OPEN_IN, 4, "modal"),
     ("SessionSearch", 4, "modal"),
     ("WorktreeSheet", 4, "modal"),
     ("PluginAsk", 4, "modal"),
@@ -61,6 +63,9 @@ const RANKS: [(&str, u8, &str); 29] = [
     ("Timer", 0, "not drawn"),
     ("Rectangle", 0, "the window edge"),
 ];
+
+/// The small menu of a folder, by its name: its type is the other menu's too.
+const OPEN_IN: &str = "open-in";
 
 /// The component types declared directly in the overlay layer, in source order.
 fn overlay_types() -> Vec<String> {
@@ -72,6 +77,10 @@ fn overlay_types() -> Vec<String> {
             continue;
         }
         let t = line.trim();
+        if t == "open-in := ContextMenu {" {
+            out.push(OPEN_IN.to_string());
+            continue;
+        }
         let t = t.split(" := ").last().unwrap_or(t);
         if let Some(name) = t.strip_suffix(" {")
             && name.chars().all(|c| c.is_ascii_alphanumeric())
@@ -102,6 +111,11 @@ fn the_overlays_in_app_slint_are_declared_in_layer_order() {
         last = *rank;
         last_name = name;
     }
+    let place = |n: &str| types.iter().position(|t| t == n);
+    assert!(
+        place(OPEN_IN) > place("FolderWindow"),
+        "the small menu is over the folder window"
+    );
     // Every layer above the panel is present, and the tip is last.
     for (n, rank, _) in RANKS.iter().filter(|r| r.1 > 0) {
         assert!(types.iter().any(|t| t == n), "{n} (rank {rank}) not found");

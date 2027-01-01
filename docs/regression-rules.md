@@ -13148,8 +13148,9 @@ Native: `appctl/open_in_glue.rs`. Held by
 which stay as they are. Escape and a press beside it close only the small one, and the keys go back to what is under it. A
 right click beside it goes on to what is under the point, so outside the arrow menu's panel that one closes too, as
 before. When the window loses the keyboard it goes. Held by
-`escape_closes_only_the_small_menu_and_the_keys_go_on_under_it` and
-`a_press_beside_the_small_menu_closes_it_and_a_right_one_goes_on`.
+`escape_closes_only_the_small_menu_and_the_keys_go_on_under_it`,
+`a_press_beside_the_small_menu_closes_it_and_a_right_one_goes_on` and
+`the_overlays_in_app_slint_are_declared_in_layer_order`.
 
 2149. **Where a chat cannot be shown there is no small menu, and a new tab is a terminal.** That is a folder of a linked
 computer, a Mac, and a build without the chat. Held by `only_a_folder_of_this_computer_has_the_small_menu` and
