@@ -27,8 +27,10 @@ enum SwitchedBy {
     Flare,
     /// The person picked the account, or added it.
     Person,
-    /// An Undo, a removal or the start: no stopped tab goes on for it.
-    Back,
+    /// The person pressed Undo: no stopped tab goes on for it, and each waits as before.
+    Undo,
+    /// A removal or the start: every wait ends.
+    Quiet,
 }
 
 /// How long the account toast shows (rule 1667).
@@ -192,10 +194,11 @@ impl AppCtl {
                 quiet,
                 moved,
             } => {
-                let by = match (auto, undo || quiet) {
-                    (true, _) => SwitchedBy::Flare,
-                    (false, false) => SwitchedBy::Person,
-                    (false, true) => SwitchedBy::Back,
+                let by = match (auto, undo, quiet) {
+                    (true, ..) => SwitchedBy::Flare,
+                    (_, _, true) => SwitchedBy::Quiet,
+                    (_, true, _) => SwitchedBy::Undo,
+                    _ => SwitchedBy::Person,
                 };
                 self.live_switched(&from, &to, by, quiet, moved);
             }
@@ -251,7 +254,7 @@ impl AppCtl {
         // `from != to` and not moved: another Flare on this computer made `to` live first.
         let changed = from != to;
         // The tabs that stopped at the limit go on after a switch by itself and after one by hand (rule 1862).
-        let go = if changed && by != SwitchedBy::Back {
+        let go = if changed && matches!(by, SwitchedBy::Flare | SwitchedBy::Person) {
             // With the relay a tab takes the new login only after its settle time.
             let after = if relay {
                 crate::accounts_page::READINGS_WAIT_S
@@ -264,6 +267,11 @@ impl AppCtl {
             auto_switch_crumb(word, &[("tabs", go), ("stopped", stopped)]);
             self.account_follows("claude");
             go
+        } else if by == SwitchedBy::Undo {
+            let now = self.auto_msg.now();
+            self.auto_msg.limits.undone(now);
+            self.account_follows("claude");
+            0
         } else {
             self.account_switched("claude");
             0
@@ -528,7 +536,7 @@ impl AppCtl {
     /// moves the open Claude tabs (rule 1544, `quick_account_picked`).
     ///
     /// No tab that stopped at the old account's limit goes on after it: a live switch does that (`live_switched`), not
-    /// its Undo, a removal or the old move.
+    /// a removal or the old move.
     pub(super) fn account_switched(&mut self, ai: &str) {
         if AgentKind::parse(ai) == Some(AgentKind::Claude) {
             self.auto_msg.limits.cancel_all("account");

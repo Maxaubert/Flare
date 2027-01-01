@@ -8982,6 +8982,10 @@ nothing. When another Flare on the computer made the new account live first, the
 what the old account was refused is forgotten. Held by `an_account_left_at_its_limit_is_no_way_back_before_its_reset`,
 `two_refused_accounts_are_not_switched_back_and_forth`, `a_fable_stop_looks_for_room_for_fable` and
 `a_switch_that_another_flare_made_first_leaves_the_old_limit_behind`.
+Amended 2027-01-01: An account that the person leaves while a tab stands refused there counts as spent in the same way,
+with this setting off too; without a known reset the 5 hours run from the refused call. A reading with room after that
+call, or the tab used again, takes the refusal away (`AutoState::stands`). Held by
+`an_account_left_by_hand_at_its_limit_has_no_room`.
 
 1667. **The switch toast and the credit.** After a pick: "Switched to <account>. Tabs follow on their next message."
 (rule 1730; "Tabs follow in 35 s." with the relay fallback) with Undo (back to the account before); after a switch by
@@ -11260,10 +11264,14 @@ Amended 2027-01-01: A switch by hand continues the same tabs as the automatic on
 it, with the same line, wait and conditions (until then it continued nothing). It needs one of the two settings on,
 "Continue after a usage limit" or "Switch account at the limit" (rule 1861); with both off no stop is noted. The person
 can pick an account at its limit too ("Continue after a usage limit" says both in its sub text). When that is known, no line goes in, and the tab waits for that account's
-reset (the first setting) or for the next switch (the second). Finished sessions and ones that ask get nothing. An Undo, a
-removed account and the old move (rule 1544) still continue nothing. Held by
+reset (the first setting) or for the next switch (the second). So does a tab on Fable when the picked account has no Fable
+left. An account that a tab stopped on is known to be spent when it is picked again (rule 1666), so no line goes back and
+forth between two spent accounts. Finished sessions and ones that ask get nothing. An Undo, a removed account and the old
+move (rule 1544) still continue nothing. After an Undo the tab waits as it did before the switch, so the next switch or
+the reset continues it; a line under way is taken back. A removed account and the old move end the wait. Held by
 `a_switch_by_hand_continues_the_stopped_tab_once`, `a_switch_by_hand_continues_only_what_stopped_at_the_limit`,
 `a_switch_by_hand_to_an_account_at_its_limit_continues_nothing`, `an_undo_continues_nothing`,
+`after_an_undo_the_tab_waits_as_before`, `a_tab_that_stopped_on_both_accounts_goes_on_on_neither`,
 `a_switch_by_hand_continues_the_stopped_tab_with_either_setting` and
 `a_switch_by_hand_to_a_spent_account_gets_no_line`. Not held by a test: a real switch with a real Claude. Source: the
 owner, 2027-01-01 (issue #560).
@@ -13229,12 +13237,16 @@ nothing newer, the slash row is asked 20 s after the switch: `/remote-control` i
 header that still says on gets no key.
 It types only where a line of Flare's own may (rule 1860: idle, an empty box, no question, no key for 10 s), one tab after
 the other, once each. A busy session waits until it rests; one at rest is given up after 10 minutes, with a word in the
-log only. The command never stays behind in the box. Claude's first question about Remote Control is left for the person,
+log only. The command does not stay behind in the box: with no slash row it is cleared, and when Claude starts a turn or
+asks something before the Enter, or the tab gets narrow, no Enter goes in and it is cleared once Claude rests. The other
+tabs do not wait for that, and the tab then gets a new try. Nothing is cleared when the box does not read exactly the
+command (the person wrote more), or when Claude has ended. Claude's first question about Remote Control is left for the person,
 and the other tabs are then not made to ask it. A click on the tab's Remote Control row, `/remote-control off` in Claude,
 another session and the end of the session win; another switch starts the wait again. A tab that moves the old way (rule
 1544, on a Mac too where it applies) gets it in its new Claude.
 With a tab that stopped at the limit, Remote Control goes first and the line of rule 1862 waits for it, 45 s at most. Its
-keys are no use of the session (`without_own_keys`): they end no wait and do not start the 3 in a row anew.
+keys are no use of the session (`without_own_keys`), also when the account changes again before the last of them: they
+end no wait and do not start the 3 in a row anew.
 A switch that this Flare did not make is seen by the live login's watch (rule 1665), which still touches nothing then
 (`Watched::Elsewhere`); what went off in the minute before counts as on. Its own timer, `rc.back`, looks every 2 s while
 a tab waits, never the 50 ms timer (rule 153). Native: `rc_back.rs`, `remote_control.rs`, `rc_glue.rs`. Held by the
@@ -13245,7 +13257,9 @@ tests of `rc_back.rs` (`it_is_turned_on_once_off_has_stood_for_a_moment`,
 `what_went_off_lately_was_on_before_the_switch`), `remote_control_comes_back_after_an_account_switch`,
 `old_evidence_of_remote_control_says_nothing_after_a_switch`, `remote_control_waits_for_a_busy_session_and_a_draft`,
 `the_person_decides_about_remote_control_after_a_switch`, `all_sessions_off_means_a_tab_that_waits_too`,
-`a_narrow_tab_does_not_get_remote_control_back`, `remote_control_comes_back_after_a_switch_made_elsewhere`,
+`a_narrow_tab_does_not_get_remote_control_back`, `a_command_of_flares_own_is_taken_back_when_claude_rests_again`
+(`remote_control.rs`), `a_try_that_claudes_own_turn_cut_short_is_made_again`,
+`another_switch_between_the_command_and_its_enter_keeps_the_tabs_wait`, `remote_control_comes_back_after_a_switch_made_elsewhere`,
 `a_stopped_tab_gets_remote_control_back_and_then_goes_on`,
 `remote_control_comes_back_in_a_tab_that_moved_the_old_way` (`remote_control_tests.rs`) and
 `a_switch_made_elsewhere_is_said_once` (`live_switch_tests.rs`). Not held by a test: a real switch with a real Claude,

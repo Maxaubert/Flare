@@ -459,11 +459,41 @@ fn a_switch_by_hand_to_an_account_at_its_limit_continues_nothing() {
     assert_eq!(written(&f, "C:\\a"), "");
 }
 
-/// An Undo continues no tab: not one of the automatic switch, and not one of a switch by hand.
+/// Rule 1862: the tab stopped on the account left, and then on the one picked. Neither has room, whatever its last
+/// reading says and with either setting on, so no line goes back and forth.
+#[test]
+fn a_tab_that_stopped_on_both_accounts_goes_on_on_neither() {
+    for auto in [true, false] {
+        let (f, a, at, _) = stopped_with_accounts(!auto);
+        set_auto_switch_on(&f.prefs, auto);
+        f.pump();
+        picked(&f);
+        assert_eq!(toast(&f), format!("{BY_HAND} 1 tab goes on by itself."));
+        // The person goes on there, and the turn stops too.
+        f.say("C:\\a", OSC_WORKING);
+        f.pump_until("a turn", |f| f.ctl.borrow().hub.failed_kind(&a).is_none());
+        later(&f, 100);
+        limited(&f, "C:\\a");
+        later(&f, 100);
+        f.ctl
+            .borrow_mut()
+            .quick_account_picked(crate::accounts::DEFAULT_ID);
+        f.pump_until("back", |f| active(f) == crate::accounts::DEFAULT_ID);
+        read_out(&f);
+        assert!(toast(&f).starts_with("Switched to"), "{}", toast(&f));
+        assert!(!toast(&f).contains("by itself"), "{auto}: {}", toast(&f));
+        go_to(&f, &at, T0 + 60);
+        assert!(lines(&f).is_empty(), "{auto}");
+        assert_eq!(written(&f, "C:\\a"), "");
+    }
+}
+
+/// An Undo continues no tab: not one of the automatic switch, and not one of a switch by hand. The tab waits again, so the
+/// next switch continues it.
 #[test]
 fn an_undo_continues_nothing() {
     for by_hand in [false, true] {
-        let (f, _, at, _) = stopped_with_accounts(false);
+        let (f, a, at, _) = stopped_with_accounts(false);
         if by_hand {
             picked(&f);
         } else {
@@ -474,8 +504,12 @@ fn an_undo_continues_nothing() {
         read_out(&f);
         assert!(!toast(&f).contains("by itself"), "{}", toast(&f));
         go_to(&f, &at, T0 + 600);
-        assert!(!waits(&f) && lines(&f).is_empty());
+        assert!(lines(&f).is_empty());
         assert_eq!(written(&f, "C:\\a"), "");
+        picked(&f);
+        assert_eq!(toast(&f), format!("{BY_HAND} 1 tab goes on by itself."));
+        go_to(&f, &at, T0 + 600 + AFTER_SWITCH_S);
+        assert_eq!(lines(&f), [a]);
     }
 }
 

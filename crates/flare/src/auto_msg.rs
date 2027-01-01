@@ -158,6 +158,20 @@ impl Wait {
         self.state != State::Handled
     }
 
+    /// The account changed and the tab does not go on for it: it waits for the reset there, or for the next switch.
+    fn wait_again(&mut self, on: Modes, now: i64) {
+        self.state = if on.reset && !self.hidden {
+            State::NeedReset
+        } else if on.switch {
+            State::Held
+        } else {
+            State::Handled
+        };
+        self.switched = false;
+        // A reading of the account before says nothing of this one.
+        self.stopped_at = now;
+    }
+
     /// Why this wait ends now, if it does. `s` is the tab of the same turn.
     fn over(&self, s: &Stop, now: i64) -> Option<&'static str> {
         if !s.ok || s.session != self.session {
@@ -370,19 +384,25 @@ impl LimitWaits {
             if matches!(w.state, State::Sending { .. } | State::Handled) {
                 continue;
             }
-            w.state = if on.reset && !w.hidden {
-                State::NeedReset
-            } else if on.switch {
-                State::Held
-            } else {
-                State::Handled
-            };
-            w.switched = false;
-            // A reading of the old account says nothing of the new one.
-            w.stopped_at = now;
+            w.wait_again(on, now);
             self.notes.push((tab.clone(), "no-room"));
         }
         0
+    }
+
+    /// The person took the last switch back: no tab goes on for that, and a line under way is taken back. Each stop that
+    /// was not used waits as before the switch, for the reset or for the next switch.
+    pub fn undone(&mut self, now: i64) {
+        self.switched = None;
+        let on = self.on;
+        for (tab, w) in self.waits.iter_mut().filter(|(_, w)| w.live()) {
+            if matches!(w.state, State::Sending { .. }) {
+                w.state = State::Handled;
+            } else {
+                w.wait_again(on, now);
+            }
+            self.notes.push((tab.clone(), "undone"));
+        }
     }
 
     fn go_on(&mut self, now: i64, after: i64, fable: bool, by_hand: bool) -> usize {
@@ -398,7 +418,11 @@ impl LimitWaits {
                 continue;
             }
             if w.fable && !fable {
-                w.state = State::Handled;
+                if by_hand {
+                    w.wait_again(self.on, now);
+                } else {
+                    w.state = State::Handled;
+                }
                 self.notes.push((tab.clone(), "no-room-fable"));
                 continue;
             }
@@ -1238,7 +1262,7 @@ mod tests {
         let mut w = stopped_in(SWITCHES, &s);
         w.step(SWITCHES, &[], T0 + 5);
         assert_eq!(w.account_switched(T0 + 20, AFTER_SWITCH_S, true), 0);
-        // An Undo.
+        // The account changed another way: a removal, or the old move.
         let mut w = stopped_in(SWITCHES, &s);
         w.account_switched(T0 + 20, AFTER_SWITCH_S, true);
         w.cancel_all("account");
@@ -1280,6 +1304,43 @@ mod tests {
         let mut w = stopped_in(BOTH, &fable);
         assert_eq!(w.switched_by_hand(T0 + 20, AFTER_SWITCH_S, true, false), 0);
         assert!(!goes(&mut w, BOTH, &fable, T0 + 60));
+        // The next pick has room for it.
+        assert_eq!(w.switched_by_hand(T0 + 90, AFTER_SWITCH_S, true, true), 1);
+    }
+
+    /// Rule 1862: an Undo types nothing and ends no wait: the next switch continues the tab, or the reset does. A tab used
+    /// meanwhile, and a line under way, are over.
+    #[test]
+    fn after_an_undo_the_tab_waits_as_before() {
+        let s = stop();
+        for on in [RESETS, SWITCHES, BOTH] {
+            let undone = || {
+                let mut w = stopped_in(on, &s);
+                w.switched_by_hand(T0 + 20, AFTER_SWITCH_S, true, true);
+                w.undone(T0 + 25);
+                w
+            };
+            let mut w = undone();
+            assert!(!goes(&mut w, on, &s, T0 + 60));
+            assert_eq!(w.switched_by_hand(T0 + 90, AFTER_SWITCH_S, true, true), 1);
+            assert!(goes(&mut w, on, &s, T0 + 90 + AFTER_SWITCH_S));
+            w.sending("a");
+            w.undone(T0 + 101);
+            assert!(!w.is_sending("a") && !w.active());
+
+            let mut w = undone();
+            w.reading(&five(100.0, RESET), false, T0 + 80);
+            let waits = on.reset.then_some(View::At(RESET + AFTER_RESET_S));
+            assert_eq!(w.view("a", T0 + 90), waits);
+
+            let mut w = undone();
+            let used = Stop {
+                typed: s.typed + 1,
+                ..s.clone()
+            };
+            goes(&mut w, on, &used, T0 + 60);
+            assert_eq!(w.switched_by_hand(T0 + 90, AFTER_SWITCH_S, true, true), 0);
+        }
     }
 
     /// The person can pick an account that is at its limit too: nothing goes in before that one has room.

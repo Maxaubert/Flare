@@ -12,7 +12,7 @@ use super::{AppCtl, menu_model};
 use crate::claude_sessions::{RcPick, RcSession, TabFacts, rc_listed, rc_refresh};
 use crate::menus_ui::MenuKind;
 use crate::rc_back::{OnLately, RcBack, Tab};
-use crate::remote_control::{RcAct, RcFacts, Want, all_target};
+use crate::remote_control::{Outcome, RcAct, RcFacts, Want, all_target};
 
 /// The open menu's Remote Control rows follow plain terminal output at most this often (each write reads every listed
 /// Claude tab's screen on the UI thread). A pick, a key typed or a job let go writes them at once.
@@ -228,6 +228,11 @@ impl AppCtl {
             let mut run = std::mem::take(&mut self.rc_run);
             let acts = run.step(now, &|id| Some(self.rc_facts(id)));
             self.rc_run = run;
+            for id in self.rc_back.back.tabs() {
+                if self.rc_run.takes_back(&id) {
+                    self.rc_back.back.held_up(&id);
+                }
+            }
             moved = !acts.is_empty();
             self.rc_acts(acts);
             moved |= self.rc_note_done();
@@ -262,7 +267,7 @@ impl AppCtl {
         let any = !done.is_empty();
         for (tab, want, why) in done {
             self.rc_back.back.job_done(&tab, why);
-            if self.rc_back.back.waits(&tab) {
+            if why != Outcome::TakenBack && self.rc_back.back.waits(&tab) {
                 // The account changed again while it ran: what it read was the one before.
                 let f = self.rc_facts(&tab);
                 self.rc_run.account_switched(&tab, &f);
@@ -287,8 +292,9 @@ impl AppCtl {
         for RcAct { tab, key } in acts {
             let typed = crate::agent_send::Typed::Session(key.session_key());
             let sent = self.send_to_agent(&tab, None, typed);
-            // No use of the session: a tab that stopped at the limit still goes on (rule 1862).
-            if sent == Ok(true) && self.rc_back.back.running(&tab) {
+            // No use of the session: a tab that stopped at the limit still goes on (rule 1862). Asked of the job itself:
+            // another switch meanwhile does not make its keys the person's.
+            if sent == Ok(true) && self.rc_run.by_itself(&tab) {
                 self.hub.note_own_key(&tab);
             }
         }
@@ -455,6 +461,9 @@ impl AppCtl {
         }
         if !f.tab.claude_here() || f.tab.at_prompt {
             return Tab::Gone;
+        }
+        if self.rc_run.has_job(id) {
+            return Tab::Typed;
         }
         Tab::Here {
             seen: self.rc_run.seen(id, &f),

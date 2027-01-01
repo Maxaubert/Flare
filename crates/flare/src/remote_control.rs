@@ -11,7 +11,7 @@
 //! once the box reads exactly `/remote-control off`. A session that is so already gets no Enter, and the command is
 //! cleared from the box. The status panel is never opened: its rows changed between Claude versions. On any other screen
 //! nothing is pressed and the row shows "Failed". Nothing is typed into a tab narrower than the measured [`MIN_COLS`],
-//! whose rows may wrap.
+//! whose rows may wrap; only a command that Flare typed by itself before is taken out of its box there.
 
 use std::collections::BTreeMap;
 
@@ -108,6 +108,10 @@ enum Phase {
     Cleared { until: u64, why: Outcome },
     /// The Enter is pressed: waits for the result.
     Watch { until: u64 },
+    /// A job that Flare started by itself got no Enter, since Claude got busy or the tab narrow: the command is cleared
+    /// once Claude rests. `until`: how long a box that does not read exactly the command is waited for; None while
+    /// Claude works, however long.
+    TakeBack { until: Option<u64> },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -140,6 +144,8 @@ pub enum Outcome {
     LeftInBox,
     /// The result did not show in time.
     GaveUp,
+    /// No Enter could go in, and the command is out of the box again.
+    TakenBack,
     /// The shell reported its prompt after the command was typed: Claude had exited and the text is at the shell.
     LeftAtShell,
     /// Claude's first-use question came up: left for the person.
@@ -162,6 +168,7 @@ impl Outcome {
             Outcome::NoPrompt => "no-prompt",
             Outcome::Unsure => "unsure",
             Outcome::GaveUp => "gave-up",
+            Outcome::TakenBack => "taken-back",
             Outcome::Dialog => "dialog",
             Outcome::Gone => "gone",
         }
@@ -386,6 +393,16 @@ impl RcRunner {
         self.jobs.get(id).is_some_and(|j| j.phase != Phase::Queued)
     }
 
+    /// The job in the tab is one that Flare started by itself: its keys are no use of the session.
+    pub fn by_itself(&self, id: &str) -> bool {
+        self.jobs.get(id).is_some_and(|j| j.by_itself)
+    }
+
+    /// The job in the tab only waits to take its command out of the box again.
+    pub fn takes_back(&self, id: &str) -> bool {
+        (self.jobs.get(id)).is_some_and(|j| matches!(j.phase, Phase::TakeBack { .. }))
+    }
+
     /// Any job runs or waits.
     pub fn active(&self) -> bool {
         !self.jobs.is_empty()
@@ -406,7 +423,9 @@ impl RcRunner {
         };
         let reading = self.reading(id, f);
         if let Some(j) = self.jobs.get(id) {
-            let waiting = j.phase == Phase::Queued && f.tab.busy;
+            // A click on the last one types nothing: it only says that the person does not want it back.
+            let waits = matches!(j.phase, Phase::Queued | Phase::TakeBack { .. });
+            let waiting = waits && f.tab.busy;
             let word = if waiting {
                 WAITS
             } else if j.want == Want::On {
@@ -418,7 +437,7 @@ impl RcRunner {
                 check: Check::Working,
                 word,
                 tone: Tone::Progress,
-                enabled: j.phase == Phase::Queued,
+                enabled: waits,
                 on: reading == RcState::Active && j.want == Want::On,
                 acts: false,
             };
@@ -656,7 +675,12 @@ impl RcRunner {
                     // Checked again: a question that came up since would take the Enter as its answer, and a tab made
                     // narrower since may have wrapped the rows read here.
                     if f.tab.busy || f.cols < MIN_COLS {
-                        self.finish(&id, Outcome::LeftInBox, Some(&f));
+                        if job.by_itself {
+                            let until = (!f.tab.busy).then_some(now + ECHO_WAIT_MS);
+                            self.set_phase(&id, Phase::TakeBack { until });
+                        } else {
+                            self.finish(&id, Outcome::LeftInBox, Some(&f));
+                        }
                         continue;
                     }
                     let echoed = f.tab.prompt_box.as_deref() == Some(COMMAND);
@@ -749,6 +773,35 @@ impl RcRunner {
                         self.finish(&id, Outcome::LeftInBox, Some(&f));
                     }
                 }
+                Phase::TakeBack { until } => {
+                    let text = f.tab.prompt_box.as_deref();
+                    if f.tab.at_prompt {
+                        self.finish(&id, Outcome::LeftAtShell, None);
+                    } else if f.tab.busy {
+                        self.set_phase(&id, Phase::TakeBack { until: None });
+                    } else if text == Some(COMMAND) {
+                        press(&mut acts, RcKey::Clear);
+                        self.set_phase(
+                            &id,
+                            Phase::Cleared {
+                                until: now + ECHO_WAIT_MS,
+                                why: Outcome::TakenBack,
+                            },
+                        );
+                    } else if until.is_some_and(|t| now >= t) {
+                        // The person took it out, or wrote more: theirs now.
+                        let out = text == Some("");
+                        let why = if out {
+                            Outcome::GaveUp
+                        } else {
+                            Outcome::LeftInBox
+                        };
+                        self.finish(&id, why, Some(&f));
+                    } else if until.is_none() {
+                        let until = Some(now + ECHO_WAIT_MS);
+                        self.set_phase(&id, Phase::TakeBack { until });
+                    }
+                }
                 Phase::Watch { until } => {
                     let live = header(&f);
                     let old = self.old_row_until(&id, until);
@@ -821,6 +874,7 @@ impl RcRunner {
             .iter()
             .filter_map(|(id, j)| match j.phase {
                 Phase::Queued => None,
+                Phase::TakeBack { until } => until,
                 Phase::Typed { at, until } | Phase::TypedOff { at, until } => Some(next(at, until)),
                 Phase::Cleared { until, .. } => Some(until),
                 Phase::Watch { until } => {
@@ -1128,6 +1182,69 @@ mod tests {
         w.set("a", |t| t.tab.busy = true);
         assert!(w.step(&mut r, ENTER_AFTER_MS).is_empty());
         assert_eq!(r.take_done()[0].2, Outcome::LeftInBox);
+    }
+
+    /// Rule 2232: a command that Flare typed by itself does not stay in the box when Claude gets busy before the Enter:
+    /// no key and no deadline while it works, and the box is cleared once it rests.
+    #[test]
+    fn a_command_of_flares_own_is_taken_back_when_claude_rests_again() {
+        let typed = |w: &World| {
+            let mut r = RcRunner::default();
+            let acts = r.start_by_itself("a", &w.get("a"), 0);
+            assert_eq!(acts, [key("a", RcKey::Command)]);
+            w.screen("a", "r2SlashMenuOff", Some("/remote-control"));
+            r
+        };
+        let w = World::new(vec![claude("a", "r2OffAfterReply")]);
+        let mut r = typed(&w);
+        w.set("a", |t| t.tab.busy = true);
+        let hours = 3 * 3_600_000;
+        assert!(w.step(&mut r, ENTER_AFTER_MS).is_empty());
+        assert!(w.step(&mut r, hours).is_empty());
+        assert!(r.has_job("a"), "the command is still in the box");
+        // A click may say that the person does not want it back; it types nothing.
+        let v = r.row_view("a", Some(&w.get("a")));
+        assert_eq!((v.word, v.enabled), (WAITS, true));
+        assert!(w.click(&mut r, "a", hours).is_empty() && r.has_job("a"));
+        assert_eq!(r.next_due(hours), None);
+        // At rest again, with the box drawn a moment later.
+        w.set("a", |t| {
+            t.tab.busy = false;
+            t.tab.prompt_box = None;
+        });
+        assert!(w.step(&mut r, hours + 100).is_empty());
+        assert!(r.next_due(hours + 100).is_some());
+        w.set("a", |t| t.tab.prompt_box = Some("/remote-control".into()));
+        assert_eq!(w.step(&mut r, hours + 200), [key("a", RcKey::Clear)]);
+        w.screen("a", "r2OffAfterReply", Some(""));
+        assert!(w.step(&mut r, hours + 300).is_empty());
+        assert!(!r.has_job("a"));
+        assert_ne!(r.take_done()[0].2, Outcome::LeftInBox);
+
+        // The tab got narrow: no Enter, and the box alone says whether it may be cleared.
+        let w = World::new(vec![claude("a", "r2OffAfterReply")]);
+        let mut r = typed(&w);
+        w.set("a", |t| t.cols = MIN_COLS - 1);
+        assert!(w.step(&mut r, ENTER_AFTER_MS).is_empty());
+        assert_eq!(
+            w.step(&mut r, ENTER_AFTER_MS + 50),
+            [key("a", RcKey::Clear)]
+        );
+
+        // The person wrote more, or took it out: no key.
+        for text in ["/remote-control and more", ""] {
+            let w = World::new(vec![claude("a", "r2OffAfterReply")]);
+            let mut r = typed(&w);
+            w.set("a", |t| t.tab.busy = true);
+            w.step(&mut r, ENTER_AFTER_MS);
+            w.set("a", |t| {
+                t.tab.busy = false;
+                t.tab.prompt_box = Some(text.into());
+            });
+            assert!(w.step(&mut r, 10_000).is_empty());
+            assert!(w.step(&mut r, 10_000 + ECHO_WAIT_MS).is_empty());
+            assert!(!r.has_job("a"), "{text:?}");
+        }
     }
 
     /// Rule 1524: a busy session waits until idle, however long, with no key; then it is typed into.

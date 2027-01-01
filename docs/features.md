@@ -4082,7 +4082,8 @@ drop the relay"): tabs follow the live file alone, so Remote Control works; rese
   types "Continue where you left off." there after 10 seconds, also in the sessions that another computer opened here.
   Never over a draft, a question or a menu. The toast says how many tabs go on. A short limit of the server switches
   nothing when the usage shows room. Since 2027-01-01 the same happens after a switch by hand, with this setting or
-  "Continue after a usage limit" on, but not on an account that is at its limit too, and never after an Undo.
+  "Continue after a usage limit" on, but not on an account that is at its limit too, and never for an Undo: the tab
+  then waits for the next switch or the reset.
 - **No question about the chat (2027-01-01, rule 2231).** With more than one Claude account in Flare, Claude no longer
   asks what to do with the open chat after a switch. A tab that was open before the second account was added still asks,
   until it is opened again. Your own `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG` stands.

@@ -940,6 +940,15 @@ fn picks_account(f: &Fx, to: &str) {
 }
 
 const OTHER: &str = "3fa9c2d1";
+const THIRD: &str = "5be0a7c4";
+
+/// The person picks the third account.
+fn picks_third(f: &Fx) {
+    let hub = f.ctl.borrow().accounts_hub().expect("the accounts");
+    hub.borrow_mut().pick_live(THIRD);
+    f.pump_until("the switch", |f| account_in_use(f) == THIRD);
+    f.pump_until("the readings", |_| !hub.borrow().switch_pending());
+}
 
 fn coming_back(f: &Fx) -> Vec<String> {
     f.ctl.borrow().rc_coming_back()
@@ -1062,6 +1071,82 @@ fn remote_control_waits_for_a_busy_session_and_a_draft() {
     assert_eq!(written(&f, "C:\\a"), "/remote-control\x15");
 }
 
+/// Rule 2232: Claude starts a turn between the command and its Enter. The other tabs do not wait for it, and the tab
+/// itself gets a new try once it rests, with the command out of the box first.
+#[test]
+fn a_try_that_claudes_own_turn_cut_short_is_made_again() {
+    let f = with_switch(&["C:\\a", "C:\\b"]);
+    known_claude(&f, "C:\\a", Some(" · /rc"));
+    known_claude(&f, "C:\\b", Some(" · /rc"));
+    picks_account(&f, OTHER);
+    for cwd in ["C:\\a", "C:\\b"] {
+        draw(&f, cwd, Some(""), &[], Some(""));
+    }
+    later(&f, 300);
+    later(&f, crate::rc_back::STAND_MS);
+    let (first, second) = if written(&f, "C:\\a").is_empty() {
+        ("C:\\b", "C:\\a")
+    } else {
+        ("C:\\a", "C:\\b")
+    };
+    let id = id_of(&f, first);
+    assert_eq!(written(&f, first), "/remote-control");
+    draw(
+        &f,
+        first,
+        Some(""),
+        &[SLASH_CONNECT],
+        Some("/remote-control"),
+    );
+    f.say(first, OSC_WORKING);
+    f.pump_until("working", |f| f.ctl.borrow().hub.working(&id));
+    later(&f, ENTER_AFTER_MS);
+    assert_eq!(written(&f, second), "", "one look later");
+    later(&f, 300);
+    assert_eq!(written(&f, second), "/remote-control");
+    draw(
+        &f,
+        second,
+        Some(""),
+        &[SLASH_CONNECT],
+        Some("/remote-control"),
+    );
+    later(&f, ENTER_AFTER_MS);
+    draw(&f, second, Some(" · /rc"), &[], Some(""));
+    later(&f, 300);
+    for _ in 0..3 {
+        later(&f, 3_600_000);
+    }
+    assert_eq!(
+        written(&f, first),
+        "/remote-control",
+        "no key into its turn"
+    );
+    f.say(first, OSC_DONE);
+    f.pump_until("at rest", |f| !f.ctl.borrow().hub.working(&id));
+    later(&f, 300);
+    assert_eq!(written(&f, first), "/remote-control\x15");
+    draw(&f, first, Some(""), &[], Some(""));
+    later(&f, 300);
+    assert_eq!(coming_back(&f), [id]);
+    for _ in 0..40 {
+        if written(&f, first).ends_with("/remote-control") {
+            break;
+        }
+        later(&f, 300);
+    }
+    assert_eq!(written(&f, first), "/remote-control\x15/remote-control");
+    draw(
+        &f,
+        first,
+        Some(""),
+        &[SLASH_CONNECT],
+        Some("/remote-control"),
+    );
+    later(&f, ENTER_AFTER_MS);
+    assert!(written(&f, first).ends_with("/remote-control\r"));
+}
+
 /// Rule 2232: the person's untick, here or in Claude, and the end of the session win.
 #[test]
 fn the_person_decides_about_remote_control_after_a_switch() {
@@ -1172,14 +1257,18 @@ fn a_stopped_tab_gets_remote_control_back_and_then_goes_on() {
     let mut want = String::new();
     let mut keys = 0;
     let mut now = T0;
-    for to in [OTHER, crate::accounts::DEFAULT_ID] {
+    for to in [OTHER, THIRD] {
         draw(&f, "C:\\a", Some(" · /rc"), &[], Some(""));
         // The turn that stops: the stop before it is over.
         f.say("C:\\a", OSC_WORKING);
         f.pump_until("a turn", |f| f.ctl.borrow().hub.failed_kind(&a).is_none());
         later(&f, 300);
         limited(&f, "C:\\a");
-        picks_account(&f, to);
+        if to == THIRD {
+            picks_third(&f);
+        } else {
+            picks_account(&f, to);
+        }
         let toast = f.h.comp.get_account_toast().to_string();
         assert!(toast.ends_with(" 1 tab goes on by itself."), "{toast}");
         draw(&f, "C:\\a", Some(""), &[], Some(""));
@@ -1232,6 +1321,49 @@ fn a_stopped_tab_gets_remote_control_back_and_then_goes_on() {
     }
     let tip = f.row(0).tip.to_string();
     assert!(tip.contains("paused after 3 in a row"), "{tip}");
+}
+
+/// Rules 1862 and 2232: the person switches again between the command and its Enter. That Enter is still Flare's own, so
+/// the stopped tab goes on as the toast says.
+#[test]
+fn another_switch_between_the_command_and_its_enter_keeps_the_tabs_wait() {
+    use super::auto_msg_tests::{T0, go_to, limited, wall};
+    let f = with_switch(&["C:\\a"]);
+    let at = wall(&f);
+    flare_settings::agent_prefs::set_auto_switch_on(&f.prefs, true);
+    f.pump();
+    let a = known_claude(&f, "C:\\a", Some(" · /rc"));
+    limited(&f, "C:\\a");
+    picks_account(&f, OTHER);
+    draw(&f, "C:\\a", Some(""), &[], Some(""));
+    later(&f, 300);
+    super::claude_sessions_tests::poll_says(&f, &a, true);
+    later(&f, crate::rc_back::STAND_MS);
+    assert_eq!(written(&f, "C:\\a"), "/remote-control");
+    draw(
+        &f,
+        "C:\\a",
+        Some(""),
+        &[SLASH_CONNECT],
+        Some("/remote-control"),
+    );
+    picks_third(&f);
+    let toast = f.h.comp.get_account_toast().to_string();
+    assert!(toast.ends_with(" 1 tab goes on by itself."), "{toast}");
+    later(&f, ENTER_AFTER_MS);
+    assert_eq!(written(&f, "C:\\a"), "/remote-control\r");
+    draw(&f, "C:\\a", Some(" · /rc"), &[], Some(""));
+    f.pump_until("the keys", |f| {
+        f.ctl.borrow_mut().host_wake();
+        f.ctl.borrow().hub.typed_count(&a) == 2
+    });
+    go_to(&f, &at, T0 + 5);
+    go_to(&f, &at, T0 + 60);
+    assert!(f.ctl.borrow().auto_msg.limits.active(), "it still waits");
+    later(&f, crate::rc_back::LINE_WAIT_MS);
+    super::claude_sessions_tests::poll_says(&f, &a, true);
+    go_to(&f, &at, T0 + 70);
+    assert_eq!(f.ctl.borrow().claude_run.line_tabs(), [a]);
 }
 
 /// Rules 1544 and 2232: a tab that moves the old way, with a new shell, gets Remote Control back in its new Claude. An old

@@ -271,11 +271,14 @@ struct AutoState {
     /// `rate_limit` stop, or the relay's 429 when it runs).
     live_reading: Option<Reading>,
     refused: Option<Refusal>,
+    /// The same call while a tab stands stopped on it, with the automatic switch off too: an account left then has no
+    /// room for a switch by hand ([`AccountsHub::room_in`]).
+    stands: Option<Refusal>,
     /// A refused call of a tab on Fable was dropped for a reading with room, and the tab is still stopped: that reading
     /// can lag, and Fable's limit alone switches nothing, so the next reading that shows it spent brings the call back.
     fable_later: bool,
-    /// The accounts left at their limit: they count as spent until a reading shows room again, so no two accounts are
-    /// switched back and forth.
+    /// The accounts left at their limit, by the automatic switch or by hand: they count as spent until a reading shows
+    /// room again, so no two accounts are switched back and forth.
     left: HashMap<String, LeftSpent>,
     /// The other accounts' readings, when they were last asked for, and whether a read runs.
     readings: HashMap<String, Reading>,
@@ -289,7 +292,7 @@ struct AutoState {
     said: Option<&'static str>,
 }
 
-/// An account that the automatic switch left at its limit.
+/// An account that was left at its limit.
 #[derive(Clone, Copy, Debug)]
 struct LeftSpent {
     at: i64,
@@ -783,6 +786,9 @@ impl AccountsHub {
                 x.judged = true;
             }
         }
+        if (self.auto.stands).is_some_and(|x| room && !r.spent_for(x.fable)) {
+            self.auto.stands = None;
+        }
     }
 
     /// The usage call of the account in use gave no reading: a refused call counts as the limit without one.
@@ -825,19 +831,27 @@ impl AccountsHub {
         x.fable |= fable;
         x.other |= !fable;
         x.judged |= !ask;
+        let x = *x;
+        self.auto.stands = Some(self.auto.stands.map_or(x, |s| Refusal {
+            at: s.at,
+            fable: s.fable || x.fable,
+            other: s.other || x.other,
+            ..x
+        }));
         self.auto.fable_later = false;
         true
     }
 
     /// How many seconds ago the first of the refused calls was seen.
     pub fn refused_ago(&self) -> Option<i64> {
-        let x = self.auto.refused?;
+        let x = self.auto.refused.or(self.auto.stands)?;
         Some((self.clock)() - x.at)
     }
 
     /// No tab is stopped on the refused calls any more (used again, or closed): they switch nothing.
     pub fn limit_gone(&mut self) {
         self.auto.refused = None;
+        self.auto.stands = None;
         self.auto.fable_later = false;
     }
 
@@ -895,6 +909,7 @@ impl AccountsHub {
     /// A reading after the reset showed room again: the refused call of before the reset switches nothing any more.
     pub fn limit_over(&mut self) {
         self.auto.refused = None;
+        self.auto.stands = None;
         self.auto.fable_later = false;
         self.auto.live_reading = self.auto.live_reading.filter(|r| !r.spent());
     }
@@ -2459,16 +2474,20 @@ impl AccountsHub {
                         if changed || moved {
                             self.now_in_use(CLAUDE);
                         }
-                        // Not moved by a switch by itself: another Flare here made that account live first. What was
-                        // read and refused is the old account's then too.
-                        if moved || (auto && changed) {
+                        // Not moved: another Flare here made that account live first. What was read and refused is
+                        // the old account's then too.
+                        if moved || changed {
                             let spent = (self.auto.live_reading.take()).is_some_and(|r| r.spent());
                             let refused = self.auto.refused.take();
+                            let stands = self.auto.stands.take();
                             self.auto.fable_later = false;
-                            if auto {
+                            let refused = if auto { refused } else { stands };
+                            if from != to && (auto || refused.is_some()) {
                                 let fable = !spent && refused.is_some_and(|x| x.only_fable());
-                                let at = (self.clock)();
-                                let reset = self.spent_until(&from, fable, at);
+                                let now = (self.clock)();
+                                let reset = self.spent_until(&from, fable, now);
+                                // By hand it can be long after the call that was refused.
+                                let at = stands.filter(|_| !auto).map_or(now, |x| x.at.min(now));
                                 let left = LeftSpent { at, reset, fable };
                                 self.auto.left.insert(from.clone(), left);
                             }
@@ -4202,6 +4221,57 @@ mod tests {
         h.limit_seen(false, true, false);
         steps(&mut h, &seen);
         assert_eq!(h.store().active_id(CLAUDE), WORK, "nowhere to go");
+        crate::accounts::set_active_dir(CLAUDE, None);
+    }
+
+    /// Rule 1862: an account that the person leaves while a tab stands refused there has no room, with the automatic switch
+    /// on and off, and whoever made the login live. A short limit of the server, and a stop that is over, are no refusal.
+    #[test]
+    fn an_account_left_by_hand_at_its_limit_has_no_room() {
+        let half = Reading {
+            five_hour: Some(50),
+            weekly: Some(50),
+            ..Reading::default()
+        };
+        for on in [true, false] {
+            for elsewhere in [true, false] {
+                let (mut h, io, seen, now) = timed_hub(true);
+                fail(&io, DEFAULT_ID, Failure::Network);
+                assert!(h.room_in(DEFAULT_ID, false));
+                h.limit_seen(false, true, true);
+                h.auto_step(on);
+                settle(&mut h, &seen);
+                assert!(h.refused_ago().is_some(), "an older answer is known");
+                now.fetch_add(20, Ordering::SeqCst);
+                if elsewhere {
+                    *io.live.lock().unwrap() = WORK.to_string();
+                }
+                h.pick_live(WORK);
+                settle(&mut h, &seen);
+                assert_eq!(h.store().active_id(CLAUDE), WORK);
+                assert!(!h.room_in(DEFAULT_ID, false), "{on} {elsewhere}");
+                // What the old one was refused says nothing of the next ones.
+                h.pick_live(SIDE);
+                settle(&mut h, &seen);
+                assert!(h.room_in(WORK, false), "{on} {elsewhere}");
+                now.store(T + crate::auto_switch::REFUSED_S, Ordering::SeqCst);
+                assert!(h.room_in(DEFAULT_ID, false), "worth a try");
+            }
+            for short in [true, false] {
+                let (mut h, _io, seen, _) = timed_hub(true);
+                h.limit_seen(false, true, true);
+                h.auto_step(on);
+                settle(&mut h, &seen);
+                if short {
+                    h.usage_seen(half, Some(true));
+                } else {
+                    h.limit_gone();
+                }
+                h.pick_live(WORK);
+                settle(&mut h, &seen);
+                assert!(h.room_in(DEFAULT_ID, false), "{on} {short}");
+            }
+        }
         crate::accounts::set_active_dir(CLAUDE, None);
     }
 

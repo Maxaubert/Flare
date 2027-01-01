@@ -43,6 +43,8 @@ pub enum Tab {
         /// Claude works, or asks something.
         working: bool,
     },
+    /// A job's command is still in its box: nothing is started there before that job is over.
+    Typed,
     /// On its way to the new account the old way (rule 1544): its Claude ends and the same session starts again.
     Moving,
     /// The tab closed, or its Claude ended.
@@ -59,6 +61,8 @@ struct Back {
     was_off: bool,
     /// Its job runs.
     running: bool,
+    /// Its job could press no Enter and only takes its command back: the other tabs do not wait for it.
+    held_up: bool,
 }
 
 /// The sessions that are to get Remote Control back.
@@ -82,6 +86,7 @@ impl RcBack {
                 off_since: None,
                 was_off: false,
                 running: false,
+                held_up: false,
             };
             self.tabs.insert(tab, b);
         }
@@ -92,6 +97,7 @@ impl RcBack {
             b.was_off = false;
             // What it typed was for the account before.
             b.running = false;
+            b.held_up = false;
         }
     }
 
@@ -110,11 +116,6 @@ impl RcBack {
     /// The account changed less than [`SETTLE_MS`] ago: a hook's word can be from before Claude stopped it.
     pub fn settling(&self, tab: &str, now: u64) -> bool {
         self.tabs.get(tab).is_some_and(|b| now < b.at + SETTLE_MS)
-    }
-
-    /// Its job runs in `tab`: what is typed there is Flare's own.
-    pub fn running(&self, tab: &str) -> bool {
-        self.tabs.get(tab).is_some_and(|b| b.running)
     }
 
     /// The line after a usage limit waits for this tab's Remote Control.
@@ -140,6 +141,11 @@ impl RcBack {
             let (session, seen, working) = match look(tab) {
                 Tab::Gone => {
                     over.push((tab.clone(), "gone"));
+                    continue;
+                }
+                Tab::Typed => {
+                    b.until = now + GIVE_UP_MS;
+                    b.off_since = None;
                     continue;
                 }
                 Tab::Moving => {
@@ -206,10 +212,22 @@ impl RcBack {
         }
     }
 
-    /// The runner let a job go. One try for each tab; Claude's first question about Remote Control is the person's to
+    /// The job of `tab` only waits for Claude to rest, to take its command back.
+    pub fn held_up(&mut self, tab: &str) {
+        if let Some(b) = self.tabs.get_mut(tab).filter(|b| b.running) {
+            b.running = false;
+            b.held_up = true;
+        }
+    }
+
+    /// The runner let a job go. One try for each tab, and a new one where the command was only taken back; Claude's first question about Remote Control is the person's to
     /// answer, so no other tab is made to ask it.
     pub fn job_done(&mut self, tab: &str, why: Outcome) {
-        if !self.running(tab) {
+        let Some(b) = self.tabs.get_mut(tab) else {
+            return;
+        };
+        let held_up = std::mem::take(&mut b.held_up);
+        if !(b.running || held_up) || (held_up && why == Outcome::TakenBack) {
             return;
         }
         self.tabs.remove(tab);
