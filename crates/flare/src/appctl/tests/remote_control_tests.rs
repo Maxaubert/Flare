@@ -1160,7 +1160,10 @@ fn a_stopped_tab_gets_remote_control_back_and_then_goes_on() {
         later(&f, crate::claude_sessions::QUIET_MS);
         now += 15;
         go_to(&f, &at, now);
-        assert_eq!(f.ctl.borrow().claude_run.line_tabs(), [a.clone()]);
+        assert_eq!(
+            f.ctl.borrow().claude_run.line_tabs(),
+            std::slice::from_ref(&a)
+        );
         poll_says(&f, &a, true);
         want.push_str(WORDS);
         f.pump_until("the words", |f| written(f, "C:\\a") == want);
