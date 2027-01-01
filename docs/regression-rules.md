@@ -13192,6 +13192,14 @@ with the note `fullscreenAutoDisabled` in its state no mouse mode is asked for, 
 `a_tab_keeps_the_full_screen_the_person_chose`, `only_the_word_fullscreen_counts` and
 `a_tabs_shell_gets_the_word_that_keeps_claudes_full_screen`. Source: the owner, 2026-12-31.
 
+## A reset a week ahead does not read as today, 2027-01-01
+
+2220. **A reset time names the day only while that name is clear.** Today it is the time alone, for the next six days the
+day's name and the time, and from seven days ahead the date: "8 Jan 03:25". Codex starts its week at the first use, so an
+unused one resets exactly seven days ahead and read "Fri 03:25" on a Friday, beside Claude accounts that really reset
+that day and showed only a time (issue #559). One function for every AI and every place: `reset_text`
+(`crates/flare/src/quick_items.rs`). Held by `a_reset_a_week_away_never_reads_as_today`. Source: the owner, 2027-01-01.
+
 ## A tab opened through a folder link keeps its session, 2027-01-01
 
 2219. **Claude's sessions of a folder are looked for under its real path too.** Claude Code names a project folder after

@@ -1075,7 +1075,8 @@ pub fn picks(
     (out, y)
 }
 
-/// The reset time as the popover reads it: "14:40" today, "Thu 09:00" on another day (local time).
+/// The reset time as every list reads it: "14:40" today, "Thu 09:00" on one of the next six days, "8 Jan 03:25" after
+/// that, where the day's name would be today's again or say the wrong week (rule 2220; local time).
 pub fn reset_text(resets_at: i64, now_unix: i64, tz: &dyn Fn(i64) -> [i32; 7]) -> String {
     let at = tz(resets_at.saturating_mul(1000));
     let now = tz(now_unix.saturating_mul(1000));
@@ -1084,7 +1085,15 @@ pub fn reset_text(resets_at: i64, now_unix: i64, tz: &dyn Fn(i64) -> [i32; 7]) -
         hm
     } else {
         const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-        format!("{} {hm}", DAYS[weekday(at[0], at[1], at[2])])
+        const MONTHS: [&str; 12] = [
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        ];
+        let [y, m, d, ..] = at;
+        if day_number(y, m, d) - day_number(now[0], now[1], now[2]) < 7 {
+            format!("{} {hm}", DAYS[weekday(y, m, d)])
+        } else {
+            format!("{d} {} {hm}", MONTHS[(m - 1).clamp(0, 11) as usize])
+        }
     }
 }
 
@@ -1094,15 +1103,19 @@ fn left_text(resets_at: i64, now_unix: i64) -> String {
     uptime_text(left.div_ceil(60) * 60)
 }
 
-/// Monday 0 to Sunday 6 of a calendar date (days from 1970-01-01, a Thursday).
+/// Monday 0 to Sunday 6 of a calendar date (1970-01-01 is a Thursday).
 fn weekday(y: i32, m: i32, d: i32) -> usize {
+    (day_number(y, m, d) + 3).rem_euclid(7) as usize
+}
+
+/// The days from 1970-01-01 to a calendar date.
+fn day_number(y: i32, m: i32, d: i32) -> i64 {
     let (y, m) = if m <= 2 { (y - 1, m + 9) } else { (y, m - 3) };
     let era = y.div_euclid(400);
     let yoe = y - era * 400;
     let doy = (153 * m + 2) / 5 + d - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = i64::from(era) * 146_097 + i64::from(doe) - 719_468;
-    (days + 3).rem_euclid(7) as usize
+    i64::from(era) * 146_097 + i64::from(doe) - 719_468
 }
 
 /// What the account source (rules 1408 to 1411) has to say in the popover's foot.
@@ -1904,6 +1917,38 @@ mod tests {
             restyle(&n, PERF, SectionStyle::Bars)[1].style,
             SectionStyle::Bars
         );
+    }
+
+    /// Rule 2220, with issue #559's own time: Friday 2027-01-01 03:25.
+    #[test]
+    fn a_reset_a_week_away_never_reads_as_today() {
+        // UTC, the fields `reset_text` reads; days are counted from that Friday.
+        let now = day_number(2027, 1, 1) * 86_400 + 3 * 3_600 + 25 * 60;
+        let utc = |ms: i64| {
+            let s = ms.div_euclid(1000);
+            let (day, t) = (s.div_euclid(86_400), s.rem_euclid(86_400) as i32);
+            let first = day_number(2026, 12, 1);
+            let n = (day - first) as i32;
+            let (y, m, d) = if n < 31 {
+                (2026, 12, n + 1)
+            } else {
+                (2027, 1, n - 30)
+            };
+            [y, m, d, t / 3_600, t / 60 % 60, t % 60, 0]
+        };
+        let at = |s: i64| reset_text(now + s, now, &utc);
+        const DAY: i64 = 86_400;
+        assert_eq!(at(60), "03:26", "today has no day's name");
+        assert_eq!(at(DAY), "Sat 03:25");
+        assert_eq!(at(6 * DAY), "Thu 03:25");
+        assert_eq!(at(7 * DAY), "8 Jan 03:25", "not the name of today");
+        // A week less an hour is still the eighth, unless the hour crosses midnight.
+        assert_eq!(at(7 * DAY - 3_600), "8 Jan 02:25");
+        assert_eq!(at(7 * DAY - 4 * 3_600), "Thu 23:25");
+        // From one year into the next.
+        let eve = now - 2 * DAY;
+        assert_eq!(reset_text(eve + 2 * DAY, eve, &utc), "Fri 03:25");
+        assert_eq!(reset_text(eve + 7 * DAY, eve, &utc), "6 Jan 03:25");
     }
 
     #[test]
