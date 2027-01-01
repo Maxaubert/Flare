@@ -38,6 +38,7 @@ mod off {
         pub(in crate::appctl) fn chat_settle(&mut self) {}
         pub(in crate::appctl) fn chat_window_back(&self) {}
         pub(in crate::appctl) fn chat_new_tab(&mut self, _id: &str) {}
+        pub(in crate::appctl) fn chat_tab_begins(&mut self, _id: &str) {}
         pub(in crate::appctl) fn chat_tab_gone(&mut self, _id: &str) {}
         pub(in crate::appctl) fn chat_shown(&mut self, _id: &str, _on: bool) {}
     }
@@ -61,8 +62,8 @@ mod on {
     use crate::web_ctl::{WebMsg, WebMsgBox, key_event_for};
     use crate::{AppWindow, window};
 
-    /// Set to `1`: a new tab of the main menu is a chat in the place of a terminal, for a try by hand. `codex`: one with
-    /// Codex.
+    /// Set to `1`: a tab that the person opens is a chat in the place of a terminal, for a try by hand. `codex`: one
+    /// with Codex.
     const TEST_VAR: &str = "FLARE_CHAT_TEST";
 
     /// A question to the system about the window with this handle (None: a window that is not the system's).
@@ -101,6 +102,14 @@ mod on {
         true
     }
 
+    /// A chat in which nothing was said yet.
+    fn no_session(agent: AgentKind) -> ChatTab {
+        ChatTab {
+            agent,
+            session: None,
+        }
+    }
+
     impl ChatTabs {
         pub fn from_env() -> Self {
             let set = std::env::var_os(TEST_VAR);
@@ -129,11 +138,7 @@ mod on {
 
         /// The same with this agent. None: the terminal.
         pub(crate) fn set_chat_tab_of(&mut self, id: &str, agent: Option<AgentKind>) {
-            let chat = agent.map(|agent| ChatTab {
-                agent,
-                session: None,
-            });
-            self.set_tab_chat(id, chat);
+            self.set_tab_chat(id, agent.map(no_session));
             self.focus_terminal();
         }
 
@@ -155,14 +160,19 @@ mod on {
             self.is_chat(&t.id).then(|| t.id.clone())
         }
 
-        /// "New tab", as a button, a menu row and Ctrl+T, when new agent tabs open in Chat (owner, 2026-12-29). Every way that
-        /// names a folder, the arrow menu among them, stays a terminal.
+        /// Tab `id` was just opened by the person, in any way that says neither chat nor terminal (`AppCtl::open_place`): a
+        /// chat when new tabs open in Chat (owner, 2027-01-01). The keyboard is the caller's to give.
         pub(in crate::appctl) fn chat_new_tab(&mut self, id: &str) {
             if self.chat_tabs.test {
-                self.set_chat_tab_of(id, Some(self.chat_tabs.test_agent));
+                self.set_tab_chat(id, Some(no_session(self.chat_tabs.test_agent)));
             } else if self.new_tabs_are_chats() {
-                self.set_chat_tab(id, true);
+                self.chat_tab_begins(id);
             }
+        }
+
+        /// The new tab `id` is a chat with Claude.
+        pub(in crate::appctl) fn chat_tab_begins(&mut self, id: &str) {
+            self.set_tab_chat(id, Some(no_session(AgentKind::Claude)));
         }
 
         pub(in crate::appctl) fn chat_tab_gone(&mut self, id: &str) {

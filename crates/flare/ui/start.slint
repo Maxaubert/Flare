@@ -183,6 +183,7 @@ component BlockWord inherits Rectangle {
 export component StartScreen inherits Rectangle {
     in property <[Place]> places;
     in property <string> version-text;          // "Version 0.1.0" or ""
+    in property <string> new-name: "New terminal"; // "New chat" when a new tab opens as one
     in property <string> new-key;               // from the chord table, e.g. Ctrl+T
     in property <string> settings-key;          // from the chord table, e.g. Ctrl+,
     in property <bool> shown;                   // rising edge plays the entrance
@@ -243,7 +244,7 @@ export component StartScreen inherits Rectangle {
                 y: 0;
                 width: nav.width;
                 glyph: Glyphs.plus-start;
-                name: "New terminal";
+                name: root.new-name;
                 hint: root.new-key;
                 ink: Theme.text;
                 activated => { root.new-terminal(); }

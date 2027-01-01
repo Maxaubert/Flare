@@ -2,6 +2,7 @@
 //! The agent is a stand-in too: this test program, started again as [`stand_in`]. No real one ever runs.
 
 mod codex;
+mod open_in;
 
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
@@ -10,9 +11,7 @@ use flare_chat::chat::{Item, Part, State};
 use flare_chat::page::Offers;
 use flare_chat::run::Offered;
 use flare_chat::{Chat, Command, End, Mode, ModelOffer};
-use flare_settings::chat_prefs::{
-    chat_mode, folder_trusted, keep_chat_mode, set_new_tab_word,
-};
+use flare_settings::chat_prefs::{chat_mode, folder_trusted, keep_chat_mode, set_new_tab_word};
 use flare_shells::first::FirstStart;
 use flare_tabs::restore::ChatTab;
 use serde_json::{Value, json};
@@ -1249,42 +1248,6 @@ fn a_new_claude_is_a_chat_only_when_the_setting_says_so() {
             == f.ctl.borrow().deps.host.manager().tab_token(&id);
         assert!(!(has && own), "the shell behind the chat has the message");
     }
-}
-
-/// The owner's choice of 2026-12-29. Before it a new tab was a terminal whatever the setting said.
-#[test]
-fn a_new_tab_is_a_chat_when_agent_tabs_open_in_chat_and_a_folder_of_the_arrow_menu_a_terminal() {
-    let r = window_with_chats();
-    let f = &r.w.f;
-    let is_chat = |id: &str| f.ctl.borrow().model().chat_of(id).is_some();
-    let new = || {
-        f.ctl.borrow_mut().new_tab();
-        r.w.turn();
-        f.ctl.borrow().front_id().unwrap()
-    };
-    let by_key = || {
-        r.w.press(KeyEvent::new("t", "KeyT").ctrl());
-        f.ctl.borrow().front_id().unwrap()
-    };
-    set_new_tab_word(&f.prefs, "chat");
-    // A Mac's window cannot show a chat yet.
-    let chats = !cfg!(target_os = "macos");
-    let id = new();
-    assert_eq!(is_chat(&id), chats);
-    if chats {
-        r.w.page_ready();
-        assert!(r.w.has_keys(), "what is typed goes to the chat");
-    }
-    assert_eq!(is_chat(&by_key()), chats);
-    assert!(r.starts().is_empty(), "no agent runs before a message");
-    // The arrow menu's folders.
-    let folder = r.dir.path().to_str().unwrap();
-    f.ctl.borrow_mut().open_recent(folder);
-    r.w.turn();
-    let id = f.ctl.borrow().front_id().unwrap();
-    assert!(!is_chat(&id));
-    set_new_tab_word(&f.prefs, "terminal");
-    assert!(!is_chat(&new()) && !is_chat(&by_key()));
 }
 
 // ---- the model and the mode -----------------------------------------------------------------------------------------

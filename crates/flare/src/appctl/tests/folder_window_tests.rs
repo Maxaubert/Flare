@@ -38,6 +38,7 @@ mod disk {
     pub const TWO: &str = "/Volumes/two";
 }
 use disk::*;
+pub(super) use disk::{APP, WORK};
 
 fn listing(path: &str, names: &[&str]) -> Listing {
     Listing {
@@ -54,7 +55,7 @@ fn listing(path: &str, names: &[&str]) -> Listing {
 }
 
 /// The window on this computer in [`WORK`], which has the folders `app` and `docs`.
-fn at_work(f: &Fx) {
+pub(super) fn at_work(f: &Fx) {
     let ports = HerePorts {
         list: Arc::new(|dir: &str| match dir {
             WORK => Ok(listing(WORK, &["app", "docs"])),
@@ -83,7 +84,7 @@ fn at_work(f: &Fx) {
     settled(f);
 }
 
-fn settled(f: &Fx) {
+pub(super) fn settled(f: &Fx) {
     f.pump_until("the folder window", |f| f.ctl.borrow().past_settled());
     f.h.advance(0);
 }
@@ -277,7 +278,7 @@ fn a_folder_that_does_not_open_is_said_and_no_tab_opens_there() {
 
 // ---- a linked computer ----
 
-fn open_mac(
+pub(super) fn open_mac(
     f: &Fx,
     answer: impl Fn(Method, &serde_json::Value) -> Result<serde_json::Value, LinkError>
     + Send
@@ -290,7 +291,7 @@ fn open_mac(
     c.open_remote_folder("mac");
 }
 
-fn home() -> serde_json::Value {
+pub(super) fn home() -> serde_json::Value {
     json!({"path": "/Users/me", "truncated": false, "entries": [{"name": "proj", "dir": true}]})
 }
 
