@@ -1421,6 +1421,11 @@ mod tests {
             last.ends_with("claude --resume $r --allow-account-switch }"),
             "{last}"
         );
+        // Rule 2231: on the same condition as the flag above.
+        assert_eq!(
+            env_of(m, "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG").as_deref(),
+            Some("1")
+        );
         assert!(m.written().is_empty(), "nothing is typed");
         assert_eq!(
             h.tab_env_of("a"),
